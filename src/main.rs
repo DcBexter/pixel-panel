@@ -171,6 +171,7 @@ pub struct App {
     pub fullscreen: bool,
     pub pointer_moved: Instant,
     pub title: Option<String>,
+    logo: Option<egui::TextureHandle>,
     pub update: update::State,
     pub shot: Option<PathBuf>,
     frames_drawn: u32,
@@ -366,6 +367,7 @@ impl App {
             fullscreen: args.fullscreen,
             pointer_moved: Instant::now(),
             title: args.title.clone(),
+            logo: None,
             update: update::State::default(),
             shot: args.shot.clone(),
             frames_drawn: 0,
@@ -1110,7 +1112,7 @@ impl App {
             Help => self.open_dialog(dialogs::Help(false)),
             CommandLine => self.open_dialog(dialogs::Help(true)),
             Update => self.look_for_update(),
-            About => self.open_dialog(update::About::default()),
+            About => self.open_dialog(update::About),
         }
     }
 
@@ -1394,6 +1396,16 @@ impl App {
             self.ctx.send_viewport_cmd(ViewportCommand::Title(t.clone()));
             self.last_title = t;
         }
+    }
+
+    /// The logo of the program, for the window about it and for the empty window.
+    pub fn logo(&mut self) -> egui::TextureId {
+        let load = || {
+            let png = image::load_from_memory(ICON).unwrap_or_default().to_rgba8();
+            let size = [png.width() as usize, png.height() as usize];
+            self.ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, &png), Default::default())
+        };
+        self.logo.get_or_insert_with(load).id()
     }
 
     pub fn failed(&self) -> Option<&str> {

@@ -1,14 +1,19 @@
-<h1><img src="packaging/icon.png" alt="" width="44" align="top"> Pixel Panel</h1>
+<h1 align="center"><img src="packaging/logo.png" alt="Pixel Panel" width="800"></h1>
 
-[![Version](https://img.shields.io/github/v/release/DcBexter/pixel-panel?label=Version)](../../releases/latest)
-[![Build](https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/ci.yml?branch=main&label=Build)](../../actions/workflows/ci.yml)
-[![Sicherheit](https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/github-code-scanning%2Fcodeql?label=Sicherheit)](../../actions/workflows/github-code-scanning/codeql)
-[![Downloads](https://img.shields.io/github/downloads/DcBexter/pixel-panel/total?label=Downloads)](../../releases)
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/DcBexter)
+<p align="center">
+<a href="../../releases/latest"><img src="https://img.shields.io/github/v/release/DcBexter/pixel-panel?label=Version" alt="Version"></a>
+<a href="../../actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/ci.yml?branch=main&amp;label=Build" alt="Build"></a>
+<a href="../../actions/workflows/github-code-scanning/codeql"><img src="https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/github-code-scanning%2Fcodeql?label=Sicherheit" alt="Sicherheit"></a>
+<a href="../../releases"><img src="https://img.shields.io/github/downloads/DcBexter/pixel-panel/total?label=Downloads" alt="Downloads"></a>
+<a href="https://ko-fi.com/DcBexter"><img src="https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&amp;logoColor=white" alt="Ko-fi"></a>
+</p>
 
-**Schneller Bildbetrachter für Windows und Linux**
+<p align="center"><b>Schneller Bildbetrachter für Windows und Linux</b><br>
+Zwölf Sprachen, erweiterbar mit Plugins, kostenlos und ohne Anmeldung</p>
 
-Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen, alles auch über die Tastatur. Zwölf Sprachen, erweiterbar mit Plugins, kostenlos und ohne Anmeldung.
+<p align="center"><img src="packaging/bildschirm.png" alt="Ein Bild in Pixel Panel" width="800"></p>
+
+Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen, alles auch über die Tastatur.
 
 ## Herunterladen
 

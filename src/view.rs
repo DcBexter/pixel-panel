@@ -246,7 +246,7 @@ impl App {
         self.draw_selection(&painter);
     }
 
-    fn empty(&self, ui: &egui::Ui, area: Rect, back: Color32) {
+    fn empty(&mut self, ui: &egui::Ui, area: Rect, back: Color32) {
         let text = match self.failed() {
             Some(e) => e.to_string(),
             None if self.loading() => return,
@@ -254,7 +254,14 @@ impl App {
         };
         let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
         let galley = ui.painter().layout(text, egui::FontId::proportional(15.0), gray, area.width() - 40.0);
-        ui.painter().galley(area.center() - galley.size() / 2.0, galley, gray);
+        let start = self.failed().is_none();
+        let at = area.center() + vec2(0.0, if start { 58.0 } else { 0.0 });
+        if start {
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            let place = Rect::from_center_size(area.center() - vec2(0.0, 20.0), Vec2::splat(96.0));
+            ui.painter().image(self.logo(), place, whole, Color32::WHITE);
+        }
+        ui.painter().galley(at - galley.size() / 2.0, galley, gray);
     }
 
     pub fn loading(&self) -> bool {
