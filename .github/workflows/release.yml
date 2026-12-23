@@ -114,9 +114,10 @@ jobs:
         timeout-minutes: 15
         run: |
           # ein SVG: so läuft auch das Plugin mit
+          # 24 Bit: openSUSE nimmt sonst 8, damit findet das Programm keine Grafik
           try() { docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/packaging/icon.svg:/icon.svg:ro" -v "$RUNNER_TEMP:/out" "$1" sh -exc "$2
             rm -f /out/start.png
-            xvfb-run -a pixel-panel /icon.svg --screenshot /out/start.png
+            xvfb-run -a -s '-screen 0 1280x1024x24' pixel-panel /icon.svg --screenshot /out/start.png
             test -s /out/start.png
             $3
             test -z \"\$(ls -d /usr/*/pixel-panel* /usr/share/*/pixel-panel* 2>/dev/null)\""; }
