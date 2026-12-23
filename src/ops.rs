@@ -1358,7 +1358,7 @@ mod tests {
     }
 
     #[test]
-    fn colours_by_hand() {
+    fn colors_by_hand() {
         assert_eq!([0, 100, 255].map(|x| tone_value(x, &c(|c| c.brightness = 51))), [51, 131, 255]);
         assert_eq!([0, 100, 255].map(|x| tone_value(x, &c(|c| c.brightness = -51))), [0, 80, 204]);
         assert_eq!([0, 64, 127, 191, 255].map(|x| tone_value(x, &c(|c| c.contrast = 127))), [0, 0, 127, 255, 255]);
@@ -1475,7 +1475,7 @@ mod tests {
     }
 
     #[test]
-    fn fewer_colours() {
+    fn fewer_colors() {
         for (colors, dither, gray) in [(2, true, true), (16, false, false), (256, true, false), (256, false, true)] {
             let mut i = sample(60, 60);
             Op::Depth { colors, dither, gray }.run(&mut i, None).unwrap();

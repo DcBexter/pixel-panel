@@ -141,27 +141,27 @@ pub const MENU_COMMANDS: &[Command] = &[
     Command::About,
 ];
 
-pub fn command(key: Key, m: Modifiers, show: bool) -> Option<Command> {
+pub fn command(key: Key, modifiers: Modifiers, show: bool) -> Option<Command> {
     let mods =
-        if m.ctrl || m.command { CTRL } else { 0 } | if m.shift { SHIFT } else { 0 } | if m.alt { ALT } else { 0 };
+        if modifiers.ctrl || modifiers.command { CTRL } else { 0 } | if modifiers.shift { SHIFT } else { 0 } | if modifiers.alt { ALT } else { 0 };
     if show && mods == 0 && matches!(key, Key::P | Key::Pause) {
         return Some(Command::Play);
     }
-    KEYS.iter().find(|k| k.0 == mods && k.1 == key).map(|k| k.2)
+    KEYS.iter().find(|entry| entry.0 == mods && entry.1 == key).map(|entry| entry.2)
 }
 
 /// "Ctrl+Shift+Y" in the chosen language.
-pub fn key_text(c: Command) -> Option<String> {
-    let (m, k, _) = KEYS.iter().find(|k| k.2 == c)?;
-    let mut t = String::new();
+pub fn key_text(command: Command) -> Option<String> {
+    let (modifiers, key, _) = KEYS.iter().find(|entry| entry.2 == command)?;
+    let mut text = String::new();
     for (bit, name) in [(CTRL, tr("Ctrl")), (ALT, "Alt"), (SHIFT, tr("Shift"))] {
-        if m & bit != 0 {
-            t += name;
-            t.push('+');
+        if modifiers & bit != 0 {
+            text += name;
+            text.push('+');
         }
     }
     Some(
-        t + match k {
+        text + match key {
             Key::Escape => "Esc",
             Key::Delete => tr("Del"),
             Key::Enter => tr("Enter"),
@@ -173,7 +173,7 @@ pub fn key_text(c: Command) -> Option<String> {
             Key::End => tr("End"),
             Key::Plus => "+",
             Key::Minus => "−",
-            k => k.name(),
+            key => key.name(),
         },
     )
 }
@@ -182,33 +182,33 @@ pub fn style(ctx: &egui::Context, conf: &Conf) {
     let mut fonts = egui::FontDefinitions::default();
     // the letters of Windows itself; they also have those of all languages here
     if cfg!(windows)
-        && let Ok(f) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
+        && let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
     {
-        fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(f)));
+        fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
     }
     // for file names in letters the built-in font does not have
-    for (i, f) in ["dejavu/DejaVuSans.ttf", "noto/NotoSans-Regular.ttf"].iter().enumerate() {
+    for (index, font) in ["dejavu/DejaVuSans.ttf", "noto/NotoSans-Regular.ttf"].iter().enumerate() {
         if cfg!(target_os = "linux")
-            && let Ok(f) = std::fs::read(format!("/usr/share/fonts/truetype/{f}"))
+            && let Ok(bytes) = std::fs::read(format!("/usr/share/fonts/truetype/{font}"))
         {
-            fonts.font_data.insert(format!("more{i}"), std::sync::Arc::new(egui::FontData::from_owned(f)));
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().push(format!("more{i}"));
+            fonts.font_data.insert(format!("more{index}"), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().push(format!("more{index}"));
         }
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
-    ctx.all_styles_mut(|s| {
+    ctx.all_styles_mut(|egui_style| {
         use egui::TextStyle::{Body, Button, Heading, Monospace, Small};
-        s.text_styles = [(Small, 11.0), (Body, 13.5), (Button, 13.5), (Heading, 19.0)]
+        egui_style.text_styles = [(Small, 11.0), (Body, 13.5), (Button, 13.5), (Heading, 19.0)]
             .into_iter()
-            .map(|(t, n)| (t, FontId::proportional(n)))
+            .map(|(text_style, size)| (text_style, FontId::proportional(size)))
             .collect();
-        s.text_styles.insert(Monospace, FontId::monospace(12.5));
-        s.spacing.button_padding = vec2(8.0, 4.0);
-        s.spacing.item_spacing = vec2(8.0, 6.0);
-        s.spacing.interact_size.y = 24.0;
-        s.interaction.selectable_labels = false;
+        egui_style.text_styles.insert(Monospace, FontId::monospace(12.5));
+        egui_style.spacing.button_padding = vec2(8.0, 4.0);
+        egui_style.spacing.item_spacing = vec2(8.0, 6.0);
+        egui_style.spacing.interact_size.y = 24.0;
+        egui_style.interaction.selectable_labels = false;
     });
     look(ctx, conf.look);
 }
@@ -223,9 +223,9 @@ pub fn look(ctx: &egui::Context, look: Look) {
 
 /// The button Enter presses.
 pub fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
-    let b = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(BLUE).min_size(vec2(96.0, 28.0));
+    let button_widget = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(BLUE).min_size(vec2(96.0, 28.0));
     // in a row of its own the text stays in the middle
-    ui.horizontal(|ui| ui.add(b).clicked()).inner
+    ui.horizontal(|ui| ui.add(button_widget).clicked()).inner
 }
 
 pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
@@ -233,15 +233,15 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
 }
 
 /// Gives a field a name for programs that read the screen aloud.
-pub fn with_spoken_name(r: egui::Response, name: &str) -> egui::Response {
-    r.ctx.accesskit_node_builder(r.id, |n| n.set_label(name));
-    r
+pub fn with_spoken_name(response: egui::Response, name: &str) -> egui::Response {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+    response
 }
 
 /// A menu of the menu bar, also for programs that read the screen aloud.
 fn menu(ui: &mut egui::Ui, name: &str, content: impl FnOnce(&mut egui::Ui)) {
-    let r = ui.menu_button(name, content).response;
-    r.ctx.accesskit_node_builder(r.id, |n| n.set_role(egui::accesskit::Role::MenuItem));
+    let response = ui.menu_button(name, content).response;
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_role(egui::accesskit::Role::MenuItem));
 }
 
 /// What the zoom box offers.
@@ -297,32 +297,32 @@ impl App {
         self.job_overlay(&ctx);
         self.dialog_window(&ctx);
         self.message_box(&ctx);
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            let r = ctx.content_rect();
-            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
-            p.rect_filled(r, 0.0, Color32::from_black_alpha(150));
-            p.text(r.center(), Align2::CENTER_CENTER, tr("Drop to open"), FontId::proportional(24.0), Color32::WHITE);
+        if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+            let area = ctx.content_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            painter.rect_filled(area, 0.0, Color32::from_black_alpha(150));
+            painter.text(area.center(), Align2::CENTER_CENTER, tr("Drop to open"), FontId::proportional(24.0), Color32::WHITE);
         }
     }
 
     /// A job that takes a while shows its progress, with a button to cancel when it can.
     fn job_overlay(&mut self, ctx: &egui::Context) {
-        if let Some(j) = self.job.as_ref().filter(|j| j.since.elapsed() > Duration::from_millis(250)) {
+        if let Some(job) = self.job.as_ref().filter(|job| job.since.elapsed() > Duration::from_millis(250)) {
             let mut stop = false;
             egui::Modal::new(egui::Id::unique("job")).show(ctx, |ui| {
                 ui.set_width(300.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(&j.title);
+                    ui.label(&job.title);
                 });
-                if let Some((p, n)) = &j.progress {
-                    let done = p.done.load(std::sync::atomic::Ordering::Relaxed);
-                    ui.add(egui::ProgressBar::new(done as f32 / (*n).max(1) as f32).text(format!("{done} / {n}")));
+                if let Some((progress, total)) = &job.progress {
+                    let done = progress.done.load(std::sync::atomic::Ordering::Relaxed);
+                    ui.add(egui::ProgressBar::new(done as f32 / (*total).max(1) as f32).text(format!("{done} / {total}")));
                     stop = button(ui, tr("Cancel"));
                 }
             });
-            if let (true, Some((p, _))) = (stop, &j.progress) {
-                p.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let (true, Some((progress, _))) = (stop, &job.progress) {
+                progress.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.job.is_some() {
@@ -332,33 +332,33 @@ impl App {
 
     /// The open dialog, in a window of its own; it closes when it says so, or with Escape.
     fn dialog_window(&mut self, ctx: &egui::Context) {
-        if let Some(mut d) = self.dialog.take() {
+        if let Some(mut dialog) = self.dialog.take() {
             let mut open = true;
             let mut stay = true;
-            let title = d.title();
+            let title = dialog.title();
             let place = ctx.content_rect();
-            let (pivot, at) = Self::dialog_spot(d.at_side(), place);
-            let most = vec2((place.width() - 40.0).max(200.0), (place.height() - 90.0).max(120.0));
+            let (pivot, position) = Self::dialog_spot(dialog.at_side(), place);
+            let max_size = vec2((place.width() - 40.0).max(200.0), (place.height() - 90.0).max(120.0));
             egui::Window::new(RichText::new(&title).strong())
                 .id(egui::Id::unique(("dialog", &title)))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
                 .pivot(pivot)
-                .default_pos(at)
-                .default_height(most.y)
+                .default_pos(position)
+                .default_height(max_size.y)
                 .show(ctx, |ui| {
-                    ui.set_width(d.width().min(most.x));
-                    egui::ScrollArea::vertical().max_height(most.y).show(ui, |ui| stay = d.show(self, ui));
+                    ui.set_width(dialog.width().min(max_size.x));
+                    egui::ScrollArea::vertical().max_height(max_size.y).show(ui, |ui| stay = dialog.show(self, ui));
                 });
-            let esc = self.message.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.any_popup_open();
-            if !stay || !open || esc {
+            let escape_pressed = self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
+            if !stay || !open || escape_pressed {
                 // a dialog may have opened the next one
                 if self.dialog.is_none() {
                     self.preview = None;
                 }
             } else if self.dialog.is_none() {
-                self.dialog = Some(d);
+                self.dialog = Some(dialog);
             }
         }
     }
@@ -375,15 +375,15 @@ impl App {
     /// The message of an error or of a finished job, closed with OK or Enter.
     fn message_box(&mut self, ctx: &egui::Context) {
         if let Some((title, text)) = self.message.clone() {
-            let mut close = ctx.input(|i| i.key_pressed(Key::Enter));
-            let r = egui::Modal::new(egui::Id::unique("message")).show(ctx, |ui| {
+            let mut close = ctx.input(|input| input.key_pressed(Key::Enter));
+            let response = egui::Modal::new(egui::Id::unique("message")).show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.heading(title);
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(text));
                 ui.add_space(8.0);
                 close |= main_button(ui, tr("OK"));
             });
-            if close || r.should_close() {
+            if close || response.should_close() {
                 self.message = None;
             }
         }
@@ -391,23 +391,23 @@ impl App {
 
     // ---- menus ----
 
-    fn item(&mut self, ui: &mut egui::Ui, text: &str, c: Command) {
-        self.item_on(ui, text, c, None);
+    fn item(&mut self, ui: &mut egui::Ui, text: &str, command: Command) {
+        self.item_on(ui, text, command, None);
     }
 
-    fn item_on(&mut self, ui: &mut egui::Ui, text: &str, c: Command, on: Option<bool>) {
+    fn item_on(&mut self, ui: &mut egui::Ui, text: &str, command: Command, on: Option<bool>) {
         let text = match on {
             Some(true) => format!("{}  {text}", icon::CHECK),
             Some(false) => format!("      {text}"),
             None => text.to_string(),
         };
-        let mut b = egui::Button::new(text);
-        if let Some(k) = key_text(c) {
-            b = b.shortcut_text(k);
+        let mut item_button = egui::Button::new(text);
+        if let Some(shortcut) = key_text(command) {
+            item_button = item_button.shortcut_text(shortcut);
         }
-        if ui.add_enabled(self.allowed(c), b).clicked() {
+        if ui.add_enabled(self.allowed(command), item_button).clicked() {
             ui.close();
-            self.run(c);
+            self.run(command);
         }
     }
 
@@ -428,11 +428,11 @@ impl App {
                 self.item(ui, tr("Look for updates"), Command::Update);
                 self.item(ui, tr("About Pixel Panel"), Command::About);
             });
-            if let Some(v) = self.update_found().map(String::from) {
+            if let Some(version) = self.update_found().map(String::from) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(tf("Version {} is here", &[&v])).color(Color32::WHITE);
+                    let text = RichText::new(tf("Version {} is here", &[&version])).color(Color32::WHITE);
                     if ui.add(egui::Button::new(text).fill(BLUE)).clicked() {
-                        self.open_dialog(crate::update::NewVersion(v));
+                        self.open_dialog(crate::update::NewVersion(version));
                     }
                 });
             }
@@ -442,8 +442,8 @@ impl App {
     fn recent(&mut self, ui: &mut egui::Ui, folders: bool) {
         let list = if folders { &self.conf.recent_folders } else { &self.conf.recent_files };
         let mut pick: Option<PathBuf> = None;
-        for p in list {
-            let text = p.display().to_string();
+        for path in list {
+            let text = path.display().to_string();
             // the end says more than the beginning
             let short: String = if text.chars().count() > 70 {
                 "…".chars().chain(text.chars().skip(text.chars().count() - 69)).collect()
@@ -451,7 +451,7 @@ impl App {
                 text
             };
             if ui.button(short).clicked() {
-                pick = Some(p.clone());
+                pick = Some(path.clone());
                 ui.close();
             }
         }
@@ -464,8 +464,8 @@ impl App {
             }
             ui.close();
         }
-        if let Some(p) = pick {
-            self.save_changes_then(move |app| app.open(&p));
+        if let Some(path) = pick {
+            self.save_changes_then(move |app| app.open(&path));
         }
     }
 
@@ -518,8 +518,8 @@ impl App {
         self.item(ui, tr("Selection by numbers …"), Command::CustomSelection);
         ui.add_enabled_ui(!self.frames.is_empty(), |ui| {
             ui.menu_button(tr("Largest selection with ratio"), |ui| {
-                for &(w, h) in RATIOS {
-                    self.item(ui, &format!("{w} : {h}"), Command::Ratio(w, h));
+                for &(width, height) in RATIOS {
+                    self.item(ui, &format!("{width} : {height}"), Command::Ratio(width, height));
                 }
             })
         });
@@ -566,10 +566,10 @@ impl App {
                 self.item(ui, tr("Blue"), Command::Negative(Some(2)));
             });
             ui.menu_button(tr("Swap colours"), |ui| {
-                for (t, s) in
+                for (name, order) in
                     [("RBG", [0, 2, 1]), ("BGR", [2, 1, 0]), ("BRG", [2, 0, 1]), ("GRB", [1, 0, 2]), ("GBR", [1, 2, 0])]
                 {
-                    self.item(ui, t, Command::Swap(s));
+                    self.item(ui, name, Command::Swap(order));
                 }
             });
             ui.menu_button(tr("Show one channel"), |ui| {
@@ -614,8 +614,8 @@ impl App {
         self.item_on(ui, tr("Toolbar"), Command::Toolbar, Some(self.conf.toolbar));
         self.item_on(ui, tr("Menu bar"), Command::Menu, Some(self.conf.menu_bar));
         ui.separator();
-        for (f, name) in FITS {
-            self.item_on(ui, tr(name), Command::Fit(*f), Some(self.conf.fit == *f));
+        for (fit, name) in FITS {
+            self.item_on(ui, tr(name), Command::Fit(*fit), Some(self.conf.fit == *fit));
         }
         ui.separator();
         self.item_on(ui, tr("Full screen"), Command::Fullscreen, Some(self.fullscreen));
@@ -631,8 +631,8 @@ impl App {
         self.item(ui, tr("Last file"), Command::Last);
         self.item(ui, tr("Random file"), Command::Random);
         ui.menu_button(tr("Sort files by"), |ui| {
-            for (s, name) in SORTS {
-                self.item_on(ui, tr(name), Command::Sort(*s), Some(self.conf.sort == *s));
+            for (sort, name) in SORTS {
+                self.item_on(ui, tr(name), Command::Sort(*sort), Some(self.conf.sort == *sort));
             }
             ui.separator();
             self.item_on(ui, tr("Descending"), Command::SortDown, Some(self.conf.sort_descending));
@@ -675,15 +675,15 @@ impl App {
 
     // ---- bars ----
 
-    fn tool(&mut self, ui: &mut egui::Ui, sign: &str, text: &str, c: Command) {
-        let (n, text) = (self.conf.icon_size.clamp(12.0, 64.0), text.trim_end_matches(" …"));
-        let b = egui::Button::new(RichText::new(sign).size(n))
+    fn tool(&mut self, ui: &mut egui::Ui, sign: &str, text: &str, command: Command) {
+        let (icon_size, text) = (self.conf.icon_size.clamp(12.0, 64.0), text.trim_end_matches(" …"));
+        let tool_button = egui::Button::new(RichText::new(sign).size(icon_size))
             .frame_when_inactive(false)
-            .min_size(vec2(n + 12.0, n + 14.0));
-        let r = with_spoken_name(ui.add_enabled(self.allowed(c), b), text);
-        let tip = key_text(c).map_or(text.to_string(), |k| format!("{text}  ({k})"));
-        if r.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
-            self.run(c);
+            .min_size(vec2(icon_size + 12.0, icon_size + 14.0));
+        let response = with_spoken_name(ui.add_enabled(self.allowed(command), tool_button), text);
+        let tip = key_text(command).map_or(text.to_string(), |shortcut| format!("{text}  ({shortcut})"));
+        if response.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+            self.run(command);
         }
     }
 
@@ -719,18 +719,18 @@ impl App {
             let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
             ui.add_space(4.0);
             // a white field, so that it does not look like a button
-            let v = ui.visuals_mut();
-            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.open] {
-                w.weak_bg_fill = v.extreme_bg_color;
-                w.bg_stroke = v.widgets.noninteractive.bg_stroke;
+            let visuals = ui.visuals_mut();
+            for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.open] {
+                widget.weak_bg_fill = visuals.extreme_bg_color;
+                widget.bg_stroke = visuals.widgets.noninteractive.bg_stroke;
             }
             ui.spacing_mut().interact_size.y = 32.0;
-            let r = egui::ComboBox::from_id_salt("zoom")
+            let combo = egui::ComboBox::from_id_salt("zoom")
                 .width(72.0)
                 .selected_text(now)
                 .height(500.0)
                 .show_ui(ui, |ui| self.zoom_menu(ui));
-            with_spoken_name(r.response, tr("Zoom"));
+            with_spoken_name(combo.response, tr("Zoom"));
             ui.add_space(4.0);
         });
     }
@@ -738,15 +738,15 @@ impl App {
     /// The entries of the zoom box: the percentages, then the ways to fit.
     fn zoom_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(190.0);
-        for z in ZOOMS {
-            if ui.selectable_label((self.view.zoom * 100.0 - z).abs() < 0.5, format!("{z:.0} %")).clicked() {
-                self.zoom_to(z / 100.0, None);
+        for percent in ZOOMS {
+            if ui.selectable_label((self.view.zoom * 100.0 - percent).abs() < 0.5, format!("{percent:.0} %")).clicked() {
+                self.zoom_to(percent / 100.0, None);
             }
         }
         ui.separator();
-        for (f, name) in &FITS[..4] {
-            if ui.selectable_label(self.view.fit == Some(*f), tr(name)).clicked() {
-                self.run(Command::Fit(*f));
+        for (fit, name) in &FITS[..4] {
+            if ui.selectable_label(self.view.fit == Some(*fit), tr(name)).clicked() {
+                self.run(Command::Fit(*fit));
             }
         }
     }
@@ -755,14 +755,14 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             let parts = self.status_parts();
-            for (i, t) in parts.iter().enumerate() {
-                if i > 0 {
+            for (index, part) in parts.iter().enumerate() {
+                if index > 0 {
                     ui.separator();
                 }
-                ui.label(t);
+                ui.label(part);
             }
-            let (Some(i), false) = (self.image(), self.in_thumbs) else { return };
-            let right = self.selection_text(i);
+            let (Some(picture), false) = (self.image(), self.in_thumbs) else { return };
+            let right = self.selection_text(picture);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add(egui::Label::new(right).truncate());
             });
@@ -773,37 +773,37 @@ impl App {
     fn status_parts(&self) -> Vec<String> {
         if self.in_thumbs {
             self.thumbs.status()
-        } else if let (Some(d), Some(i)) = (&self.doc, self.image()) {
+        } else if let (Some(doc), Some(picture)) = (&self.doc, self.image()) {
             let (page, pages) = self.page_and_count();
-            let a = FileFacts::of_doc(d, self.position, self.files.len().max(1), 0);
-            let mut p = vec![format!("{} × {} × {} BPP", i.width(), i.height(), d.bpp)];
-            p.push(fill_pattern("$X", &a));
+            let facts = FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0);
+            let mut parts = vec![format!("{} × {} × {} BPP", picture.width(), picture.height(), doc.bpp)];
+            parts.push(fill_pattern("$X", &facts));
             if pages > 1 {
-                p.push(tf("Page {}", &[&format!("{}/{pages}", page + 1)]));
+                parts.push(tf("Page {}", &[&format!("{}/{pages}", page + 1)]));
             }
-            p.push(format!("{:.0} %", self.view.zoom * 100.0));
-            if d.bytes > 0 {
-                p.push(format!("{} / {}", crate::batch::file_size(d.bytes), crate::batch::file_size(i.len() as u64)));
-                p.push(fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &a));
+            parts.push(format!("{:.0} %", self.view.zoom * 100.0));
+            if doc.bytes > 0 {
+                parts.push(format!("{} / {}", crate::batch::file_size(doc.bytes), crate::batch::file_size(picture.len() as u64)));
+                parts.push(fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &facts));
             }
             if self.dirty {
-                p.push(tr("changed").into());
+                parts.push(tr("changed").into());
             }
-            p
+            parts
         } else {
             vec![tr("No file is open (menu File, Open)").into()]
         }
     }
 
     /// The text at the right of the status bar: the selection, or the pixel under the pointer.
-    fn selection_text(&self, i: &image::RgbaImage) -> String {
+    fn selection_text(&self, picture: &image::RgbaImage) -> String {
         match (self.selection, self.view.hover) {
-            (Some([x, y, w, h]), _) => {
-                let ratio = w as f32 / h.max(1) as f32;
-                tf("Selection {}", &[&format!("{x}, {y};  {w} × {h};  {ratio:.3}")])
+            (Some([x, y, width, height]), _) => {
+                let ratio = width as f32 / height.max(1) as f32;
+                tf("Selection {}", &[&format!("{x}, {y};  {width} × {height};  {ratio:.3}")])
             }
-            (_, Some([x, y])) => i.get_pixel_checked(x, y).map_or(String::new(), |p| {
-                let [r, g, b, _] = p.0;
+            (_, Some([x, y])) => picture.get_pixel_checked(x, y).map_or(String::new(), |pixel| {
+                let [r, g, b, _] = pixel.0;
                 format!("{x}, {y}   RGB {r}, {g}, {b}   #{r:02X}{g:02X}{b:02X}")
             }),
             _ => String::new(),
@@ -812,23 +812,23 @@ impl App {
 
     /// The line about the picture in full screen and in the slideshow.
     fn draw_fullscreen_text(&self, ui: &egui::Ui) {
-        let Some(d) = self.doc.as_ref().filter(|_| self.fullscreen) else { return };
+        let Some(doc) = self.doc.as_ref().filter(|_| self.fullscreen) else { return };
         let pattern = match &self.slideshow {
             Some(_) if !self.conf.slideshow.show_text => return,
             Some(_) => &self.conf.slideshow_text,
             None => &self.conf.fullscreen_text,
         };
-        let mut text = fill_pattern(pattern, &FileFacts::of_doc(d, self.position, self.files.len().max(1), 0));
-        if self.slideshow.as_ref().is_some_and(|s| s.paused) {
+        let mut text = fill_pattern(pattern, &FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0));
+        if self.slideshow.as_ref().is_some_and(|slideshow| slideshow.paused) {
             text = format!("{}  {text}", icon::PAUSE);
         }
-        let at = self.view.area.left_top() + vec2(12.0, 10.0);
+        let top_left = self.view.area.left_top() + vec2(12.0, 10.0);
         let font = FontId::proportional(15.0);
         // readable on bright and dark pictures
-        for d in [vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
-            ui.painter().text(at + d, Align2::LEFT_TOP, &text, font.clone(), Color32::from_black_alpha(200));
+        for offset in [vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
+            ui.painter().text(top_left + offset, Align2::LEFT_TOP, &text, font.clone(), Color32::from_black_alpha(200));
         }
-        ui.painter().text(at, Align2::LEFT_TOP, &text, font, Color32::from_rgb(120, 230, 120));
+        ui.painter().text(top_left, Align2::LEFT_TOP, &text, font, Color32::from_rgb(120, 230, 120));
     }
 }
 
@@ -836,14 +836,14 @@ impl App {
 pub fn effects() -> Vec<(String, ops::Op, i32, i32)> {
     let own = ops::EFFECTS
         .iter()
-        .map(|&(e, name, low, high, usual)| (tr(name).to_string(), ops::Op::Effect(e, usual), low, high));
-    let more = plugin::effects().into_iter().map(|n| (tr_any(&n), ops::Op::Plugin(n, 50), 1, 100));
+        .map(|&(effect, name, low, high, usual)| (tr(name).to_string(), ops::Op::Effect(effect, usual), low, high));
+    let more = plugin::effects().into_iter().map(|name| (tr_any(&name), ops::Op::Plugin(name, 50), 1, 100));
     own.chain(more).collect()
 }
 
 /// A short name for a list.
-pub fn file_name(p: &Path) -> String {
-    p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().into_owned()
+pub fn file_name(path: &Path) -> String {
+    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -852,8 +852,8 @@ mod tests {
 
     #[test]
     fn no_key_does_two_things() {
-        for (i, a) in KEYS.iter().enumerate() {
-            assert!(!KEYS[i + 1..].iter().any(|b| (a.0, a.1) == (b.0, b.1)), "{a:?}");
+        for (index, a) in KEYS.iter().enumerate() {
+            assert!(!KEYS[index + 1..].iter().any(|b| (a.0, a.1) == (b.0, b.1)), "{a:?}");
         }
         assert_eq!(command(Key::Y, Modifiers::CTRL | Modifiers::SHIFT, false), Some(Command::Trim));
         assert_eq!(command(Key::Y, Modifiers::NONE, false), None);

@@ -154,7 +154,7 @@ impl Default for Conf {
 }
 
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_default()
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
 }
 
 /// Where the settings are.
@@ -163,11 +163,11 @@ pub fn settings_dir() -> PathBuf {
     if here.join("settings.json").exists() {
         return here;
     }
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let env = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute());
     if cfg!(windows) {
         env("APPDATA").unwrap_or(here).join("Pixel Panel")
     } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).unwrap_or(here).join("pixel-panel")
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|home| home.join(".config"))).unwrap_or(here).join("pixel-panel")
     }
 }
 
@@ -184,24 +184,24 @@ pub fn data_dirs(name: &str) -> Vec<PathBuf> {
 
 pub fn load() -> Conf {
     let file = settings_dir().join("settings.json");
-    let mut c: Conf = match std::fs::read(&file) {
-        Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|e| {
+    let mut conf: Conf = match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
             // the next change writes the file again, so the damaged one is kept beside it
             let kept = file.with_extension("damaged.json");
             let _ = std::fs::copy(&file, &kept);
-            eprintln!("{}: {e} ({})", file.display(), kept.display());
+            eprintln!("{}: {error} ({})", file.display(), kept.display());
             Conf::default()
         }),
         Err(_) => Conf::default(),
     };
-    c.undo_steps = c.undo_steps.min(20);
-    if c.language_code.is_empty() {
+    conf.undo_steps = conf.undo_steps.min(20);
+    if conf.language_code.is_empty() {
         // the language chosen in the setup counts until another one is chosen in the program
         let setup = std::fs::read_to_string(exe_dir().join("setup.ini")).unwrap_or_default();
-        c.language_code =
-            setup.lines().find_map(|l| l.strip_prefix("Language=")).unwrap_or_default().trim().to_string();
+        conf.language_code =
+            setup.lines().find_map(|line| line.strip_prefix("Language=")).unwrap_or_default().trim().to_string();
     }
-    c
+    conf
 }
 
 impl Conf {
@@ -221,20 +221,20 @@ impl Conf {
             std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
             std::fs::rename(&part, &file)
         };
-        if let Err(e) = write() {
-            eprintln!("{}: {e}", file.display());
+        if let Err(error) = write() {
+            eprintln!("{}: {error}", file.display());
         }
     }
 
     pub fn remember(&mut self, file: &std::path::Path) {
-        let put = |list: &mut Vec<PathBuf>, p: PathBuf| {
-            list.retain(|x| *x != p);
-            list.insert(0, p);
+        let put = |list: &mut Vec<PathBuf>, path: PathBuf| {
+            list.retain(|entry| *entry != path);
+            list.insert(0, path);
             list.truncate(15);
         };
         put(&mut self.recent_files, file.to_path_buf());
-        if let Some(d) = file.parent() {
-            put(&mut self.recent_folders, d.to_path_buf());
+        if let Some(folder) = file.parent() {
+            put(&mut self.recent_folders, folder.to_path_buf());
         }
     }
 }
@@ -245,15 +245,15 @@ mod tests {
 
     #[test]
     fn old_and_new_settings_can_be_read() {
-        let c: Conf = serde_json::from_str(r#"{"undo": 3, "gone": 1, "show": {"seconds": 2.0}}"#).unwrap();
-        assert_eq!((c.undo_steps, c.slideshow.seconds, c.slideshow.repeat), (3, 2.0, false));
+        let settings: Conf = serde_json::from_str(r#"{"undo": 3, "gone": 1, "show": {"seconds": 2.0}}"#).unwrap();
+        assert_eq!((settings.undo_steps, settings.slideshow.seconds, settings.slideshow.repeat), (3, 2.0, false));
         let back: Conf = serde_json::from_slice(&serde_json::to_vec(&Conf::default()).unwrap()).unwrap();
         assert_eq!(back.fit, Fit::OnlyBig);
         // the names of version 0.1.0
         let old =
             r#"{"undo": 4, "show_text": "$N", "show": {"again": true}, "save": {"png": 2}, "resize": {"w": 7.0}}"#;
-        let c: Conf = serde_json::from_str(old).unwrap();
-        assert_eq!((c.undo_steps, c.slideshow_text.as_str(), c.slideshow.repeat), (4, "$N", true));
-        assert_eq!((c.save_options.png_level, c.resize.width), (2, 7.0));
+        let settings: Conf = serde_json::from_str(old).unwrap();
+        assert_eq!((settings.undo_steps, settings.slideshow_text.as_str(), settings.slideshow.repeat), (4, "$N", true));
+        assert_eq!((settings.save_options.png_level, settings.resize.width), (2, 7.0));
     }
 }

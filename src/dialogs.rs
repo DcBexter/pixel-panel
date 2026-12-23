@@ -34,7 +34,7 @@ pub trait Dialog {
 /// The two buttons at the end: None while neither is pressed. Enter is the first one.
 fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
     ui.add_space(8.0);
-    let enter = ui.input(|i| i.key_pressed(Key::Enter)) && !ui.ctx().any_popup_open();
+    let enter = ui.input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().any_popup_open();
     ui.horizontal(|ui| {
         let ok = main_button(ui, yes) || enter;
         let no = button(ui, tr("Cancel"));
@@ -43,44 +43,44 @@ fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
     .inner
 }
 
-fn color_field(ui: &mut Ui, name: &str, c: &mut [u8; 4]) {
-    with_spoken_name(ui.color_edit_button_srgba_unmultiplied(c), name);
+fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) {
+    with_spoken_name(ui.color_edit_button_srgba_unmultiplied(color), name);
 }
 
 fn number_field<N: egui::emath::Numeric>(
     ui: &mut Ui,
     name: &str,
-    n: &mut N,
+    number: &mut N,
     range: std::ops::RangeInclusive<N>,
 ) -> egui::Response {
-    with_spoken_name(ui.add_sized(vec2(72.0, 24.0), DragValue::new(n).range(range)), name)
+    with_spoken_name(ui.add_sized(vec2(72.0, 24.0), DragValue::new(number).range(range)), name)
 }
 
 const CORNERS: &[&str] =
     &[mark("Top left"), mark("Top right"), mark("Bottom left"), mark("Bottom right"), mark("Middle")];
 
-fn corner(ui: &mut Ui, name: &str, c: &mut u8) {
-    let r = egui::ComboBox::from_id_salt(name).selected_text(tr(CORNERS[*c as usize % 5])).show_ui(ui, |ui| {
-        for (i, t) in CORNERS.iter().enumerate() {
-            ui.selectable_value(c, i as u8, tr(t));
+fn corner(ui: &mut Ui, name: &str, selected: &mut u8) {
+    let combo = egui::ComboBox::from_id_salt(name).selected_text(tr(CORNERS[*selected as usize % 5])).show_ui(ui, |ui| {
+        for (index, label) in CORNERS.iter().enumerate() {
+            ui.selectable_value(selected, index as u8, tr(label));
         }
     });
-    with_spoken_name(r.response, name);
+    with_spoken_name(combo.response, name);
 }
 
-fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, now: &mut T, all: &[(T, &'static str)]) {
-    let text = all.iter().find(|a| a.0 == *now).map_or("", |a| tr(a.1));
-    let r = egui::ComboBox::from_id_salt(name).selected_text(text).width(200.0).show_ui(ui, |ui| {
-        for (v, t) in all {
-            ui.selectable_value(now, *v, tr(t));
+fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
+    let text = choices.iter().find(|entry| entry.0 == *current).map_or("", |entry| tr(entry.1));
+    let combo = egui::ComboBox::from_id_salt(name).selected_text(text).width(200.0).show_ui(ui, |ui| {
+        for (value, label) in choices {
+            ui.selectable_value(current, *value, tr(label));
         }
     });
-    with_spoken_name(r.response, name);
+    with_spoken_name(combo.response, name);
 }
 
 fn pick_folder(start: &Path) -> Option<PathBuf> {
-    let d = rfd::FileDialog::new();
-    if start.is_dir() { d.set_directory(start) } else { d }.pick_folder()
+    let dialog = rfd::FileDialog::new();
+    if start.is_dir() { dialog.set_directory(start) } else { dialog }.pick_folder()
 }
 
 // ---- small questions ----
@@ -108,8 +108,8 @@ impl Dialog for Confirm {
         match answer(ui, &title) {
             None => true,
             Some(yes) => {
-                if let Some(f) = self.then.take().filter(|_| yes) {
-                    f(app);
+                if let Some(action) = self.then.take().filter(|_| yes) {
+                    action(app);
                 }
                 false
             }
@@ -130,15 +130,15 @@ impl Dialog for Unsaved {
         ui.add_space(8.0);
         let mut stay = true;
         ui.horizontal(|ui| {
-            if main_button(ui, tr("Save as …")) || ui.input(|i| i.key_pressed(Key::Enter)) {
-                let d = SaveAs::new(app, self.0.take());
-                app.open_dialog(d);
+            if main_button(ui, tr("Save as …")) || ui.input(|input| input.key_pressed(Key::Enter)) {
+                let dialog = SaveAs::new(app, self.0.take());
+                app.open_dialog(dialog);
                 stay = false;
             }
             if button(ui, tr("Do not save")) {
                 app.dirty = false;
-                if let Some(f) = self.0.take() {
-                    f(app);
+                if let Some(action) = self.0.take() {
+                    action(app);
                 }
                 stay = false;
             }
@@ -166,37 +166,37 @@ impl Dialog for Rename {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let r =
+        let response =
             with_spoken_name(ui.add(TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY)), tr("New name"));
         if std::mem::take(&mut self.fresh) {
-            r.request_focus();
+            response.request_focus();
             // the ending stays unmarked, because it is seldom meant
-            let n = self.path.file_stem().unwrap_or_default().to_string_lossy().chars().count();
-            let mut s = TextEdit::load_state(ui.ctx(), r.id).unwrap_or_default();
-            s.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            let count = self.path.file_stem().unwrap_or_default().to_string_lossy().chars().count();
+            let mut state = TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
                 egui::text::CCursor::new(0),
-                egui::text::CCursor::new(n),
+                egui::text::CCursor::new(count),
             )));
-            s.store(ui.ctx(), r.id);
+            state.store(ui.ctx(), response.id);
         }
         match answer(ui, tr("Rename")) {
             None => true,
             Some(false) => false,
             Some(true) => {
-                let new = self.name.trim();
-                let to = self.path.with_file_name(new);
-                if new.is_empty() || new.contains(['/', '\\']) || to == self.path {
+                let new_name = self.name.trim();
+                let to = self.path.with_file_name(new_name);
+                if new_name.is_empty() || new_name.contains(['/', '\\']) || to == self.path {
                     return to != self.path;
                 }
                 // another spelling of the same name is no other file
                 let same = to.to_string_lossy().to_lowercase() == self.path.to_string_lossy().to_lowercase();
                 if to.exists() && !same {
-                    app.error(tf("There is already a file with the name {}.", &[&new]));
+                    app.error(tf("There is already a file with the name {}.", &[&new_name]));
                     return true;
                 }
                 match std::fs::rename(&self.path, &to) {
                     Ok(()) => app.files_changed(&[], &[(self.path.clone(), to)]),
-                    Err(e) => app.error(e.to_string()),
+                    Err(error) => app.error(error.to_string()),
                 }
                 false
             }
@@ -217,20 +217,20 @@ impl Dialog for Transfer {
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.label(match &self.files[..] {
-            [f] => file_name(f),
-            l => tf("Files: {}", &[&l.len()]),
+            [file] => file_name(file),
+            list => tf("Files: {}", &[&list.len()]),
         });
         ui.add_space(4.0);
         // folders used before are one click away
-        for d in &app.conf.recent_folders {
-            ui.radio_value(&mut self.to, Some(d.clone()), d.display().to_string());
+        for folder in &app.conf.recent_folders {
+            ui.radio_value(&mut self.to, Some(folder.clone()), folder.display().to_string());
         }
         if ui.button(tr("Another folder …")).clicked()
-            && let Some(d) = pick_folder(self.to.as_deref().unwrap_or(Path::new("")))
+            && let Some(folder) = pick_folder(self.to.as_deref().unwrap_or(Path::new("")))
         {
-            app.conf.recent_folders.retain(|f| *f != d);
-            app.conf.recent_folders.insert(0, d.clone());
-            self.to = Some(d);
+            app.conf.recent_folders.retain(|known| *known != folder);
+            app.conf.recent_folders.insert(0, folder.clone());
+            self.to = Some(folder);
         }
         match (answer(ui, if self.copy { tr("Copy") } else { tr("Move") }), self.to.clone()) {
             (Some(false), _) => false,
@@ -246,28 +246,28 @@ impl Dialog for Transfer {
 fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
     app.run_in_background(tr("Working …"), move || {
         let (mut gone, mut bad) = (Vec::new(), None);
-        for f in files {
-            let new = to.join(file_name(&f));
-            let r = if new.exists() {
-                Err(tf("There is already a file with the name {}.", &[&new.display()]))
+        for file in files {
+            let destination = to.join(file_name(&file));
+            let result = if destination.exists() {
+                Err(tf("There is already a file with the name {}.", &[&destination.display()]))
             } else if copy {
-                std::fs::copy(&f, &new).map(|_| ()).map_err(|e| e.to_string())
+                std::fs::copy(&file, &destination).map(|_| ()).map_err(|error| error.to_string())
             } else {
                 // renaming works on the same drive only
                 let other =
-                    || std::fs::copy(&f, &new).and_then(|_| std::fs::remove_file(&f)).map_err(|e| e.to_string());
-                std::fs::rename(&f, &new).or_else(|_| other())
+                    || std::fs::copy(&file, &destination).and_then(|_| std::fs::remove_file(&file)).map_err(|error| error.to_string());
+                std::fs::rename(&file, &destination).or_else(|_| other())
             };
-            match r {
-                Ok(()) if !copy => gone.push(f),
+            match result {
+                Ok(()) if !copy => gone.push(file),
                 Ok(()) => {}
-                Err(e) => bad = Some(e),
+                Err(error) => bad = Some(error),
             }
         }
         Box::new(move |app| {
             app.files_changed(&gone, &[]);
-            if let Some(e) = bad {
-                app.error(e);
+            if let Some(error) = bad {
+                app.error(error);
             }
         })
     });
@@ -282,43 +282,43 @@ pub struct SaveAs {
 }
 
 /// The settings of one format.
-fn save_options(ui: &mut Ui, format: &str, o: &mut SaveOptions) {
+fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
     match format {
         "jpg" => {
             ui.horizontal(|ui| {
                 ui.label(tr("Quality"));
-                with_spoken_name(ui.add(Slider::new(&mut o.quality, 1..=100)), tr("Quality"));
+                with_spoken_name(ui.add(Slider::new(&mut options.quality, 1..=100)), tr("Quality"));
             });
         }
         "png" => choice(
             ui,
             tr("Compression"),
-            &mut o.png_level,
+            &mut options.png_level,
             &[(0, mark("Save fast")), (1, mark("Normal")), (2, mark("Smallest file"))],
         ),
         "tif" => choice(
             ui,
             tr("Compression"),
-            &mut o.tiff_packing,
+            &mut options.tiff_packing,
             &[(0, mark("Not compressed")), (1, "LZW"), (2, "Deflate (ZIP)"), (3, "PackBits")],
         ),
         _ => {}
     }
     if matches!(format, "jpg" | "png" | "webp") {
-        ui.checkbox(&mut o.keep_exif, tr("Keep the camera information (EXIF)"));
+        ui.checkbox(&mut options.keep_exif, tr("Keep the camera information (EXIF)"));
     }
 }
 
 impl SaveAs {
     pub fn new(app: &App, then: Option<Then>) -> Self {
-        let end = app.doc.as_ref().map_or(String::new(), |d| img::ending(&d.path));
+        let end = app.doc.as_ref().map_or(String::new(), |doc| img::ending(&doc.path));
         let end = match end.as_str() {
             "jpeg" | "jpe" | "jfif" => "jpg",
             "tiff" => "tif",
             "" => "png",
             e => e,
         };
-        Self { format: FORMATS.iter().position(|f| f.0 == end).unwrap_or(1), opt: app.conf.save_options.clone(), then }
+        Self { format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(1), opt: app.conf.save_options.clone(), then }
     }
 }
 
@@ -330,15 +330,15 @@ impl Dialog for SaveAs {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
             ui.label(tr("Format"));
-            let r = egui::ComboBox::from_id_salt("format").selected_text(FORMATS[self.format].1).height(400.0).show_ui(
+            let combo = egui::ComboBox::from_id_salt("format").selected_text(FORMATS[self.format].1).height(400.0).show_ui(
                 ui,
                 |ui| {
-                    for (i, (end, n)) in FORMATS.iter().enumerate() {
-                        ui.selectable_value(&mut self.format, i, format!("{n}  (.{end})"));
+                    for (index, (end, name)) in FORMATS.iter().enumerate() {
+                        ui.selectable_value(&mut self.format, index, format!("{name}  (.{end})"));
                     }
                 },
             );
-            with_spoken_name(r.response, tr("Format"));
+            with_spoken_name(combo.response, tr("Format"));
         });
         let end = FORMATS[self.format].0;
         save_options(ui, end, &mut self.opt);
@@ -350,18 +350,18 @@ impl Dialog for SaveAs {
             None => true,
             Some(false) => false,
             Some(true) => {
-                let Some(d) = app.doc.as_ref() else { return false };
-                let stem = d.path.file_stem().unwrap_or_default().to_string_lossy();
-                let mut f = rfd::FileDialog::new()
+                let Some(doc) = app.doc.as_ref() else { return false };
+                let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
+                let mut dialog = rfd::FileDialog::new()
                     .add_filter(FORMATS[self.format].1, &[end])
                     .set_file_name(format!("{stem}.{end}"));
                 if let Some(dir) =
-                    d.path.parent().filter(|p| p.is_dir()).or(app.conf.recent_folders.first().map(PathBuf::as_path))
+                    doc.path.parent().filter(|parent| parent.is_dir()).or(app.conf.recent_folders.first().map(PathBuf::as_path))
                 {
-                    f = f.set_directory(dir);
+                    dialog = dialog.set_directory(dir);
                 }
-                let Some(mut to) = f.save_file() else { return true };
-                if !FORMATS.iter().any(|f| f.0 == img::ending(&to))
+                let Some(mut to) = dialog.save_file() else { return true };
+                if !FORMATS.iter().any(|entry| entry.0 == img::ending(&to))
                     && !matches!(img::ending(&to).as_str(), "jpeg" | "tiff")
                 {
                     to = format!("{}.{end}", to.display()).into();
@@ -385,8 +385,8 @@ struct Files {
 
 impl Files {
     fn add(&mut self, files: &[PathBuf]) {
-        for f in files {
-            if f.is_dir() { self.list.extend(crate::list_folder(f)) } else { self.list.push(f.clone()) }
+        for file in files {
+            if file.is_dir() { self.list.extend(crate::list_folder(file)) } else { self.list.push(file.clone()) }
         }
     }
 
@@ -407,14 +407,14 @@ impl Files {
             .min_scrolled_height(height)
             .auto_shrink(false)
             .show_rows(ui, 20.0, self.list.len(), |ui, rows| {
-                for i in rows {
-                    let r = ui.add(
-                        egui::Button::selectable(self.current == Some(i), file_name(&self.list[i]))
+                for index in rows {
+                    let response = ui.add(
+                        egui::Button::selectable(self.current == Some(index), file_name(&self.list[index]))
                             .truncate()
                             .min_size(vec2(ui.available_width(), 20.0)),
                     );
-                    if r.on_hover_text(self.list[i].display().to_string()).clicked() {
-                        self.current = Some(i);
+                    if response.on_hover_text(self.list[index].display().to_string()).clicked() {
+                        self.current = Some(index);
                     }
                 }
             });
@@ -434,36 +434,36 @@ impl Files {
     /// The buttons that add files and folders.
     fn add_ui(&mut self, ui: &mut Ui) {
         if ui.button(tr("Add files …")).clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).pick_files()
+            && let Some(paths) = rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).pick_files()
         {
-            self.add(&f);
+            self.add(&paths);
         }
         if ui.button(tr("Add folder …")).clicked()
-            && let Some(d) = rfd::FileDialog::new().pick_folder()
+            && let Some(folder) = rfd::FileDialog::new().pick_folder()
         {
-            self.add(&[d]);
+            self.add(&[folder]);
         }
     }
 
     /// The buttons that move or remove the selected file.
     fn edit_ui(&mut self, ui: &mut Ui) {
-        let on = self.current.filter(|&i| i < self.list.len());
+        let on = self.current.filter(|&index| index < self.list.len());
         if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_UP)).on_hover_text(tr("Up")).clicked()
-            && let Some(i) = on.filter(|&i| i > 0)
+            && let Some(index) = on.filter(|&index| index > 0)
         {
-            self.list.swap(i, i - 1);
-            self.current = Some(i - 1);
+            self.list.swap(index, index - 1);
+            self.current = Some(index - 1);
         }
         if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_DOWN)).on_hover_text(tr("Down")).clicked()
-            && let Some(i) = on.filter(|&i| i + 1 < self.list.len())
+            && let Some(index) = on.filter(|&index| index + 1 < self.list.len())
         {
-            self.list.swap(i, i + 1);
-            self.current = Some(i + 1);
+            self.list.swap(index, index + 1);
+            self.current = Some(index + 1);
         }
         if ui.add_enabled(on.is_some(), egui::Button::new(tr("Remove"))).clicked()
-            && let Some(i) = on
+            && let Some(index) = on
         {
-            self.list.remove(i);
+            self.list.remove(index);
         }
     }
 }
@@ -488,8 +488,8 @@ impl Dialog for SlideshowDialog {
         520.0
     }
 
-    fn drop_files(&mut self, f: &[PathBuf]) -> bool {
-        self.files.add(f);
+    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
+        self.files.add(paths);
         true
     }
 
@@ -497,43 +497,43 @@ impl Dialog for SlideshowDialog {
         self.files.show(ui, 180.0);
         ui.horizontal(|ui| {
             if ui.button(tr("Load list …")).clicked()
-                && let Some(p) = rfd::FileDialog::new().add_filter("TXT", &["txt"]).pick_file()
+                && let Some(path) = rfd::FileDialog::new().add_filter("TXT", &["txt"]).pick_file()
             {
-                match cli::read_file_list(&p) {
-                    Ok(l) => self.files.list = l,
-                    Err(e) => app.error(e.to_string()),
+                match cli::read_file_list(&path) {
+                    Ok(list) => self.files.list = list,
+                    Err(error) => app.error(error.to_string()),
                 }
             }
             if ui.add_enabled(!self.files.list.is_empty(), egui::Button::new(tr("Save list …"))).clicked()
-                && let Some(p) =
+                && let Some(path) =
                     rfd::FileDialog::new().add_filter("TXT", &["txt"]).set_file_name("slideshow.txt").save_file()
             {
-                let text: String = self.files.list.iter().map(|f| format!("{}\n", f.display())).collect();
-                if let Err(e) = std::fs::write(p, text) {
-                    app.error(e.to_string());
+                let text: String = self.files.list.iter().map(|file| format!("{}\n", file.display())).collect();
+                if let Err(error) = std::fs::write(path, text) {
+                    app.error(error.to_string());
                 }
             }
         });
         ui.separator();
-        let s = &mut self.show;
+        let options = &mut self.show;
         ui.horizontal(|ui| {
-            ui.radio_value(&mut s.advance, Advance::Timer, tr("One after the other"));
-            ui.radio_value(&mut s.advance, Advance::Random, tr("Random"));
-            ui.radio_value(&mut s.advance, Advance::ByHand, tr("Only with keys or mouse"));
+            ui.radio_value(&mut options.advance, Advance::Timer, tr("One after the other"));
+            ui.radio_value(&mut options.advance, Advance::Random, tr("Random"));
+            ui.radio_value(&mut options.advance, Advance::ByHand, tr("Only with keys or mouse"));
         });
         ui.horizontal(|ui| {
             ui.label(tr("Seconds for each picture"));
             with_spoken_name(
                 ui.add_enabled(
-                    s.advance != Advance::ByHand,
-                    DragValue::new(&mut s.seconds).range(0.1..=3600.0).speed(0.1),
+                    options.advance != Advance::ByHand,
+                    DragValue::new(&mut options.seconds).range(0.1..=3600.0).speed(0.1),
                 ),
                 tr("Seconds for each picture"),
             );
         });
-        ui.checkbox(&mut s.repeat, tr("Begin again at the end"));
-        ui.checkbox(&mut s.fullscreen, tr("Full screen"));
-        ui.checkbox(&mut s.show_text, tr("Show the file name"));
+        ui.checkbox(&mut options.repeat, tr("Begin again at the end"));
+        ui.checkbox(&mut options.fullscreen, tr("Full screen"));
+        ui.checkbox(&mut options.show_text, tr("Show the file name"));
         ui.label(RichText::new(tr("P stops and goes on, Esc ends it.")).weak());
         match answer(ui, tr("Start")) {
             None => true,
@@ -566,18 +566,18 @@ impl BatchDialog {
 
     /// The switches below the folder; the settings of the changes open below their switch.
     fn options_ui(&mut self, ui: &mut Ui) {
-        let b = &mut self.batch;
-        ui.checkbox(&mut b.overwrite, tr("Replace files that are there already"));
-        ui.checkbox(&mut b.delete_originals, tr("Move the originals to the recycle bin"));
-        ui.checkbox(&mut b.keep_date, tr("Keep the date of the files"));
-        ui.checkbox(&mut b.changes.on, tr("Change the pictures too"));
-        if b.changes.on {
+        let settings = &mut self.batch;
+        ui.checkbox(&mut settings.overwrite, tr("Replace files that are there already"));
+        ui.checkbox(&mut settings.delete_originals, tr("Move the originals to the recycle bin"));
+        ui.checkbox(&mut settings.keep_date, tr("Keep the date of the files"));
+        ui.checkbox(&mut settings.changes.on, tr("Change the pictures too"));
+        if settings.changes.on {
             ui.indent("changes", |ui| {
                 if ui.button(if self.changes { tr("Hide the changes") } else { tr("Set the changes …") }).clicked() {
                     self.changes = !self.changes;
                 }
                 if self.changes {
-                    Self::changes(ui, &mut b.changes);
+                    Self::changes(ui, &mut settings.changes);
                 }
             });
         }
@@ -588,106 +588,106 @@ impl BatchDialog {
         if self.files.list.is_empty() {
             return true;
         }
-        let (files, b, p) = (std::mem::take(&mut self.files.list), self.batch.clone(), Arc::new(Progress::default()));
-        let (n, rotate) = (files.len(), app.conf.rotate_exif);
-        app.run_in_background_with_progress(tr("Working …"), Some((p.clone(), n)), move || {
-            b.run(&files, rotate, &p);
+        let (files, batch, progress) = (std::mem::take(&mut self.files.list), self.batch.clone(), Arc::new(Progress::default()));
+        let (count, rotate) = (files.len(), app.conf.rotate_exif);
+        app.run_in_background_with_progress(tr("Working …"), Some((progress.clone(), count)), move || {
+            batch.run(&files, rotate, &progress);
             Box::new(move |app| {
                 app.run(Command::Refresh);
-                let mut lines = std::mem::take(&mut *p.report.lock().unwrap());
-                let failed = p.failed.load(Relaxed);
-                lines.insert(0, tf("Done: {}, not possible: {}", &[&(p.done.load(Relaxed) - failed), &failed]));
-                let mut d = BatchDialog::new(Vec::new(), b);
-                d.result = Some(Arc::new(Mutex::new(lines)));
-                app.open_dialog(d);
+                let mut lines = std::mem::take(&mut *progress.report.lock().unwrap());
+                let failed = progress.failed.load(Relaxed);
+                lines.insert(0, tf("Done: {}, not possible: {}", &[&(progress.done.load(Relaxed) - failed), &failed]));
+                let mut dialog = BatchDialog::new(Vec::new(), batch);
+                dialog.result = Some(Arc::new(Mutex::new(lines)));
+                app.open_dialog(dialog);
             })
         });
         false
     }
 
-    fn changes(ui: &mut Ui, c: &mut batch::Changes) {
-        ui.checkbox(&mut c.resize, tr("Resize"));
-        if c.resize {
-            ui.indent("resize", |ui| resize_ui(ui, &mut c.size, None));
+    fn changes(ui: &mut Ui, changes: &mut batch::Changes) {
+        ui.checkbox(&mut changes.resize, tr("Resize"));
+        if changes.resize {
+            ui.indent("resize", |ui| resize_ui(ui, &mut changes.size, None));
         }
-        ui.checkbox(&mut c.crop, tr("Crop"));
-        if c.crop {
+        ui.checkbox(&mut changes.crop, tr("Crop"));
+        if changes.crop {
             ui.indent("crop", |ui| {
                 ui.horizontal(|ui| {
-                    number_field(ui, tr("Width"), &mut c.crop_size[0], 1..=60_000);
+                    number_field(ui, tr("Width"), &mut changes.crop_size[0], 1..=60_000);
                     ui.label("×");
-                    number_field(ui, tr("Height"), &mut c.crop_size[1], 1..=60_000);
-                    corner(ui, tr("Place"), &mut c.crop_corner);
+                    number_field(ui, tr("Height"), &mut changes.crop_size[1], 1..=60_000);
+                    corner(ui, tr("Place"), &mut changes.crop_corner);
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Distance to the corner"));
-                    number_field(ui, tr("Distance from the side"), &mut c.crop_at[0], -60_000..=60_000);
-                    number_field(ui, tr("Distance from above or below"), &mut c.crop_at[1], -60_000..=60_000);
+                    number_field(ui, tr("Distance from the side"), &mut changes.crop_at[0], -60_000..=60_000);
+                    number_field(ui, tr("Distance from above or below"), &mut changes.crop_at[1], -60_000..=60_000);
                 });
             });
         }
-        ui.checkbox(&mut c.trim, tr("Crop borders by itself"));
+        ui.checkbox(&mut changes.trim, tr("Crop borders by itself"));
         ui.horizontal(|ui| {
             ui.label(tr("Rotate"));
             choice(
                 ui,
                 tr("Rotate"),
-                &mut c.quarter_turns,
+                &mut changes.quarter_turns,
                 &[(0, mark("Not at all")), (1, mark("To the right")), (2, "180°"), (3, mark("To the left"))],
             );
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut c.flip_h, tr("Flip horizontally"));
-            ui.checkbox(&mut c.flip_v, tr("Flip vertically"));
+            ui.checkbox(&mut changes.flip_h, tr("Flip horizontally"));
+            ui.checkbox(&mut changes.flip_v, tr("Flip vertically"));
         });
         ui.separator();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut c.auto, tr("Adjust by itself"));
-            ui.checkbox(&mut c.gray, tr("Greyscale"));
-            ui.checkbox(&mut c.negative, tr("Negative"));
+            ui.checkbox(&mut changes.auto, tr("Adjust by itself"));
+            ui.checkbox(&mut changes.gray, tr("Greyscale"));
+            ui.checkbox(&mut changes.negative, tr("Negative"));
         });
-        colors_ui(ui, &mut c.colors);
+        colors_ui(ui, &mut changes.colors);
         ui.horizontal(|ui| {
             ui.label(tr("Sharpen"));
-            number_field(ui, tr("Sharpen"), &mut c.sharpen, 0..=99);
+            number_field(ui, tr("Sharpen"), &mut changes.sharpen, 0..=99);
             ui.label(tr("Blur"));
-            number_field(ui, tr("Blur"), &mut c.blur, 0..=99);
+            number_field(ui, tr("Blur"), &mut changes.blur, 0..=99);
         });
         ui.horizontal(|ui| {
             ui.label(tr("Number of colours"));
             choice(
                 ui,
                 tr("Number of colours"),
-                &mut c.color_count,
+                &mut changes.color_count,
                 &[(0, mark("All")), (256, "256"), (16, "16"), (2, mark("2 (black and white)"))],
             );
         });
         ui.separator();
-        ui.checkbox(&mut c.canvas, tr("Canvas size"));
-        if c.canvas {
-            ui.indent("canvas", |ui| canvas_ui(ui, &mut c.canvas_margins, &mut c.background));
+        ui.checkbox(&mut changes.canvas, tr("Canvas size"));
+        if changes.canvas {
+            ui.indent("canvas", |ui| canvas_ui(ui, &mut changes.canvas_margins, &mut changes.background));
         }
-        ui.checkbox(&mut c.text, tr("Insert text"));
-        if c.text {
-            ui.indent("text", |ui| text_ui(ui, &mut c.text_options));
+        ui.checkbox(&mut changes.text, tr("Insert text"));
+        if changes.text {
+            ui.indent("text", |ui| text_ui(ui, &mut changes.text_options));
         }
         ui.horizontal(|ui| {
             ui.label(tr("Picture on top"));
             if ui
-                .button(if c.overlay.as_os_str().is_empty() {
+                .button(if changes.overlay.as_os_str().is_empty() {
                     tr("Choose …").to_string()
                 } else {
-                    file_name(&c.overlay)
+                    file_name(&changes.overlay)
                 })
                 .clicked()
             {
-                c.overlay =
+                changes.overlay =
                     rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).pick_file().unwrap_or_default();
             }
-            if !c.overlay.as_os_str().is_empty() {
-                corner(ui, tr("Place"), &mut c.overlay_corner);
+            if !changes.overlay.as_os_str().is_empty() {
+                corner(ui, tr("Place"), &mut changes.overlay_corner);
                 with_spoken_name(
-                    ui.add(DragValue::new(&mut c.overlay_percent).range(1..=100).suffix(" %")),
+                    ui.add(DragValue::new(&mut changes.overlay_percent).range(1..=100).suffix(" %")),
                     tr("Opacity"),
                 );
             }
@@ -704,22 +704,22 @@ impl Dialog for BatchDialog {
         600.0
     }
 
-    fn drop_files(&mut self, f: &[PathBuf]) -> bool {
-        self.files.add(f);
+    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
+        self.files.add(paths);
         true
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        if let Some(r) = &self.result {
-            return report_ui(ui, r);
+        if let Some(report) = &self.result {
+            return report_ui(ui, report);
         }
         ui.horizontal(|ui| {
-            for (m, t) in [
+            for (mode, label) in [
                 (Mode::Convert, tr("Convert")),
                 (Mode::ConvertRename, tr("Convert and rename")),
                 (Mode::Rename, tr("Rename")),
             ] {
-                ui.radio_value(&mut self.batch.mode, m, t);
+                ui.radio_value(&mut self.batch.mode, mode, label);
             }
         });
         self.files.show(ui, 130.0);
@@ -745,11 +745,11 @@ impl Dialog for BatchDialog {
 }
 
 /// The result of a run, with the button that closes it.
-fn report_ui(ui: &mut Ui, r: &Arc<Mutex<Vec<String>>>) -> bool {
-    let lines = r.lock().unwrap();
+fn report_ui(ui: &mut Ui, report: &Arc<Mutex<Vec<String>>>) -> bool {
+    let lines = report.lock().unwrap();
     ScrollArea::both().max_height(360.0).auto_shrink(false).show_rows(ui, 18.0, lines.len(), |ui, rows| {
-        for l in &lines[rows] {
-            ui.label(l);
+        for line in &lines[rows] {
+            ui.label(line);
         }
     });
     ui.add_space(8.0);
@@ -757,40 +757,40 @@ fn report_ui(ui: &mut Ui, r: &Arc<Mutex<Vec<String>>>) -> bool {
 }
 
 /// The format and its settings.
-fn format_ui(ui: &mut Ui, b: &mut Batch) {
+fn format_ui(ui: &mut Ui, batch: &mut Batch) {
     ui.horizontal(|ui| {
         ui.label(tr("Format"));
-        let now = FORMATS.iter().find(|f| f.0 == b.format).map_or("", |f| f.1);
-        let r = egui::ComboBox::from_id_salt("format").selected_text(now).height(400.0).show_ui(ui, |ui| {
-            for (end, n) in FORMATS {
-                ui.selectable_value(&mut b.format, end.to_string(), format!("{n}  (.{end})"));
+        let selected_name = FORMATS.iter().find(|entry| entry.0 == batch.format).map_or("", |entry| entry.1);
+        let combo = egui::ComboBox::from_id_salt("format").selected_text(selected_name).height(400.0).show_ui(ui, |ui| {
+            for (end, name) in FORMATS {
+                ui.selectable_value(&mut batch.format, end.to_string(), format!("{name}  (.{end})"));
             }
         });
-        with_spoken_name(r.response, tr("Format"));
+        with_spoken_name(combo.response, tr("Format"));
     });
-    save_options(ui, &b.format.clone(), &mut b.save);
+    save_options(ui, &batch.format.clone(), &mut batch.save);
 }
 
 /// The new name pattern and its numbers; the first file shows how it will look.
-fn naming_ui(ui: &mut Ui, b: &mut Batch, files: &[PathBuf]) {
+fn naming_ui(ui: &mut Ui, batch: &mut Batch, files: &[PathBuf]) {
     ui.horizontal(|ui| {
         ui.label(tr("New name"));
-        with_spoken_name(ui.add(TextEdit::singleline(&mut b.pattern).desired_width(220.0)), tr("New name"))
+        with_spoken_name(ui.add(TextEdit::singleline(&mut batch.pattern).desired_width(220.0)), tr("New name"))
             .on_hover_text(tr(
                 "### number, * old name, $W width, $H height, $T(%Y-%m-%d) file date, $E36867 date taken",
             ));
         ui.label(tr("from"));
-        number_field(ui, tr("First number"), &mut b.first_number, 0..=9_999_999);
+        number_field(ui, tr("First number"), &mut batch.first_number, 0..=9_999_999);
         ui.label("+");
-        number_field(ui, tr("Step"), &mut b.number_step, 1..=1000);
+        number_field(ui, tr("Step"), &mut batch.number_step, 1..=1000);
     });
-    if let Some(f) = files.first() {
+    if let Some(file) = files.first() {
         ui.label(
             RichText::new(format!(
                 "{} {} {}",
-                file_name(f),
+                file_name(file),
                 icon::ARROW_RIGHT,
-                file_name(&b.target(f, None, (0, 0), 0, files.len()))
+                file_name(&batch.target(file, None, (0, 0), 0, files.len()))
             ))
             .weak(),
         );
@@ -804,9 +804,9 @@ fn folder_ui(ui: &mut Ui, folder: &mut PathBuf) {
         let here = tr("of each file").to_string();
         let text = if folder.as_os_str().is_empty() { here } else { folder.display().to_string() };
         if ui.add(egui::Button::new(format!("{}  {text}", icon::FOLDER)).truncate()).clicked()
-            && let Some(d) = pick_folder(folder.as_path())
+            && let Some(chosen) = pick_folder(folder.as_path())
         {
-            *folder = d;
+            *folder = chosen;
         }
         if !folder.as_os_str().is_empty()
             && ui.button(icon::X).on_hover_text(tr("Use the folder of each file")).clicked()
@@ -832,8 +832,8 @@ impl Dialog for Join {
         500.0
     }
 
-    fn drop_files(&mut self, f: &[PathBuf]) -> bool {
-        self.files.add(f);
+    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
+        self.files.add(paths);
         true
     }
 
@@ -853,10 +853,10 @@ impl Dialog for Join {
                 if how < 2 {
                     app.save_changes_then(move |app| {
                         app.run_in_background(tr("Working …"), move || {
-                            let r = cli::load_and_join(&files, how == 1, rotate);
-                            Box::new(move |app| match r {
-                                Ok(i) => app.show_unsaved_picture(i, "panorama"),
-                                Err(e) => app.error(e),
+                            let result = cli::load_and_join(&files, how == 1, rotate);
+                            Box::new(move |app| match result {
+                                Ok(picture) => app.show_unsaved_picture(picture, "panorama"),
+                                Err(error) => app.error(error),
                             })
                         })
                     });
@@ -868,14 +868,14 @@ impl Dialog for Join {
                     return true;
                 };
                 app.run_in_background(tr("Saving …"), move || {
-                    let mut all = Vec::new();
-                    let r = files
+                    let mut all_pages = Vec::new();
+                    let result = files
                         .iter()
-                        .try_for_each(|f| cli::load_all_pages(img::load(f, 0, rotate)?, rotate).map(|p| all.extend(p)))
-                        .and_then(|()| img::save(&all, &to, &opt, None));
-                    Box::new(move |app| match r {
+                        .try_for_each(|file| cli::load_all_pages(img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages)))
+                        .and_then(|()| img::save(&all_pages, &to, &opt, None));
+                    Box::new(move |app| match result {
                         Ok(()) => app.save_changes_then(move |app| app.open(&to)),
-                        Err(e) => app.error(e),
+                        Err(error) => app.error(error),
                     })
                 });
                 false
@@ -906,8 +906,8 @@ impl Search {
             (self.folder.clone(), self.text.to_lowercase(), self.with_subfolders, ctx.clone());
         std::thread::spawn(move || {
             let mut folders = vec![folder];
-            while let Some(d) = folders.pop() {
-                if !search_folder(&d, &text, deep, &stop, &tx, &mut folders) {
+            while let Some(current_folder) = folders.pop() {
+                if !search_folder(&current_folder, &text, deep, &stop, &tx, &mut folders) {
                     return;
                 }
                 ctx.request_repaint();
@@ -922,7 +922,7 @@ impl Search {
         if let Some((_, rx)) = &self.running {
             loop {
                 match rx.try_recv() {
-                    Ok(p) => self.found.list.push(p),
+                    Ok(path) => self.found.list.push(path),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.running = None;
@@ -938,11 +938,11 @@ impl Search {
         let mut go = false;
         ui.horizontal(|ui| {
             ui.label(tr("Name contains"));
-            let r = with_spoken_name(
+            let response = with_spoken_name(
                 ui.add(TextEdit::singleline(&mut self.text).desired_width(200.0)),
                 tr("Name contains"),
             );
-            go = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            go = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             go |= main_button(ui, tr("Search"));
             if self.running.is_some() {
                 ui.spinner();
@@ -955,13 +955,13 @@ impl Search {
     fn buttons_ui(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let mut stay = true;
         ui.horizontal(|ui| {
-            let some = !self.found.list.is_empty();
-            if ui.add_enabled(some, egui::Button::new(tr("View all"))).clicked() {
-                let (list, at) = (self.found.list.clone(), self.found.current.unwrap_or(0));
-                app.save_changes_then(move |app| app.set_list(list, at));
+            let has_found = !self.found.list.is_empty();
+            if ui.add_enabled(has_found, egui::Button::new(tr("View all"))).clicked() {
+                let (list, index) = (self.found.list.clone(), self.found.current.unwrap_or(0));
+                app.save_changes_then(move |app| app.set_list(list, index));
                 stay = false;
             }
-            if ui.add_enabled(some, egui::Button::new(tr("Convert or rename many …"))).clicked() {
+            if ui.add_enabled(has_found, egui::Button::new(tr("Convert or rename many …"))).clicked() {
                 app.open_dialog(BatchDialog::new(self.found.list.clone(), app.conf.batch.clone()));
                 stay = false;
             }
@@ -973,22 +973,22 @@ impl Search {
 
 /// Looks through one folder and sends the pictures found; false when the search must end.
 fn search_folder(
-    d: &Path,
+    folder: &Path,
     text: &str,
     deep: bool,
     stop: &std::sync::atomic::AtomicBool,
     tx: &std::sync::mpsc::Sender<PathBuf>,
     folders: &mut Vec<PathBuf>,
 ) -> bool {
-    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         if stop.load(Relaxed) {
             return false;
         }
         // links are left out, because they can lead in circles
-        let (p, dir) = (e.path(), e.file_type().is_ok_and(|t| t.is_dir()));
-        if dir && deep {
-            folders.push(p);
-        } else if !dir && img::is_picture(&p) && file_name(&p).to_lowercase().contains(text) && tx.send(p).is_err() {
+        let (path, is_folder) = (entry.path(), entry.file_type().is_ok_and(|file_type| file_type.is_dir()));
+        if is_folder && deep {
+            folders.push(path);
+        } else if !is_folder && img::is_picture(&path) && file_name(&path).to_lowercase().contains(text) && tx.send(path).is_err() {
             return false;
         }
     }
@@ -997,8 +997,8 @@ fn search_folder(
 
 impl Drop for Search {
     fn drop(&mut self) {
-        if let Some((s, _)) = &self.running {
-            s.store(true, Relaxed);
+        if let Some((stop, _)) = &self.running {
+            stop.store(true, Relaxed);
         }
     }
 }
@@ -1018,9 +1018,9 @@ impl Dialog for Search {
         ui.horizontal(|ui| {
             ui.label(tr("In the folder"));
             if ui.add(egui::Button::new(format!("{}  {}", icon::FOLDER, self.folder.display())).truncate()).clicked()
-                && let Some(d) = pick_folder(&self.folder)
+                && let Some(folder) = pick_folder(&self.folder)
             {
-                self.folder = d;
+                self.folder = folder;
             }
         });
         ui.checkbox(&mut self.with_subfolders, tr("Also in the folders inside"));
@@ -1043,28 +1043,28 @@ pub struct Info {
 
 impl Info {
     pub fn new(app: &App) -> Self {
-        let mut i = Self { facts: Vec::new(), exif: Vec::new(), colors: None };
-        let (Some(d), Some(p)) = (&app.doc, app.image()) else { return i };
-        let (w, h) = p.dimensions();
-        let a = batch::FileFacts::of_doc(d, app.position, app.files.len().max(1), 0);
-        let mut put = |k, v: String| i.facts.push((k, v));
-        put(tr("File"), file_name(&d.path));
-        put(tr("Folder"), d.path.parent().map_or(String::new(), |p| p.display().to_string()));
-        put(tr("Format"), d.format.clone());
-        put(tr("Size"), format!("{w} × {h}  ({:.2} MP, {:.3})", w as f64 * h as f64 / 1e6, w as f64 / h as f64));
-        put(tr("Colours of the file"), format!("{} BPP", d.bpp));
+        let mut info = Self { facts: Vec::new(), exif: Vec::new(), colors: None };
+        let (Some(doc), Some(picture)) = (&app.doc, app.image()) else { return info };
+        let (width, height) = picture.dimensions();
+        let file_facts = batch::FileFacts::of_doc(doc, app.position, app.files.len().max(1), 0);
+        let mut put = |key, value: String| info.facts.push((key, value));
+        put(tr("File"), file_name(&doc.path));
+        put(tr("Folder"), doc.path.parent().map_or(String::new(), |parent| parent.display().to_string()));
+        put(tr("Format"), doc.format.clone());
+        put(tr("Size"), format!("{width} × {height}  ({:.2} MP, {:.3})", width as f64 * height as f64 / 1e6, width as f64 / height as f64));
+        put(tr("Colours of the file"), format!("{} BPP", doc.bpp));
         let (page, pages) = app.page_and_count();
         if pages > 1 {
             put(tr("Page"), format!("{} / {pages}", page + 1));
         }
-        put(tr("File size"), format!("{}  ({} B)", batch::file_size(d.bytes), d.bytes));
-        put(tr("In memory"), batch::file_size(app.frames.iter().map(|f| f.0.len() as u64).sum()));
-        put(tr("Place in the folder"), batch::fill_pattern("$X", &a));
-        put(tr("Date changed"), batch::fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &a));
-        put(tr("Loaded in"), format!("{} ms", d.load_ms));
+        put(tr("File size"), format!("{}  ({} B)", batch::file_size(doc.bytes), doc.bytes));
+        put(tr("In memory"), batch::file_size(app.frames.iter().map(|frame| frame.0.len() as u64).sum()));
+        put(tr("Place in the folder"), batch::fill_pattern("$X", &file_facts));
+        put(tr("Date changed"), batch::fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &file_facts));
+        put(tr("Loaded in"), format!("{} ms", doc.load_ms));
         // the numbers from left to right are the time and the lens; the long list is below
-        i.exif = d.exif.as_deref().map(img::exif_entries).unwrap_or_default();
-        i
+        info.exif = doc.exif.as_deref().map(img::exif_entries).unwrap_or_default();
+        info
     }
 }
 
@@ -1078,21 +1078,21 @@ impl Dialog for Info {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let row = |ui: &mut Ui, k: &str, v: &str| {
-            ui.label(RichText::new(k).weak());
-            ui.add(egui::Label::new(v).wrap().selectable(true));
+        let row = |ui: &mut Ui, key: &str, value: &str| {
+            ui.label(RichText::new(key).weak());
+            ui.add(egui::Label::new(value).wrap().selectable(true));
             ui.end_row();
         };
         Grid::new("facts").num_columns(2).spacing([20.0, 5.0]).max_col_width(350.0).show(ui, |ui| {
-            for (k, v) in &self.facts {
-                row(ui, k, v);
+            for (key, value) in &self.facts {
+                row(ui, key, value);
             }
             ui.label(RichText::new(tr("Different colours")).weak());
             match self.colors {
-                Some(n) => _ = ui.label(n.to_string()),
+                Some(count) => _ = ui.label(count.to_string()),
                 None => {
                     if ui.button(tr("Count")).clicked() {
-                        self.colors = app.image().map(|i| ops::count_colors(i));
+                        self.colors = app.image().map(|picture| ops::count_colors(picture));
                     }
                 }
             }
@@ -1101,14 +1101,14 @@ impl Dialog for Info {
         if !self.exif.is_empty() {
             ui.collapsing(tf("Camera information ({})", &[&self.exif.len()]), |ui| {
                 Grid::new("exif").num_columns(2).striped(true).max_col_width(320.0).show(ui, |ui| {
-                    for (k, v) in &self.exif {
-                        row(ui, k, v);
+                    for (key, value) in &self.exif {
+                        row(ui, key, value);
                     }
                 });
             });
         }
         ui.add_space(8.0);
-        !main_button(ui, tr("Close")) && !ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::I))
+        !main_button(ui, tr("Close")) && !ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::I))
     }
 }
 
@@ -1119,7 +1119,7 @@ pub struct Histogram {
 
 impl Histogram {
     pub fn new(app: &App) -> Self {
-        Self { counts: app.image().map_or([[0; 256]; 4], |i| ops::histogram(i)), shown: [true, true, true, false] }
+        Self { counts: app.image().map_or([[0; 256]; 4], |picture| ops::histogram(picture)), shown: [true, true, true, false] }
     }
 }
 
@@ -1133,9 +1133,9 @@ impl Dialog for Histogram {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) -> bool {
-        let (r, resp) = ui.allocate_exact_size(vec2(512.0, 220.0), Sense::hover());
-        let p = ui.painter_at(r);
-        p.rect_filled(r, 4.0, Color32::from_gray(24));
+        let (rect, response) = ui.allocate_exact_size(vec2(512.0, 220.0), Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 4.0, Color32::from_gray(24));
         let colors = [
             Color32::from_rgb(230, 60, 60),
             Color32::from_rgb(60, 200, 80),
@@ -1143,27 +1143,27 @@ impl Dialog for Histogram {
             Color32::from_gray(200),
         ];
         // single colours like a white background would press everything else flat
-        let mut all: Vec<u32> = (0..4).filter(|&c| self.shown[c]).flat_map(|c| self.counts[c]).collect();
-        all.sort_unstable();
-        let most = all.get(all.len() * 99 / 100).copied().unwrap_or(1).max(1) as f32;
-        for c in (0..4).filter(|&c| self.shown[c]) {
-            for (x, &n) in self.counts[c].iter().enumerate() {
-                let x = r.left() + x as f32 * 2.0;
-                let y = r.bottom() - (n as f32 / most).min(1.0) * (r.height() - 4.0);
-                p.rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + 2.0, r.bottom())),
+        let mut all_counts: Vec<u32> = (0..4).filter(|&channel| self.shown[channel]).flat_map(|channel| self.counts[channel]).collect();
+        all_counts.sort_unstable();
+        let most = all_counts.get(all_counts.len() * 99 / 100).copied().unwrap_or(1).max(1) as f32;
+        for channel in (0..4).filter(|&channel| self.shown[channel]) {
+            for (x, &count) in self.counts[channel].iter().enumerate() {
+                let x = rect.left() + x as f32 * 2.0;
+                let y = rect.bottom() - (count as f32 / most).min(1.0) * (rect.height() - 4.0);
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + 2.0, rect.bottom())),
                     0.0,
-                    colors[c].gamma_multiply(0.55),
+                    colors[channel].gamma_multiply(0.55),
                 );
             }
         }
-        let at = resp.hover_pos().map(|p| ((p.x - r.left()) / 2.0).clamp(0.0, 255.0) as usize);
-        ui.label(at.map_or(" ".into(), |i| {
-            format!("{i}:   R {}   G {}   B {}", self.counts[0][i], self.counts[1][i], self.counts[2][i])
+        let hovered_level = response.hover_pos().map(|pos| ((pos.x - rect.left()) / 2.0).clamp(0.0, 255.0) as usize);
+        ui.label(hovered_level.map_or(" ".into(), |level| {
+            format!("{level}:   R {}   G {}   B {}", self.counts[0][level], self.counts[1][level], self.counts[2][level])
         }));
         ui.horizontal(|ui| {
-            for (i, t) in [tr("Red"), tr("Green"), tr("Blue"), tr("Brightness")].into_iter().enumerate() {
-                ui.checkbox(&mut self.shown[i], t);
+            for (i, label) in [tr("Red"), tr("Green"), tr("Blue"), tr("Brightness")].into_iter().enumerate() {
+                ui.checkbox(&mut self.shown[i], label);
             }
         });
         ui.add_space(6.0);
@@ -1177,12 +1177,12 @@ pub struct Hex {
 }
 
 impl Hex {
-    pub fn new(p: &Path) -> Self {
+    pub fn new(path: &Path) -> Self {
         use std::io::Read;
         let mut data = Vec::new();
         // ponytail: the first 16 MB; reading on demand if someone needs more
-        let _ = std::fs::File::open(p).and_then(|f| f.take(16 << 20).read_to_end(&mut data));
-        Self { data, name: file_name(p) }
+        let _ = std::fs::File::open(path).and_then(|file| file.take(16 << 20).read_to_end(&mut data));
+        Self { data, name: file_name(path) }
     }
 }
 
@@ -1201,12 +1201,12 @@ impl Dialog for Hex {
             16.0,
             self.data.len().div_ceil(16),
             |ui, rows| {
-                for r in rows {
-                    let b = &self.data[r * 16..(r * 16 + 16).min(self.data.len())];
-                    let hex: String = b.iter().map(|b| format!("{b:02X} ")).collect();
+                for row in rows {
+                    let bytes = &self.data[row * 16..(row * 16 + 16).min(self.data.len())];
+                    let hex: String = bytes.iter().map(|byte| format!("{byte:02X} ")).collect();
                     let text: String =
-                        b.iter().map(|&b| if (32..127).contains(&b) { b as char } else { '.' }).collect();
-                    ui.monospace(format!("{:08X}  {hex:<48} {text}", r * 16));
+                        bytes.iter().map(|&byte| if (32..127).contains(&byte) { byte as char } else { '.' }).collect();
+                    ui.monospace(format!("{:08X}  {hex:<48} {text}", row * 16));
                 }
             },
         );
@@ -1232,7 +1232,7 @@ impl Dialog for Help {
             ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
         } else {
             Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
-                for (t, c) in [
+                for (label, command) in [
                     (tr("Next file"), Command::Next),
                     (tr("Previous file"), Command::Previous),
                     (tr("Open …"), Command::Open),
@@ -1253,22 +1253,22 @@ impl Dialog for Help {
                     (tr("Slideshow …"), Command::Slideshow),
                     (tr("Delete"), Command::Delete),
                 ] {
-                    ui.strong(crate::ui::key_text(c).unwrap_or_default());
-                    ui.label(t);
+                    ui.strong(crate::ui::key_text(command).unwrap_or_default());
+                    ui.label(label);
                     ui.end_row();
                 }
             });
             ui.add_space(6.0);
             ui.label(tr("The other keys stand beside the commands in the menus."));
             ui.separator();
-            for t in [
+            for text in [
                 tr("Wheel: next or previous picture; moves a picture larger than the window"),
                 tr("Ctrl and wheel: zoom"),
                 tr("Left button: draw a selection; a click into it makes it as large as the window"),
                 tr("Right button: move the picture"),
                 tr("Double click: full screen"),
             ] {
-                ui.label(t);
+                ui.label(text);
             }
         }
         ui.add_space(8.0);
@@ -1285,7 +1285,7 @@ pub struct Selection {
 
 impl Selection {
     pub fn new(app: &App) -> Self {
-        let size = app.image().map_or((1, 1), |i| i.dimensions());
+        let size = app.image().map_or((1, 1), |picture| picture.dimensions());
         Self { rect: app.selection.unwrap_or([0, 0, size.0, size.1]), size }
     }
 }
@@ -1296,18 +1296,18 @@ impl Dialog for Selection {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let (w, h) = self.size;
-        let [x, y, sw, sh] = &mut self.rect;
+        let (width, height) = self.size;
+        let [x, y, selection_width, selection_height] = &mut self.rect;
         Grid::new("selection").num_columns(4).show(ui, |ui| {
             ui.label("X");
-            number_field(ui, "X", x, 0..=w - 1);
+            number_field(ui, "X", x, 0..=width - 1);
             ui.label("Y");
-            number_field(ui, "Y", y, 0..=h - 1);
+            number_field(ui, "Y", y, 0..=height - 1);
             ui.end_row();
             ui.label(tr("Width"));
-            number_field(ui, tr("Width"), sw, 1..=w - *x);
+            number_field(ui, tr("Width"), selection_width, 1..=width - *x);
             ui.label(tr("Height"));
-            number_field(ui, tr("Height"), sh, 1..=h - *y);
+            number_field(ui, tr("Height"), selection_height, 1..=height - *y);
             ui.end_row();
         });
         app.selection = Some(self.rect);
@@ -1320,35 +1320,35 @@ impl Dialog for Selection {
     }
 }
 
-fn text_ui(ui: &mut Ui, t: &mut Text) {
+fn text_ui(ui: &mut Ui, text_item: &mut Text) {
     with_spoken_name(
-        ui.add(TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY).hint_text(tr("Text"))),
+        ui.add(TextEdit::multiline(&mut text_item.text).desired_rows(2).desired_width(f32::INFINITY).hint_text(tr("Text"))),
         tr("Text"),
     );
     ui.horizontal(|ui| {
         ui.label(tr("Size"));
-        number_field(ui, tr("Size"), &mut t.size, 4.0..=2000.0);
-        color_field(ui, tr("Text colour"), &mut t.color);
-        let mut on = t.background.is_some();
+        number_field(ui, tr("Size"), &mut text_item.size, 4.0..=2000.0);
+        color_field(ui, tr("Text colour"), &mut text_item.color);
+        let mut on = text_item.background.is_some();
         if ui.checkbox(&mut on, tr("Background")).changed() {
-            t.background = on.then_some([0, 0, 0, 160]);
+            text_item.background = on.then_some([0, 0, 0, 160]);
         }
-        if let Some(b) = &mut t.background {
-            color_field(ui, tr("Background"), b);
+        if let Some(color) = &mut text_item.background {
+            color_field(ui, tr("Background"), color);
         }
     });
     ui.horizontal(|ui| {
-        corner(ui, tr("Place"), &mut t.corner);
+        corner(ui, tr("Place"), &mut text_item.corner);
         ui.label(tr("Distance"));
-        number_field(ui, tr("Distance from the side"), &mut t.offset[0], -60_000..=60_000);
-        number_field(ui, tr("Distance from above or below"), &mut t.offset[1], -60_000..=60_000);
+        number_field(ui, tr("Distance from the side"), &mut text_item.offset[0], -60_000..=60_000);
+        number_field(ui, tr("Distance from above or below"), &mut text_item.offset[1], -60_000..=60_000);
     });
     ui.horizontal(|ui| {
-        let text = if t.font.as_os_str().is_empty() { tr("Font file …").to_string() } else { file_name(&t.font) };
+        let text = if text_item.font.as_os_str().is_empty() { tr("Font file …").to_string() } else { file_name(&text_item.font) };
         if ui.button(text).clicked() {
-            let d = rfd::FileDialog::new().add_filter(tr("Fonts"), &["ttf", "otf", "ttc"]);
+            let dialog = rfd::FileDialog::new().add_filter(tr("Fonts"), &["ttf", "otf", "ttc"]);
             let fonts = Path::new(if cfg!(windows) { r"C:\Windows\Fonts" } else { "/usr/share/fonts" });
-            t.font = d.set_directory(fonts).pick_file().unwrap_or_default();
+            text_item.font = dialog.set_directory(fonts).pick_file().unwrap_or_default();
         }
     });
 }
@@ -1356,14 +1356,14 @@ fn text_ui(ui: &mut Ui, t: &mut Text) {
 pub struct InsertText(Text);
 
 impl InsertText {
-    pub fn new(sel: Option<Rect>) -> Self {
-        let mut t = Text::default();
-        if let Some([.., h]) = sel {
+    pub fn new(selection: Option<Rect>) -> Self {
+        let mut text = Text::default();
+        if let Some([.., height]) = selection {
             // the selection says where and how large; the text begins at its corner
-            t.offset = [0, 0];
-            t.size = (h as f32 * 0.7).max(8.0);
+            text.offset = [0, 0];
+            text.size = (height as f32 * 0.7).max(8.0);
         }
-        Self(t)
+        Self(text)
     }
 }
 
@@ -1434,9 +1434,9 @@ impl Dialog for Overlay {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let text = if self.file.as_os_str().is_empty() { tr("Choose …").to_string() } else { file_name(&self.file) };
         if ui.button(text).clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).pick_file()
+            && let Some(file) = rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).pick_file()
         {
-            self.file = f;
+            self.file = file;
         }
         ui.horizontal(|ui| {
             corner(ui, tr("Place"), &mut self.corner);
@@ -1486,11 +1486,11 @@ impl Dialog for NewPicture {
         });
         match answer(ui, tr("OK")) {
             Some(true) => {
-                let i = image::RgbaImage::from_pixel(self.size[0], self.size[1], image::Rgba(self.back));
-                app.save_changes_then(move |app| app.show_unsaved_picture(i, "new"));
+                let picture = image::RgbaImage::from_pixel(self.size[0], self.size[1], image::Rgba(self.back));
+                app.save_changes_then(move |app| app.show_unsaved_picture(picture, "new"));
                 false
             }
-            a => a.is_none(),
+            reply => reply.is_none(),
         }
     }
 }
@@ -1504,23 +1504,23 @@ struct Sketch {
 
 impl Sketch {
     fn show(&mut self, app: &App, ui: &mut Ui, op: &Op) {
-        let Some(i) = app.image() else { return };
-        let (small, k) = self.small.get_or_insert_with(|| {
-            let s = ops::shrink(i, 520);
-            let k = s.width() as f32 / i.width() as f32;
-            (s, k)
+        let Some(picture) = app.image() else { return };
+        let (small, scale) = self.small.get_or_insert_with(|| {
+            let shrunk = ops::shrink(picture, 520);
+            let scale = shrunk.width() as f32 / picture.width() as f32;
+            (shrunk, scale)
         });
-        if self.shown.as_ref().is_none_or(|s| s.0 != *op) {
-            let mut i = small.clone();
-            if op.scaled(*k).run(&mut i, None).is_err() {
+        if self.shown.as_ref().is_none_or(|shown| shown.0 != *op) {
+            let mut copy = small.clone();
+            if op.scaled(*scale).run(&mut copy, None).is_err() {
                 return;
             }
-            let c = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
-            self.shown = Some((op.clone(), ui.ctx().load_texture("sketch", c, egui::TextureOptions::LINEAR)));
+            let color_image = egui::ColorImage::from_rgba_unmultiplied([copy.width() as usize, copy.height() as usize], &copy);
+            self.shown = Some((op.clone(), ui.ctx().load_texture("sketch", color_image, egui::TextureOptions::LINEAR)));
         }
-        if let Some((_, t)) = &self.shown {
+        if let Some((_, texture)) = &self.shown {
             ui.vertical_centered(|ui| {
-                ui.add(egui::Image::new(t).max_size(vec2(ui.available_width(), 260.0)).alt_text(tr("Preview")))
+                ui.add(egui::Image::new(texture).max_size(vec2(ui.available_width(), 260.0)).alt_text(tr("Preview")))
             });
         }
     }
@@ -1555,66 +1555,66 @@ impl Dialog for Turn {
 }
 
 /// The settings for a new size; `now` is the size it has, when it is known.
-fn resize_ui(ui: &mut Ui, r: &mut Resize, now: Option<(u32, u32)>) {
+fn resize_ui(ui: &mut Ui, resize: &mut Resize, now: Option<(u32, u32)>) {
     ui.horizontal(|ui| {
-        ui.radio_value(&mut r.side, Side::Both, tr("Width and height"));
-        ui.radio_value(&mut r.side, Side::Long, tr("Long side"));
-        ui.radio_value(&mut r.side, Side::Short, tr("Short side"));
+        ui.radio_value(&mut resize.side, Side::Both, tr("Width and height"));
+        ui.radio_value(&mut resize.side, Side::Long, tr("Long side"));
+        ui.radio_value(&mut resize.side, Side::Short, tr("Short side"));
     });
-    ui.horizontal(|ui| size_fields_ui(ui, r, now));
-    if r.side == Side::Both {
-        ui.checkbox(&mut r.keep_ratio, tr("Keep the proportions"));
+    ui.horizontal(|ui| size_fields_ui(ui, resize, now));
+    if resize.side == Side::Both {
+        ui.checkbox(&mut resize.keep_ratio, tr("Keep the proportions"));
         if now.is_none() {
             ui.label(RichText::new(tr("0 lets the program work out this side.")).weak());
         }
     }
     if now.is_none() {
-        ui.checkbox(&mut r.no_larger, tr("Do not make small pictures larger"));
+        ui.checkbox(&mut resize.no_larger, tr("Do not make small pictures larger"));
     }
     ui.horizontal(|ui| {
         ui.label(tr("Method"));
-        choice(ui, tr("Method"), &mut r.filter, ops::FILTERS);
+        choice(ui, tr("Method"), &mut resize.filter, ops::FILTERS);
     });
-    ui.checkbox(&mut r.sharpen, tr("Sharpen afterwards"));
+    ui.checkbox(&mut resize.sharpen, tr("Sharpen afterwards"));
 }
 
 /// The width and height fields of a new size, with the unit switch.
-fn size_fields_ui(ui: &mut Ui, r: &mut Resize, now: Option<(u32, u32)>) {
-    let most = if r.percent { 10_000.0 } else { 60_000.0 };
-    let a = number_field(ui, tr("Width"), &mut r.width, 0.0..=most);
-    if r.side == Side::Both {
+fn size_fields_ui(ui: &mut Ui, resize: &mut Resize, now: Option<(u32, u32)>) {
+    let most = if resize.percent { 10_000.0 } else { 60_000.0 };
+    let width_response = number_field(ui, tr("Width"), &mut resize.width, 0.0..=most);
+    if resize.side == Side::Both {
         ui.label("×");
-        let b = number_field(ui, tr("Height"), &mut r.height, 0.0..=most);
-        keep_proportions(r, now, &a, &b);
-        percent_ui(ui, r, now);
+        let height_response = number_field(ui, tr("Height"), &mut resize.height, 0.0..=most);
+        keep_proportions(resize, now, &width_response, &height_response);
+        percent_ui(ui, resize, now);
     } else {
-        r.percent = false;
+        resize.percent = false;
         ui.label(tr("pixels"));
     }
 }
 
 /// One number follows the other when the proportions are kept.
-fn keep_proportions(r: &mut Resize, now: Option<(u32, u32)>, a: &egui::Response, b: &egui::Response) {
-    if let (true, Some((w, h))) = (r.keep_ratio, now) {
-        let k = if r.percent { 1.0 } else { h as f32 / w as f32 };
-        if a.changed() {
-            r.height = (r.width * k).round();
-        } else if b.changed() {
-            r.width = (r.height / k).round();
+fn keep_proportions(resize: &mut Resize, now: Option<(u32, u32)>, width_response: &egui::Response, height_response: &egui::Response) {
+    if let (true, Some((width, height))) = (resize.keep_ratio, now) {
+        let ratio = if resize.percent { 1.0 } else { height as f32 / width as f32 };
+        if width_response.changed() {
+            resize.height = (resize.width * ratio).round();
+        } else if height_response.changed() {
+            resize.width = (resize.height / ratio).round();
         }
     }
 }
 
 /// The switch between pixels and percent; a change resets the size.
-fn percent_ui(ui: &mut Ui, r: &mut Resize, now: Option<(u32, u32)>) {
-    let mut percent = r.percent;
+fn percent_ui(ui: &mut Ui, resize: &mut Resize, now: Option<(u32, u32)>) {
+    let mut percent = resize.percent;
     ui.selectable_value(&mut percent, false, tr("pixels"));
     ui.selectable_value(&mut percent, true, "%");
-    if percent != r.percent {
-        r.percent = percent;
-        (r.width, r.height) = match now {
+    if percent != resize.percent {
+        resize.percent = percent;
+        (resize.width, resize.height) = match now {
             _ if percent => (100.0, 100.0),
-            Some((w, h)) => (w as f32, h as f32),
+            Some((width, height)) => (width as f32, height as f32),
             None => (1920.0, 0.0),
         };
     }
@@ -1627,15 +1627,15 @@ pub struct ResizeDialog {
 
 impl ResizeDialog {
     pub fn new(app: &App) -> Self {
-        let now = app.image().map_or((1, 1), |i| i.dimensions());
-        let r = Resize {
+        let now = app.image().map_or((1, 1), |picture| picture.dimensions());
+        let resize = Resize {
             width: now.0 as f32,
             height: now.1 as f32,
             percent: false,
             side: Side::Both,
             ..app.conf.resize.clone()
         };
-        Self { resize: r, now }
+        Self { resize, now }
     }
 }
 
@@ -1645,27 +1645,27 @@ impl Dialog for ResizeDialog {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let (w, h) = self.now;
-        ui.label(tf("Now: {}", &[&format!("{w} × {h}")]));
+        let (width, height) = self.now;
+        ui.label(tf("Now: {}", &[&format!("{width} × {height}")]));
         ui.horizontal_wrapped(|ui| {
-            for (t, k) in [(tr("Half"), 0.5), (tr("Double"), 2.0)] {
-                if ui.button(t).clicked() {
+            for (text, factor) in [(tr("Half"), 0.5), (tr("Double"), 2.0)] {
+                if ui.button(text).clicked() {
                     self.resize = Resize {
                         percent: false,
                         side: Side::Both,
-                        width: (w as f32 * k).round(),
-                        height: (h as f32 * k).round(),
+                        width: (width as f32 * factor).round(),
+                        height: (height as f32 * factor).round(),
                         ..self.resize.clone()
                     };
                 }
             }
-            for (sw, sh) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
-                if ui.button(format!("{sw} × {sh}")).clicked() {
+            for (preset_width, preset_height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+                if ui.button(format!("{preset_width} × {preset_height}")).clicked() {
                     self.resize = Resize {
                         percent: false,
                         side: Side::Both,
-                        width: sw,
-                        height: sh,
+                        width: preset_width,
+                        height: preset_height,
                         keep_ratio: true,
                         ..self.resize.clone()
                     };
@@ -1674,8 +1674,8 @@ impl Dialog for ResizeDialog {
         });
         ui.separator();
         resize_ui(ui, &mut self.resize, Some(self.now));
-        let (nw, nh) = self.resize.target(w, h);
-        ui.label(RichText::new(tf("New: {}", &[&format!("{nw} × {nh}")])).strong());
+        let (new_width, new_height) = self.resize.target(width, height);
+        ui.label(RichText::new(tf("New: {}", &[&format!("{new_width} × {new_height}")])).strong());
         let done = answer(ui, tr("Resize"));
         if done == Some(true) {
             app.conf.resize = self.resize.clone();
@@ -1686,10 +1686,10 @@ impl Dialog for ResizeDialog {
 
 fn canvas_ui(ui: &mut Ui, add: &mut [i32; 4], back: &mut [u8; 4]) {
     Grid::new("canvas").num_columns(4).show(ui, |ui| {
-        for (i, t) in [tr("Left"), tr("Right"), tr("Top"), tr("Bottom")].into_iter().enumerate() {
-            ui.label(t);
-            number_field(ui, t, &mut add[[0, 2, 1, 3][i]], -60_000..=60_000);
-            if i == 1 {
+        for (index, text) in [tr("Left"), tr("Right"), tr("Top"), tr("Bottom")].into_iter().enumerate() {
+            ui.label(text);
+            number_field(ui, text, &mut add[[0, 2, 1, 3][index]], -60_000..=60_000);
+            if index == 1 {
                 ui.end_row();
             }
         }
@@ -1743,11 +1743,11 @@ impl Dialog for FrameDialog {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        for ((n, c), t) in self.rings.iter_mut().zip([tr("Outside"), tr("Middle"), tr("Inside")]) {
+        for ((thickness, color), label) in self.rings.iter_mut().zip([tr("Outside"), tr("Middle"), tr("Inside")]) {
             ui.horizontal(|ui| {
-                ui.add_sized(vec2(90.0, 24.0), egui::Label::new(t));
-                number_field(ui, t, n, 0..=5000);
-                color_field(ui, t, c);
+                ui.add_sized(vec2(90.0, 24.0), egui::Label::new(label));
+                number_field(ui, label, thickness, 0..=5000);
+                color_field(ui, label, color);
             });
         }
         let op = Op::Frame(self.rings.clone());
@@ -1775,8 +1775,8 @@ impl Dialog for Depth {
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
-            for n in [256, 16, 2] {
-                ui.radio_value(&mut self.colors, n, n.to_string());
+            for color_count in [256, 16, 2] {
+                ui.radio_value(&mut self.colors, color_count, color_count.to_string());
             }
             number_field(ui, tr("Number of colours"), &mut self.colors, 2..=256);
         });
@@ -1786,28 +1786,28 @@ impl Dialog for Depth {
     }
 }
 
-fn colors_ui(ui: &mut Ui, c: &mut Colors) {
+fn colors_ui(ui: &mut Ui, colors: &mut Colors) {
     Grid::new("colors").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
         ui.spacing_mut().slider_width = 190.0;
-        let mut row = |t: &str, v: &mut i32, n: i32| {
-            ui.label(t);
+        let mut row = |label: &str, value: &mut i32, limit: i32| {
+            ui.label(label);
             // a double click goes back
-            if with_spoken_name(ui.add(Slider::new(v, -n..=n)), t).double_clicked() {
-                *v = 0;
+            if with_spoken_name(ui.add(Slider::new(value, -limit..=limit)), label).double_clicked() {
+                *value = 0;
             }
             ui.end_row();
         };
-        row(tr("Brightness"), &mut c.brightness, 255);
-        row(tr("Contrast"), &mut c.contrast, 127);
-        row(tr("Saturation"), &mut c.saturation, 255);
-        row(tr("Red"), &mut c.channels[0], 255);
-        row(tr("Green"), &mut c.channels[1], 255);
-        row(tr("Blue"), &mut c.channels[2], 255);
+        row(tr("Brightness"), &mut colors.brightness, 255);
+        row(tr("Contrast"), &mut colors.contrast, 127);
+        row(tr("Saturation"), &mut colors.saturation, 255);
+        row(tr("Red"), &mut colors.channels[0], 255);
+        row(tr("Green"), &mut colors.channels[1], 255);
+        row(tr("Blue"), &mut colors.channels[2], 255);
         ui.label(tr("Gamma"));
-        if with_spoken_name(ui.add(Slider::new(&mut c.gamma, 0.01..=6.99).max_decimals(2)), tr("Gamma"))
+        if with_spoken_name(ui.add(Slider::new(&mut colors.gamma, 0.01..=6.99).max_decimals(2)), tr("Gamma"))
             .double_clicked()
         {
-            c.gamma = 1.0;
+            colors.gamma = 1.0;
         }
         ui.end_row();
     });
@@ -1879,17 +1879,17 @@ impl Dialog for Effects {
         // strength and buttons stay in sight in a small window
         let height = (ui.ctx().content_rect().height() - 330.0).max(90.0);
         ScrollArea::vertical().auto_shrink([false, true]).max_height(height).show(ui, |ui| {
-            for (i, e) in self.all.iter().enumerate() {
-                ui.radio_value(&mut self.at, i, &e.0);
+            for (index, effect) in self.all.iter().enumerate() {
+                ui.radio_value(&mut self.at, index, &effect.0);
             }
         });
         ui.separator();
         let (_, op, low, high) = &mut self.all[self.at];
-        if let Op::Effect(_, n) | Op::Plugin(_, n) = op
+        if let Op::Effect(_, strength) | Op::Plugin(_, strength) = op
             && low < high
         {
             ui.label(tr("Strength"));
-            with_spoken_name(ui.add(Slider::new(n, *low..=*high)), tr("Strength"));
+            with_spoken_name(ui.add(Slider::new(strength, *low..=*high)), tr("Strength"));
         }
         let op = op.clone();
         let before = ui.button(tr("Hold to compare")).is_pointer_button_down_on();
@@ -1930,10 +1930,10 @@ impl Dialog for Replace {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.label(tr("Click on a colour in the picture to choose it."));
         // the canvas does not take clicks while a dialog is open, so it is safe to use them here
-        if let (Some([x, y]), Some(i), true) = (app.view.hover, app.image(), ui.input(|i| i.pointer.primary_clicked()))
-            && let Some(p) = i.get_pixel_checked(x, y)
+        if let (Some([x, y]), Some(picture), true) = (app.view.hover, app.image(), ui.input(|input| input.pointer.primary_clicked()))
+            && let Some(pixel) = picture.get_pixel_checked(x, y)
         {
-            self.from = p.0;
+            self.from = pixel.0;
         }
         ui.horizontal(|ui| {
             color_field(ui, tr("Replace this colour"), &mut self.from);
@@ -1982,8 +1982,8 @@ impl Default for CaptureOptions {
 pub struct Capture(CaptureOptions);
 
 impl Capture {
-    pub fn new(o: CaptureOptions) -> Self {
-        Self(o)
+    pub fn new(options: CaptureOptions) -> Self {
+        Self(options)
     }
 }
 
@@ -1993,8 +1993,8 @@ impl Dialog for Capture {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let o = &mut self.0;
-        for (i, t) in [
+        let options = &mut self.0;
+        for (index, text) in [
             tr("All screens"),
             tr("The screen with the pointer"),
             tr("The window in front"),
@@ -2003,55 +2003,55 @@ impl Dialog for Capture {
         .into_iter()
         .enumerate()
         {
-            ui.radio_value(&mut o.target, i as u8, t);
+            ui.radio_value(&mut options.target, index as u8, text);
         }
         ui.horizontal(|ui| {
             ui.label(tr("Wait seconds"));
-            with_spoken_name(ui.add(DragValue::new(&mut o.seconds).range(0.0..=600.0).speed(0.1)), tr("Wait seconds"));
+            with_spoken_name(ui.add(DragValue::new(&mut options.seconds).range(0.0..=600.0).speed(0.1)), tr("Wait seconds"));
         });
-        ui.checkbox(&mut o.hide_window, tr("Hide this window meanwhile"));
+        ui.checkbox(&mut options.hide_window, tr("Hide this window meanwhile"));
         ui.horizontal(|ui| {
-            let mut save = !o.folder.as_os_str().is_empty();
+            let mut save = !options.folder.as_os_str().is_empty();
             if ui.checkbox(&mut save, tr("Save at once in the folder")).changed() {
-                o.folder = if save { pick_folder(&o.folder).unwrap_or_default() } else { PathBuf::new() };
+                options.folder = if save { pick_folder(&options.folder).unwrap_or_default() } else { PathBuf::new() };
             }
-            ui.label(o.folder.display().to_string());
+            ui.label(options.folder.display().to_string());
         });
         match answer(ui, tr("Start")) {
             None => true,
             Some(false) => false,
             Some(true) => {
-                app.conf.capture = o.clone();
-                let o = o.clone();
-                app.save_changes_then(move |app| capture(app, o));
+                app.conf.capture = options.clone();
+                let copy = options.clone();
+                app.save_changes_then(move |app| capture(app, copy));
                 false
             }
         }
     }
 }
 
-fn capture(app: &mut App, o: CaptureOptions) {
+fn capture(app: &mut App, options: CaptureOptions) {
     use egui::ViewportCommand::{Focus, Minimized};
-    if o.hide_window {
+    if options.hide_window {
         app.ctx.send_viewport_cmd(Minimized(true));
     }
     app.run_in_background(tr("Waiting for the screenshot …"), move || {
         // the window needs a moment to disappear
-        std::thread::sleep(Duration::from_secs_f32(o.seconds.max(if o.hide_window { 0.5 } else { 0.0 })));
-        let r = sys::capture_screen(o.target);
-        let saved = r.as_ref().ok().filter(|_| !o.folder.as_os_str().is_empty()).map(|i| {
-            let d = cli::doc_without_file(i.clone(), "capture");
+        std::thread::sleep(Duration::from_secs_f32(options.seconds.max(if options.hide_window { 0.5 } else { 0.0 })));
+        let result = sys::capture_screen(options.target);
+        let saved = result.as_ref().ok().filter(|_| !options.folder.as_os_str().is_empty()).map(|picture| {
+            let doc = cli::doc_without_file(picture.clone(), "capture");
             let to =
-                o.folder.join(format!("{}.png", batch::fill_pattern(&o.name, &batch::FileFacts::of_doc(&d, 0, 1, 1))));
-            img::save(&d.frames, &to, &SaveOptions::default(), None).map(|()| to)
+                options.folder.join(format!("{}.png", batch::fill_pattern(&options.name, &batch::FileFacts::of_doc(&doc, 0, 1, 1))));
+            img::save(&doc.frames, &to, &SaveOptions::default(), None).map(|()| to)
         });
         Box::new(move |app| {
             app.ctx.send_viewport_cmd(Minimized(false));
             app.ctx.send_viewport_cmd(Focus);
-            match (r, saved) {
-                (Err(e), _) | (_, Some(Err(e))) => app.error(e),
-                (_, Some(Ok(p))) => app.open(&p),
-                (Ok(i), None) => app.show_unsaved_picture(i, "capture"),
+            match (result, saved) {
+                (Err(error), _) | (_, Some(Err(error))) => app.error(error),
+                (_, Some(Ok(path))) => app.open(&path),
+                (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
             }
         })
     });
@@ -2071,13 +2071,13 @@ impl Dialog for Settings {
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
-            for (i, t) in [tr("Viewing"), tr("Browsing"), tr("Editing"), tr("Program")].into_iter().enumerate() {
-                ui.selectable_value(&mut self.0, i as u8, t);
+            for (index, text) in [tr("Viewing"), tr("Browsing"), tr("Editing"), tr("Program")].into_iter().enumerate() {
+                ui.selectable_value(&mut self.0, index as u8, text);
             }
         });
         ui.separator();
-        let c = &mut app.conf;
-        let before = (c.rotate_exif, c.smooth);
+        let config = &mut app.conf;
+        let before = (config.rotate_exif, config.smooth);
         ui.set_min_height(290.0);
         match self.0 {
             0 => {
@@ -2090,78 +2090,78 @@ impl Dialog for Settings {
                         (Fit::Height, mark("Fit to height")),
                         (Fit::Off, mark("Original size")),
                     ];
-                    choice(ui, tr("Open pictures"), &mut c.fit, &all);
+                    choice(ui, tr("Open pictures"), &mut config.fit, &all);
                 });
-                ui.checkbox(&mut c.centered, tr("In the middle of the window"));
-                ui.checkbox(&mut c.smooth, tr("Smooth when zooming"));
-                ui.checkbox(&mut c.rotate_exif, tr("Turn photos as the camera was held"));
-                ui.checkbox(&mut c.checkers, tr("Show transparency as squares"));
+                ui.checkbox(&mut config.centered, tr("In the middle of the window"));
+                ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
+                ui.checkbox(&mut config.rotate_exif, tr("Turn photos as the camera was held"));
+                ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Background"));
-                    with_spoken_name(ui.color_edit_button_srgb(&mut c.background), tr("Background"));
+                    with_spoken_name(ui.color_edit_button_srgb(&mut config.background), tr("Background"));
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Zoom step in percent (0: fixed steps)"));
                     with_spoken_name(
-                        ui.add(DragValue::new(&mut c.zoom_step).range(0.0..=200.0)),
+                        ui.add(DragValue::new(&mut config.zoom_step).range(0.0..=200.0)),
                         tr("Zoom step in percent (0: fixed steps)"),
                     );
                 });
                 let hint = tr("$D folder, $F file, $X place in the folder, $W $H size, $S file size, $T date");
                 ui.label(tr("Text in full screen"));
                 with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut c.fullscreen_text).desired_width(f32::INFINITY)),
+                    ui.add(TextEdit::singleline(&mut config.fullscreen_text).desired_width(f32::INFINITY)),
                     tr("Text in full screen"),
                 )
                 .on_hover_text(hint);
                 ui.label(tr("Text in the slideshow"));
                 with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut c.slideshow_text).desired_width(f32::INFINITY)),
+                    ui.add(TextEdit::singleline(&mut config.slideshow_text).desired_width(f32::INFINITY)),
                     tr("Text in the slideshow"),
                 )
                 .on_hover_text(hint);
             }
             1 => {
-                ui.checkbox(&mut c.wheel_browses, tr("The mouse wheel goes to the next picture"));
-                ui.checkbox(&mut c.loop_folder, tr("After the last picture comes the first one"));
-                ui.checkbox(&mut c.ask_delete, tr("Ask before deleting"));
-                ui.checkbox(&mut c.zoom_lock, tr("Keep the zoom for the next picture"));
+                ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture"));
+                ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
+                ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
+                ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));
             }
             2 => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Steps that can be undone"));
-                    number_field(ui, tr("Steps that can be undone"), &mut c.undo_steps, 0..=20);
+                    number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
                 });
                 ui.separator();
                 ui.label(RichText::new(tr("For saving with Ctrl+S")).strong());
-                for f in ["jpg", "png", "tif"] {
+                for extension in ["jpg", "png", "tif"] {
                     ui.horizontal(|ui| {
-                        ui.add_sized(vec2(50.0, 24.0), egui::Label::new(f.to_uppercase()));
-                        ui.vertical(|ui| save_options(ui, f, &mut c.save_options));
+                        ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
+                        ui.vertical(|ui| save_options(ui, extension, &mut config.save_options));
                     });
                 }
             }
             _ => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Look"));
-                    let old = c.look;
-                    ui.radio_value(&mut c.look, Look::System, tr("Like the system"));
-                    ui.radio_value(&mut c.look, Look::Light, tr("Light"));
-                    ui.radio_value(&mut c.look, Look::Dark, tr("Dark"));
-                    if old != c.look {
-                        crate::ui::look(&app.ctx, c.look);
+                    let old = config.look;
+                    ui.radio_value(&mut config.look, Look::System, tr("Like the system"));
+                    ui.radio_value(&mut config.look, Look::Light, tr("Light"));
+                    ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
+                    if old != config.look {
+                        crate::ui::look(&app.ctx, config.look);
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Size of the toolbar"));
                     with_spoken_name(
-                        ui.add(Slider::new(&mut c.icon_size, 14.0..=48.0).step_by(2.0)),
+                        ui.add(Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
                         tr("Size of the toolbar"),
                     );
                 });
-                let mut on = !c.update_off;
+                let mut on = !config.update_off;
                 if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
-                    c.update_off = !on;
+                    config.update_off = !on;
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
@@ -2183,9 +2183,9 @@ impl Dialog for Settings {
 fn type_buttons(ui: &mut Ui, list: &[(String, bool)]) -> Option<String> {
     let mut pick = None;
     ui.horizontal_wrapped(|ui| {
-        for (t, on) in list {
-            if type_button(ui, t, *on) {
-                pick = Some(t.clone());
+        for (file_type, on) in list {
+            if type_button(ui, file_type, *on) {
+                pick = Some(file_type.clone());
             }
         }
     });
@@ -2193,8 +2193,8 @@ fn type_buttons(ui: &mut Ui, list: &[(String, bool)]) -> Option<String> {
 }
 
 /// A button for a file type; marked when Pixel Panel opens it. True when it is clicked.
-fn type_button(ui: &mut Ui, t: &str, on: bool) -> bool {
-    let text = if on { format!("{} .{t}", icon::CHECK) } else { format!(".{t}") };
+fn type_button(ui: &mut Ui, file_type: &str, on: bool) -> bool {
+    let text = if on { format!("{} .{file_type}", icon::CHECK) } else { format!(".{file_type}") };
     let tip = if on { tr("Opens with Pixel Panel") } else { tr("Click to choose the program for this type") };
     ui.selectable_label(on, text).on_hover_text(tip).clicked()
 }
@@ -2217,10 +2217,10 @@ impl Dialog for Types {
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         // the person changes it in another window, so look again from time to time
-        let now = ui.input(|i| i.time);
+        let now = ui.input(|input| input.time);
         if self.list.is_empty() || now - self.asked > 2.0 {
             self.asked = now;
-            self.list = sys::file_types().into_iter().map(|t| (t.clone(), sys::is_default(&t))).collect();
+            self.list = sys::file_types().into_iter().map(|file_type| (file_type.clone(), sys::is_default(&file_type))).collect();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         ui.label(if cfg!(windows) {
@@ -2230,17 +2230,17 @@ impl Dialog for Types {
         });
         ui.add_space(4.0);
         if main_button(ui, tr("Make it the default for all"))
-            && let Err(e) = sys::choose_defaults()
+            && let Err(error) = sys::choose_defaults()
         {
-            app.error(e);
+            app.error(error);
         }
         ui.add_space(6.0);
         ui.label(tr("Or for single types:"));
-        if let Some(t) = type_buttons(ui, &self.list) {
+        if let Some(file_type) = type_buttons(ui, &self.list) {
             // the window of the system waits for an answer
             app.run_in_background(tr("Working …"), move || {
-                let r = sys::make_default(&t);
-                Box::new(move |app| r.unwrap_or_else(|e| app.error(e)))
+                let result = sys::make_default(&file_type);
+                Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
             });
             self.asked = 0.0;
         }
@@ -2248,9 +2248,9 @@ impl Dialog for Types {
         ui.horizontal(|ui| {
             let close = main_button(ui, tr("Close"));
             if button(ui, tr("Remove from the lists of the system"))
-                && let Err(e) = sys::unregister()
+                && let Err(error) = sys::unregister()
             {
-                app.error(e);
+                app.error(error);
             }
             !close
         })
@@ -2259,22 +2259,22 @@ impl Dialog for Types {
 }
 
 /// One plugin in a frame: its switch, what it does and its problem if any.
-fn plugin_ui(ui: &mut Ui, app: &mut App, p: &plugin::Plugin) {
-    let key = p.key();
+fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
+    let key = plugin.key();
     let mut on = !app.conf.plugins_off.contains(&key);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui.checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&p.name), p.version)).strong()).changed() {
+        if ui.checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong()).changed() {
             app.conf.plugins_off.retain(|k| *k != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());
             }
         }
-        ui.label(tr_any(&p.description));
-        let files = p.endings.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ");
+        ui.label(tr_any(&plugin.description));
+        let files = plugin.endings.iter().map(|ending| format!(".{ending}")).collect::<Vec<_>>().join(" ");
         ui.label(
             RichText::new(
-                [files, p.effects.iter().map(|name| tr_any(name)).collect::<Vec<_>>().join(", ")]
+                [files, plugin.effects.iter().map(|name| tr_any(name)).collect::<Vec<_>>().join(", ")]
                     .iter()
                     .filter(|t| !t.is_empty())
                     .cloned()
@@ -2283,8 +2283,8 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, p: &plugin::Plugin) {
             )
             .weak(),
         );
-        if let Some(e) = &p.problem {
-            ui.colored_label(ui.visuals().error_fg_color, e);
+        if let Some(problem) = &plugin.problem {
+            ui.colored_label(ui.visuals().error_fg_color, problem);
         }
     });
 }
@@ -2304,10 +2304,10 @@ impl Dialog for Plugins {
         if plugin::all().is_empty() {
             ui.label(tr("There are no plugins."));
         }
-        for p in plugin::all() {
-            plugin_ui(ui, app, p);
+        for installed in plugin::all() {
+            plugin_ui(ui, app, installed);
         }
-        let changed = plugin::all().iter().any(|p| p.disabled != app.conf.plugins_off.contains(&p.key()));
+        let changed = plugin::all().iter().any(|installed| installed.disabled != app.conf.plugins_off.contains(&installed.key()));
         ui.label(if changed {
             tr("Changes count from the next start.")
         } else {
@@ -2317,9 +2317,9 @@ impl Dialog for Plugins {
         ui.horizontal(|ui| {
             let close = main_button(ui, tr("Close"));
             if button(ui, tr("Open the folder for plugins"))
-                && let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir))
+                && let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir))
             {
-                app.error(e.to_string());
+                app.error(error.to_string());
             }
             !close
         })

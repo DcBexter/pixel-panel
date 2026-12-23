@@ -194,14 +194,14 @@ fn main() {
     let conf = conf::load();
     lang::set_language(&conf.language());
     let mut args = match cli::parse(std::env::args().skip(1)) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("{e}\n\n{}", cli::HELP);
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("{error}\n\n{}", cli::HELP);
             std::process::exit(1);
         }
     };
-    for f in &mut args.files {
-        *f = std::path::absolute(&*f).unwrap_or_default();
+    for file in &mut args.files {
+        *file = std::path::absolute(&*file).unwrap_or_default();
     }
     plugin::load_all(&conf.plugins_off);
     if let Some(code) = args.run(conf.rotate_exif) {
@@ -214,12 +214,12 @@ fn main() {
         .with_min_inner_size([360.0, 240.0])
         .with_inner_size([787.0, 564.0])
         .with_drag_and_drop(true);
-    if let Ok(i) = image::load_from_memory(ICON) {
-        let i = i.into_rgba8();
-        port = port.with_icon(egui::IconData { width: i.width(), height: i.height(), rgba: i.into_raw() });
+    if let Ok(picture) = image::load_from_memory(ICON) {
+        let picture = picture.into_rgba8();
+        port = port.with_icon(egui::IconData { width: picture.width(), height: picture.height(), rgba: picture.into_raw() });
     }
-    if let Some([x, y, w, h]) = args.window_rect.or(conf.window_rect) {
-        port = port.with_position([x, y]).with_inner_size([w, h]);
+    if let Some([x, y, width, height]) = args.window_rect.or(conf.window_rect) {
+        port = port.with_position([x, y]).with_inner_size([width, height]);
     }
     port = port.with_maximized(conf.maximized && args.window_rect.is_none()).with_fullscreen(args.fullscreen);
     if args.screenshot.is_some() {
@@ -228,30 +228,30 @@ fn main() {
             port = port.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut opt = eframe::NativeOptions { viewport: port, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport: port, ..Default::default() };
     // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
     if cfg!(windows)
-        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut opt.wgpu_options.wgpu_setup
+        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
     {
         setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
     }
     // the picture loads while the window opens
     let (tx, rx) = channel();
-    if let [f] = &args.files[..]
-        && f.is_file()
+    if let [file] = &args.files[..]
+        && file.is_file()
     {
-        load_in_back(tx.clone(), f.clone(), args.page, conf.rotate_exif, None);
+        load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
     }
     let run = eframe::run_native(
         sys::NAME,
-        opt,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, conf, std::mem::take(&mut args), tx, rx)))),
+        options,
+        Box::new(move |creation| Ok(Box::new(App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx)))),
     );
-    if let Err(e) = run {
+    if let Err(error) = run {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(sys::NAME)
-            .set_description(e.to_string())
+            .set_description(error.to_string())
             .show();
         std::process::exit(1);
     }
@@ -259,10 +259,10 @@ fn main() {
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
-        let r = std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
-        let _ = tx.send((path, page, r.map(Arc::new)));
-        if let Some(c) = ctx {
-            c.request_repaint();
+        let result = std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let _ = tx.send((path, page, result.map(Arc::new)));
+        if let Some(context) = ctx {
+            context.request_repaint();
         }
     });
 }
@@ -271,27 +271,27 @@ fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ct
 pub fn compare_natural(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut a, mut b) = (a, b);
     loop {
-        let digits = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let digits = |text: &str| text.len() - text.trim_start_matches(|character: char| character.is_ascii_digit()).len();
         let (x, y) = (digits(a), digits(b));
         if x > 0 && y > 0 {
-            let (n, m) = (a[..x].trim_start_matches('0'), b[..y].trim_start_matches('0'));
-            let o = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
-            if o.is_ne() {
-                return o;
+            let (number_a, number_b) = (a[..x].trim_start_matches('0'), b[..y].trim_start_matches('0'));
+            let order = number_a.len().cmp(&number_b.len()).then_with(|| number_a.cmp(number_b));
+            if order.is_ne() {
+                return order;
             }
             (a, b) = (&a[x..], &b[y..]);
             continue;
         }
-        let (mut c, mut d) = (a.chars(), b.chars());
-        match (c.next(), d.next()) {
-            (Some(p), Some(q)) => {
-                let o = p.to_lowercase().cmp(q.to_lowercase());
-                if o.is_ne() {
-                    return o;
+        let (mut chars_a, mut chars_b) = (a.chars(), b.chars());
+        match (chars_a.next(), chars_b.next()) {
+            (Some(char_a), Some(char_b)) => {
+                let order = char_a.to_lowercase().cmp(char_b.to_lowercase());
+                if order.is_ne() {
+                    return order;
                 }
-                (a, b) = (c.as_str(), d.as_str());
+                (a, b) = (chars_a.as_str(), chars_b.as_str());
             }
-            (p, q) => return p.is_some().cmp(&q.is_some()),
+            (next_a, next_b) => return next_a.is_some().cmp(&next_b.is_some()),
         }
     }
 }
@@ -335,16 +335,16 @@ pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
     list
 }
 
-pub fn sort(list: &mut [PathBuf], by: Sort, down: bool) {
-    let name = |p: &Path| NaturalName(p.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    let meta = |p: &Path| std::fs::metadata(p).ok();
-    match by {
+pub fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
+    let name = |path: &Path| NaturalName(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let meta = |path: &Path| std::fs::metadata(path).ok();
+    match key {
         Sort::Off => return,
-        Sort::Name => list.sort_by_cached_key(|p| name(p)),
-        Sort::Date => list.sort_by_cached_key(|p| meta(p).and_then(|m| m.modified().ok())),
-        Sort::Size => list.sort_by_cached_key(|p| meta(p).map(|m| m.len())),
-        Sort::Taken => list.sort_by_cached_key(|p| img::date_taken(p)),
-        Sort::Ending => list.sort_by_cached_key(|p| (img::ending(p), name(p))),
+        Sort::Name => list.sort_by_cached_key(|path| name(path)),
+        Sort::Date => list.sort_by_cached_key(|path| meta(path).and_then(|metadata| metadata.modified().ok())),
+        Sort::Size => list.sort_by_cached_key(|path| meta(path).map(|metadata| metadata.len())),
+        Sort::Taken => list.sort_by_cached_key(|path| img::date_taken(path)),
+        Sort::Ending => list.sort_by_cached_key(|path| (img::ending(path), name(path))),
     }
     if down {
         list.reverse();
@@ -354,18 +354,18 @@ pub fn sort(list: &mut [PathBuf], by: Sort, down: bool) {
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
-        for (f, _) in &mut app.frames {
-            let i = Arc::make_mut(f);
-            if let Err(e) = ops.iter().try_for_each(|o| o.run(i, None)) {
-                app.message = Some((tr("Error:").into(), e));
+        for (frame, _) in &mut app.frames {
+            let picture = Arc::make_mut(frame);
+            if let Err(error) = ops.iter().try_for_each(|op| op.run(picture, None)) {
+                app.message = Some((tr("Error:").into(), error));
             }
         }
         app.view.changed();
         app.dirty |= !ops.is_empty();
         use sys::WallpaperMode::*;
-        [(copy, Command::Copy), (print, Command::Print)].into_iter().filter(|c| c.0).for_each(|c| app.run(c.1));
-        if let Some(w) = wall {
-            app.run(Command::Wall([Center, Tile, Stretch, Fit, Fill][w.min(4) as usize]));
+        [(copy, Command::Copy), (print, Command::Print)].into_iter().filter(|entry| entry.0).for_each(|entry| app.run(entry.1));
+        if let Some(mode) = wall {
+            app.run(Command::Wall([Center, Tile, Stretch, Fit, Fill][mode.min(4) as usize]));
         }
     })
 }
@@ -426,8 +426,8 @@ impl App {
         }
         if let Some(what) = args.capture {
             match sys::capture_screen(what) {
-                Ok(i) => self.show_unsaved_picture(i, "capture"),
-                Err(e) => self.error(e),
+                Ok(picture) => self.show_unsaved_picture(picture, "capture"),
+                Err(error) => self.error(error),
             }
         }
         if args.paste {
@@ -446,20 +446,20 @@ impl App {
     /// Opens what the command line names: a folder, one picture or a list of files.
     fn open_args(&mut self, args: &cli::Args) {
         match &args.files[..] {
-            [f] if f.is_dir() => {
-                self.files = list_folder(f);
+            [folder] if folder.is_dir() => {
+                self.files = list_folder(folder);
                 sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
                 if args.thumbs || self.files.is_empty() || !args.slideshow {
-                    self.thumbs.open(f);
+                    self.thumbs.open(folder);
                     self.in_thumbs = true;
                 } else {
                     self.go_to(0);
                 }
             }
-            [f] if !args.listed => {
+            [file] if !args.listed => {
                 // it is loading already
-                self.loading.insert((f.clone(), args.page));
-                self.open_page(f, args.page);
+                self.loading.insert((file.clone(), args.page));
+                self.open_page(file, args.page);
                 if args.thumbs {
                     self.run(Command::Thumbs);
                 }
@@ -477,8 +477,8 @@ impl App {
     fn open_files(&mut self, args: &cli::Args, files: &[PathBuf]) {
         if let (Some(down), rotate) = (args.panorama, self.conf.rotate_exif) {
             match cli::load_and_join(files, down, rotate) {
-                Ok(i) => self.show_unsaved_picture(i, "panorama"),
-                Err(e) => self.error(e),
+                Ok(picture) => self.show_unsaved_picture(picture, "panorama"),
+                Err(error) => self.error(error),
             }
         } else {
             self.set_list(files.to_vec(), 0);
@@ -487,24 +487,24 @@ impl App {
 
     /// Opens the window states named on the command line, one picture each.
     fn show_states(&mut self, names: &str) {
-        for n in names.split(',') {
-            let found = ui::MENU_COMMANDS.iter().find(|c| format!("{c:?}").eq_ignore_ascii_case(n)).copied();
-            if let Some(c) = found {
-                self.view.after_shown = Some(Box::new(move |app| app.run(c)));
+        for name in names.split(',') {
+            let found = ui::MENU_COMMANDS.iter().find(|command| format!("{command:?}").eq_ignore_ascii_case(name)).copied();
+            if let Some(command) = found {
+                self.view.after_shown = Some(Box::new(move |app| app.run(command)));
                 if self.wanted.is_none() {
-                    self.run(c);
+                    self.run(command);
                 }
             }
         }
     }
 
-    pub fn error(&mut self, e: impl Into<String>) {
-        self.message = Some((tr("That did not work").into(), e.into()));
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.message = Some((tr("That did not work").into(), text.into()));
     }
 
-    pub fn open_dialog(&mut self, d: impl Dialog + 'static) {
+    pub fn open_dialog(&mut self, dialog: impl Dialog + 'static) {
         self.close_dialog();
-        self.dialog = Some(Box::new(d));
+        self.dialog = Some(Box::new(dialog));
     }
 
     pub fn close_dialog(&mut self) {
@@ -513,11 +513,11 @@ impl App {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.doc.as_ref().map(|d| d.path.as_path()).filter(|p| p.is_absolute() || p.exists())
+        self.doc.as_ref().map(|doc| doc.path.as_path()).filter(|path| path.is_absolute() || path.exists())
     }
 
     pub fn image(&self) -> Option<&Arc<RgbaImage>> {
-        self.frames.get(self.frame).or(self.frames.first()).map(|f| &f.0)
+        self.frames.get(self.frame).or(self.frames.first()).map(|frame| &frame.0)
     }
 
     /// The files a command works on: those picked in the overview or the one shown.
@@ -546,58 +546,58 @@ impl App {
             self.position = 0;
             self.read_folder(&path);
         } else {
-            self.position = self.files.iter().position(|p| *p == path).unwrap_or(0);
+            self.position = self.files.iter().position(|file| *file == path).unwrap_or(0);
         }
     }
 
     fn read_folder(&mut self, path: &Path) {
         let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let ((tx, rx), by, down, ctx) = (channel(), self.conf.sort, self.conf.sort_descending, self.ctx.clone());
+        let ((tx, rx), key, down, ctx) = (channel(), self.conf.sort, self.conf.sort_descending, self.ctx.clone());
         self.list_rx = Some((path.to_path_buf(), rx));
         std::thread::spawn(move || {
-            let mut l = list_folder(&dir);
-            sort(&mut l, by, down);
-            let _ = tx.send(l);
+            let mut list = list_folder(&dir);
+            sort(&mut list, key, down);
+            let _ = tx.send(list);
             ctx.request_repaint();
         });
     }
 
     /// A list of the person's own instead of the folder.
-    pub fn set_list(&mut self, files: Vec<PathBuf>, at: usize) {
-        self.files = files.into_iter().map(|f| std::path::absolute(&f).unwrap_or(f)).collect();
+    pub fn set_list(&mut self, files: Vec<PathBuf>, index: usize) {
+        self.files = files.into_iter().map(|file| std::path::absolute(&file).unwrap_or(file)).collect();
         self.files_are_own_list = true;
         self.list_rx = None;
         self.in_thumbs = false;
-        self.go_to(at);
+        self.go_to(index);
     }
 
-    pub fn go_to(&mut self, at: usize) {
-        if let Some(p) = self.files.get(at) {
-            self.wanted = Some((p.clone(), 0));
-            self.position = at;
+    pub fn go_to(&mut self, index: usize) {
+        if let Some(path) = self.files.get(index) {
+            self.wanted = Some((path.clone(), 0));
+            self.position = index;
         }
     }
 
-    fn go_by(&mut self, by: isize) {
-        let n = self.files.len() as isize;
-        if n == 0 {
+    fn go_by(&mut self, step: isize) {
+        let count = self.files.len() as isize;
+        if count == 0 {
             return;
         }
-        self.browsing_forward = by > 0;
-        let to = self.position as isize + by;
-        let to = if self.conf.loop_folder || self.slideshow.is_some() { to.rem_euclid(n) } else { to.clamp(0, n - 1) };
+        self.browsing_forward = step > 0;
+        let to = self.position as isize + step;
+        let to = if self.conf.loop_folder || self.slideshow.is_some() { to.rem_euclid(count) } else { to.clamp(0, count - 1) };
         if to != self.position as isize {
             self.go_to(to as usize);
         }
     }
 
     pub fn set_page(&mut self, page: usize) {
-        let Some(d) = &self.doc else { return };
+        let Some(doc) = &self.doc else { return };
         if self.frames.len() > 1 {
             self.playing = false;
             self.frame = page.min(self.frames.len() - 1);
-        } else if page < d.pages && page != d.page {
-            self.wanted = Some((d.path.clone(), page));
+        } else if page < doc.pages && page != doc.page {
+            self.wanted = Some((doc.path.clone(), page));
         }
     }
 
@@ -605,20 +605,20 @@ impl App {
         if self.frames.len() > 1 {
             (self.frame, self.frames.len())
         } else {
-            self.doc.as_ref().map_or((0, 0), |d| (d.page, d.pages))
+            self.doc.as_ref().map_or((0, 0), |doc| (doc.page, doc.pages))
         }
     }
 
     fn forget_loaded(&mut self, path: &Path) {
-        self.loaded.retain(|c| c.0 != path);
+        self.loaded.retain(|loaded| loaded.0 != path);
     }
 
     /// Starts what has to be loaded and takes in what is ready.
     fn load_step(&mut self) {
         self.take_loaded();
         self.take_listing();
-        if let Some(w) = self.wanted.clone() {
-            self.show_or_load(w);
+        if let Some(wanted) = self.wanted.clone() {
+            self.show_or_load(wanted);
         } else if self.loading.is_empty() && self.screenshot.is_none() {
             self.prefetch_next();
         }
@@ -626,11 +626,11 @@ impl App {
 
     /// Takes in the pictures that the background has loaded.
     fn take_loaded(&mut self) {
-        for (p, page, r) in self.rx.try_iter().collect::<Vec<_>>() {
-            let p = std::path::absolute(&p).unwrap_or(p);
-            self.loading.remove(&(p.clone(), page));
-            self.loaded.retain(|c| (&c.0, c.1) != (&p, page));
-            self.loaded.push((p, page, r));
+        for (path, page, result) in self.rx.try_iter().collect::<Vec<_>>() {
+            let path = std::path::absolute(&path).unwrap_or(path);
+            self.loading.remove(&(path.clone(), page));
+            self.loaded.retain(|loaded| (&loaded.0, loaded.1) != (&path, page));
+            self.loaded.push((path, page, result));
             if self.loaded.len() > 3 {
                 self.loaded.drain(..1);
             }
@@ -639,14 +639,14 @@ impl App {
 
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
-        if let Some((path, l)) = self.list_rx.as_ref().and_then(|(p, rx)| Some((p.clone(), rx.try_recv().ok()?))) {
+        if let Some((path, list)) = self.list_rx.as_ref().and_then(|(path, rx)| Some((path.clone(), rx.try_recv().ok()?))) {
             self.list_rx = None;
-            if !self.files_are_own_list && !l.is_empty() {
+            if !self.files_are_own_list && !list.is_empty() {
                 // the file shown stays in the list even when its name does not say that it is a picture
-                self.files = l;
-                let now = self.wanted.as_ref().map_or(path, |w| w.0.clone());
-                match self.files.iter().position(|p| *p == now) {
-                    Some(i) => self.position = i,
+                self.files = list;
+                let now = self.wanted.as_ref().map_or(path, |wanted| wanted.0.clone());
+                match self.files.iter().position(|file| *file == now) {
+                    Some(index) => self.position = index,
                     None => {
                         self.files.insert(0, now);
                         self.position = 0;
@@ -657,69 +657,69 @@ impl App {
     }
 
     /// The wanted picture is shown when it is in the cache, otherwise it is loaded.
-    fn show_or_load(&mut self, w: (PathBuf, usize)) {
-        if let Some(i) = self.loaded.iter().position(|c| (&c.0, c.1) == (&w.0, w.1)) {
+    fn show_or_load(&mut self, wanted: (PathBuf, usize)) {
+        if let Some(index) = self.loaded.iter().position(|loaded| (&loaded.0, loaded.1) == (&wanted.0, wanted.1)) {
             self.wanted = None;
-            let (_, _, r) = self.loaded[i].clone();
-            self.show(&w.0, r);
+            let (_, _, result) = self.loaded[index].clone();
+            self.show(&wanted.0, result);
         } else {
-            self.start_load(w);
+            self.start_load(wanted);
         }
     }
 
     /// The next picture of the list is loaded before it is asked for.
     fn prefetch_next(&mut self) {
         // the next one is ready before it is asked for
-        let n = self.files.len();
-        let near = if self.browsing_forward { [1, n.wrapping_sub(1)] } else { [n.wrapping_sub(1), 1] };
-        if n > 1 && self.doc.is_some() {
-            for d in near {
-                let p = self.files[(self.position + d) % n].clone();
-                let small = || std::fs::metadata(&p).is_ok_and(|m| m.len() < 100 << 20);
-                if !self.loaded.iter().any(|c| c.0 == p) && small() {
-                    self.start_load((p, 0));
+        let count = self.files.len();
+        let near = if self.browsing_forward { [1, count.wrapping_sub(1)] } else { [count.wrapping_sub(1), 1] };
+        if count > 1 && self.doc.is_some() {
+            for offset in near {
+                let path = self.files[(self.position + offset) % count].clone();
+                let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
+                if !self.loaded.iter().any(|loaded| loaded.0 == path) && small() {
+                    self.start_load((path, 0));
                     break;
                 }
             }
         }
     }
 
-    fn start_load(&mut self, w: (PathBuf, usize)) {
+    fn start_load(&mut self, target: (PathBuf, usize)) {
         // with the key held down only some of the pictures are loaded, not all at once
-        if self.loading.len() < 3 && self.loading.insert(w.clone()) {
-            load_in_back(self.tx.clone(), w.0, w.1, self.conf.rotate_exif, Some(self.ctx.clone()));
+        if self.loading.len() < 3 && self.loading.insert(target.clone()) {
+            load_in_back(self.tx.clone(), target.0, target.1, self.conf.rotate_exif, Some(self.ctx.clone()));
         }
     }
 
-    fn show(&mut self, path: &Path, r: Result<Arc<img::Doc>, String>) {
+    fn show(&mut self, path: &Path, result: Result<Arc<img::Doc>, String>) {
         self.error = None;
-        match r {
-            Ok(d) => {
-                self.shown_ms = d.load_ms as u128;
-                self.set_doc(d);
+        match result {
+            Ok(doc) => {
+                self.shown_ms = doc.load_ms as u128;
+                self.set_doc(doc);
                 if self.screenshot.is_none() {
                     self.conf.remember(path);
                 }
             }
-            Err(e) => {
+            Err(error) => {
                 self.reset();
-                self.error = Some(format!("{}\n{e}", path.display()));
+                self.error = Some(format!("{}\n{error}", path.display()));
                 self.forget_loaded(path);
             }
         }
-        if let (Some(s), true) = (&mut self.slideshow, self.conf.slideshow.advance != Advance::ByHand) {
-            s.next_change = Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+        if let (Some(slideshow), true) = (&mut self.slideshow, self.conf.slideshow.advance != Advance::ByHand) {
+            slideshow.next_change = Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
         }
-        if let Some(f) = self.view.after_shown.take() {
-            f(self);
+        if let Some(callback) = self.view.after_shown.take() {
+            callback(self);
         }
     }
 
-    fn set_doc(&mut self, d: Arc<img::Doc>) {
-        let same = self.doc.as_ref().is_some_and(|o| o.path == d.path && o.pages > 1);
+    fn set_doc(&mut self, doc: Arc<img::Doc>) {
+        let same = self.doc.as_ref().is_some_and(|previous| previous.path == doc.path && previous.pages > 1);
         self.reset();
-        self.frames = d.frames.clone();
-        self.doc = Some(d);
+        self.frames = doc.frames.clone();
+        self.doc = Some(doc);
         self.playing = true;
         self.view.new_picture(self.conf.zoom_lock || same);
     }
@@ -737,11 +737,11 @@ impl App {
     }
 
     /// A picture that is in no file yet.
-    pub fn show_unsaved_picture(&mut self, i: RgbaImage, name: &str) {
+    pub fn show_unsaved_picture(&mut self, picture: RgbaImage, name: &str) {
         self.wanted = None;
         self.in_thumbs = false;
         self.error = None;
-        self.set_doc(Arc::new(cli::doc_without_file(i, name)));
+        self.set_doc(Arc::new(cli::doc_without_file(picture, name)));
         self.dirty = true;
     }
 
@@ -777,10 +777,10 @@ impl App {
         }
         let (mut frames, part) = (self.frames.clone(), self.selection);
         self.run_in_background(tr("Working …"), move || {
-            let r = frames.iter_mut().try_for_each(|(f, _)| op.run(Arc::make_mut(f), part));
-            Box::new(move |app| match r {
+            let result = frames.iter_mut().try_for_each(|(frame, _)| op.run(Arc::make_mut(frame), part));
+            Box::new(move |app| match result {
                 Ok(()) => app.set_changed_frames(frames, op.in_place()),
-                Err(e) => app.error(e),
+                Err(error) => app.error(error),
             })
         });
     }
@@ -800,8 +800,8 @@ impl App {
 
     fn undo_redo(&mut self, back: bool) {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
-        if let Some(f) = from.pop() {
-            to.push(std::mem::replace(&mut self.frames, f));
+        if let Some(frames) = from.pop() {
+            to.push(std::mem::replace(&mut self.frames, frames));
             self.selection = None;
             self.dirty = true;
             self.view.changed();
@@ -817,25 +817,25 @@ impl App {
         }
     }
 
-    pub fn save_to(&mut self, to: PathBuf, opt: img::SaveOptions, then: Option<Then>) {
-        let Some(d) = self.doc.clone() else { return };
-        let (frames, p) = (self.frames.clone(), to.clone());
+    pub fn save_to(&mut self, to: PathBuf, options: img::SaveOptions, then: Option<Then>) {
+        let Some(doc) = self.doc.clone() else { return };
+        let (frames, path) = (self.frames.clone(), to.clone());
         self.run_in_background(tr("Saving …"), move || {
             // the other pages of the file must not get lost
-            let r = if d.pages > 1 && matches!(img::ending(&p).as_str(), "tif" | "tiff") {
-                cli::load_all_pages((*d).clone(), false).and_then(|mut all| {
-                    all[d.page] = frames[0].clone();
-                    img::save(&all, &p, &opt, None)
+            let result = if doc.pages > 1 && matches!(img::ending(&path).as_str(), "tif" | "tiff") {
+                cli::load_all_pages((*doc).clone(), false).and_then(|mut all| {
+                    all[doc.page] = frames[0].clone();
+                    img::save(&all, &path, &options, None)
                 })
             } else {
-                img::save(&frames, &p, &opt, d.exif.as_deref())
+                img::save(&frames, &path, &options, doc.exif.as_deref())
             };
-            Box::new(move |app| match r {
-                Err(e) => app.error(e),
+            Box::new(move |app| match result {
+                Err(error) => app.error(error),
                 Ok(()) => {
                     app.saved(to);
-                    if let Some(f) = then {
-                        f(app);
+                    if let Some(callback) = then {
+                        callback(app);
                     }
                 }
             })
@@ -846,13 +846,13 @@ impl App {
         self.dirty = false;
         self.forget_loaded(&to);
         self.thumbs.forget(&to);
-        let m = std::fs::metadata(&to).ok();
-        if let Some(d) = &mut self.doc {
-            let d = Arc::make_mut(d);
-            d.format = img::ending(&to).to_uppercase();
-            d.bytes = m.as_ref().map_or(0, |m| m.len());
-            d.modified = m.and_then(|m| m.modified().ok());
-            d.path = to.clone();
+        let metadata = std::fs::metadata(&to).ok();
+        if let Some(doc) = &mut self.doc {
+            let doc = Arc::make_mut(doc);
+            doc.format = img::ending(&to).to_uppercase();
+            doc.bytes = metadata.as_ref().map_or(0, |metadata| metadata.len());
+            doc.modified = metadata.and_then(|metadata| metadata.modified().ok());
+            doc.path = to.clone();
         }
         self.conf.remember(&to);
         if !self.files.contains(&to) {
@@ -863,19 +863,19 @@ impl App {
 
     /// Files are gone or have another name.
     pub fn files_changed(&mut self, gone: &[PathBuf], renamed: &[(PathBuf, PathBuf)]) {
-        for (a, b) in renamed {
-            self.files.iter_mut().filter(|p| *p == a).for_each(|p| *p = b.clone());
-            self.forget_loaded(a);
-            if let Some(d) = self.doc.as_mut().filter(|d| d.path == *a) {
-                Arc::make_mut(d).path = b.clone();
+        for (old_path, new_path) in renamed {
+            self.files.iter_mut().filter(|file| *file == old_path).for_each(|file| *file = new_path.clone());
+            self.forget_loaded(old_path);
+            if let Some(doc) = self.doc.as_mut().filter(|doc| doc.path == *old_path) {
+                Arc::make_mut(doc).path = new_path.clone();
             }
         }
         if !gone.is_empty() {
-            let shown_gone = self.doc.as_ref().is_some_and(|d| gone.contains(&d.path));
-            let before = self.files[..self.position.min(self.files.len())].iter().filter(|p| gone.contains(p)).count();
-            self.files.retain(|p| !gone.contains(p));
+            let shown_gone = self.doc.as_ref().is_some_and(|doc| gone.contains(&doc.path));
+            let before = self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
+            self.files.retain(|file| !gone.contains(file));
             self.position = (self.position - before).min(self.files.len().saturating_sub(1));
-            gone.iter().for_each(|g| self.forget_loaded(g));
+            gone.iter().for_each(|path| self.forget_loaded(path));
             if shown_gone {
                 self.dirty = false;
                 if self.files.is_empty() {
@@ -891,16 +891,16 @@ impl App {
     pub fn delete(&mut self, files: Vec<PathBuf>) {
         self.run_in_background(tr("Deleting …"), move || {
             let (mut gone, mut bad) = (Vec::new(), None);
-            for f in files {
-                match trash::delete(&f) {
-                    Ok(()) => gone.push(f),
-                    Err(e) => bad = Some(format!("{}: {e}", f.display())),
+            for file in files {
+                match trash::delete(&file) {
+                    Ok(()) => gone.push(file),
+                    Err(error) => bad = Some(format!("{}: {error}", file.display())),
                 }
             }
             Box::new(move |app| {
                 app.files_changed(&gone, &[]);
-                if let Some(e) = bad {
-                    app.error(e);
+                if let Some(error) = bad {
+                    app.error(error);
                 }
             })
         });
@@ -921,33 +921,33 @@ impl App {
         if self.conf.slideshow.fullscreen {
             self.set_fullscreen(true);
         }
-        if self.wanted.is_none() && self.doc.as_ref().is_none_or(|d| self.files.get(self.position) != Some(&d.path)) {
+        if self.wanted.is_none() && self.doc.as_ref().is_none_or(|doc| self.files.get(self.position) != Some(&doc.path)) {
             self.go_to(self.position);
         }
     }
 
     fn show_step(&mut self) {
-        let Some(s) = &self.slideshow else { return };
-        if s.paused || self.conf.slideshow.advance == Advance::ByHand || self.wanted.is_some() {
+        let Some(slideshow) = &self.slideshow else { return };
+        if slideshow.paused || self.conf.slideshow.advance == Advance::ByHand || self.wanted.is_some() {
             return;
         }
         let now = Instant::now();
-        if now < s.next_change {
-            self.ctx.request_repaint_after(s.next_change - now);
+        if now < slideshow.next_change {
+            self.ctx.request_repaint_after(slideshow.next_change - now);
             return;
         }
         let end = self.position + 1 >= self.files.len();
         if self.conf.slideshow.advance == Advance::Random {
             self.random();
-        } else if end && s.exit_at_end {
+        } else if end && slideshow.exit_at_end {
             self.closing = true;
         } else if end && !self.conf.slideshow.repeat {
             self.end_show();
         } else {
             self.go_by(1);
         }
-        if let Some(s) = &mut self.slideshow {
-            s.next_change = now + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+        if let Some(slideshow) = &mut self.slideshow {
+            slideshow.next_change = now + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
         }
     }
 
@@ -957,12 +957,12 @@ impl App {
     }
 
     fn random(&mut self) {
-        let n = self.files.len();
-        if n > 1 {
-            let t = std::time::SystemTime::now()
+        let count = self.files.len();
+        if count > 1 {
+            let tick = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |t| t.subsec_nanos() as usize / 100);
-            self.go_to((self.position + 1 + t % (n - 1)) % n);
+                .map_or(0, |duration| duration.subsec_nanos() as usize / 100);
+            self.go_to((self.position + 1 + tick % (count - 1)) % count);
         }
     }
 
@@ -974,12 +974,12 @@ impl App {
 
     // ---- commands ----
 
-    pub fn allowed(&self, c: Command) -> bool {
+    pub fn allowed(&self, command: Command) -> bool {
         use Command::*;
         let open = !self.frames.is_empty() && !self.in_thumbs;
         let files = !self.files.is_empty() && !self.in_thumbs;
         let (page, pages) = self.page_and_count();
-        match c {
+        match command {
             Open | Thumbs | Slideshow | Batch | Search | Exit | Paste | New | Panorama | Settings | Types | Plugins
             | Capture | Status | Toolbar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers | Minimize | Sort(_)
             | SortDown | Help | CommandLine | Update | About => true,
@@ -990,14 +990,14 @@ impl App {
             SlideshowNow => files || !self.thumbs.files.is_empty(),
             Refresh => open || self.in_thumbs,
             Play => self.slideshow.is_some() || (open && self.frames.len() > 1),
-            _ => self.allowed_on_picture(c, open, page, pages),
+            _ => self.allowed_on_picture(command, open, page, pages),
         }
     }
 
     /// The commands that work on the picture shown, so one has to be open.
-    fn allowed_on_picture(&self, c: Command, open: bool, page: usize, pages: usize) -> bool {
+    fn allowed_on_picture(&self, command: Command, open: bool, page: usize, pages: usize) -> bool {
         use Command::*;
-        match c {
+        match command {
             Undo => open && !self.undo.is_empty(),
             Redo => open && !self.redo.is_empty(),
             Cut | Crop => open && self.selection.is_some(),
@@ -1010,12 +1010,12 @@ impl App {
         }
     }
 
-    pub fn run(&mut self, c: Command) {
+    pub fn run(&mut self, command: Command) {
         use Command::*;
-        if !self.allowed(c) || (self.job.is_some() && !matches!(c, ZoomIn | ZoomOut | Fullscreen | Minimize)) {
+        if !self.allowed(command) || (self.job.is_some() && !matches!(command, ZoomIn | ZoomOut | Fullscreen | Minimize)) {
             return;
         }
-        match c {
+        match command {
             Open => self.open_picker(),
             Reopen => self.save_changes_then(App::reopen_shown),
             Refresh => self.refresh_all(),
@@ -1027,25 +1027,25 @@ impl App {
             Search => self.open_search(),
             Rename => self.rename_picked(),
             MoveTo | CopyTo => {
-                self.open_dialog(dialogs::Transfer { files: self.picked(), copy: c == CopyTo, to: None })
+                self.open_dialog(dialogs::Transfer { files: self.picked(), copy: command == CopyTo, to: None })
             }
             Delete => self.delete_picked(),
             Save => self.save_current(),
             SaveAs => {
-                let d = dialogs::SaveAs::new(self, None);
-                self.open_dialog(d);
+                let dialog = dialogs::SaveAs::new(self, None);
+                self.open_dialog(dialog);
             }
-            Print | Wall(_) => self.print_or_wallpaper(c),
+            Print | Wall(_) => self.print_or_wallpaper(command),
             ShowInFolder => self.show_picked_in_folder(),
             Exit => self.save_changes_then(|app| app.closing = true),
             Undo => self.undo_redo(true),
             Redo => self.undo_redo(false),
             CustomSelection => {
-                let d = dialogs::Selection::new(self);
-                self.open_dialog(d);
+                let dialog = dialogs::Selection::new(self);
+                self.open_dialog(dialog);
             }
-            SelectAll => self.selection = self.image().map(|i| [0, 0, i.width(), i.height()]),
-            Ratio(w, h) => self.select_ratio(w, h),
+            SelectAll => self.selection = self.image().map(|picture| [0, 0, picture.width(), picture.height()]),
+            Ratio(width, height) => self.select_ratio(width, height),
             InsertText => self.open_dialog(dialogs::InsertText::new(self.selection)),
             InsertPicture => self.open_dialog(dialogs::Overlay::default()),
             Cut => {
@@ -1053,14 +1053,14 @@ impl App {
                 self.apply(Op::Fill([255; 4]));
             }
             Crop => {
-                if let Some(s) = self.selection {
-                    self.apply(Op::Crop(s));
+                if let Some(selection) = self.selection {
+                    self.apply(Op::Crop(selection));
                 }
             }
             Trim => self.apply(Op::Trim(8)),
             Copy => self.copy_selection(),
             CopyPath => {
-                self.ctx.copy_text(self.picked().iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"))
+                self.ctx.copy_text(self.picked().iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n"))
             }
             Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Clear => self.save_changes_then(|app| {
@@ -1069,12 +1069,12 @@ impl App {
                 app.files.clear();
             }),
             Info => {
-                let d = dialogs::Info::new(self);
-                self.open_dialog(d);
+                let dialog = dialogs::Info::new(self);
+                self.open_dialog(dialog);
             }
             Histogram => {
-                let d = dialogs::Histogram::new(self);
-                self.open_dialog(d);
+                let dialog = dialogs::Histogram::new(self);
+                self.open_dialog(dialog);
             }
             New => self.open_dialog(dialogs::NewPicture::default()),
             Panorama => self.open_dialog(dialogs::Join::default()),
@@ -1084,21 +1084,21 @@ impl App {
             FlipH => self.apply(Op::FlipH),
             Turn => self.open_dialog(dialogs::Turn::default()),
             Resize => {
-                let d = dialogs::ResizeDialog::new(self);
-                self.open_dialog(d);
+                let dialog = dialogs::ResizeDialog::new(self);
+                self.open_dialog(dialog);
             }
             Canvas => self.open_dialog(dialogs::Canvas::default()),
             Frame => self.open_dialog(dialogs::FrameDialog::default()),
             Depth => self.open_dialog(dialogs::Depth::default()),
             Gray => self.apply(Op::Gray),
-            Negative(c) => self.apply(Op::Negative(c)),
+            Negative(index) => self.apply(Op::Negative(index)),
             Colors => self.open_dialog(dialogs::ColorsDialog::default()),
             Auto => self.apply(Op::Auto),
             Sharpen => self.apply(Op::Effect(ops::Effect::Sharpen, 20)),
             RedEye => self.apply(Op::Effect(ops::Effect::RedEye, 20)),
             Effects => self.open_dialog(dialogs::Effects::default()),
-            Swap(s) => self.apply(Op::Swap(s)),
-            Channel(c) => self.apply(Op::Channel(c)),
+            Swap(order) => self.apply(Op::Swap(order)),
+            Channel(index) => self.apply(Op::Channel(index)),
             Replace => self.open_dialog(dialogs::Replace::default()),
             Extract => self.extract_pages(),
             Settings => self.open_dialog(dialogs::Settings::default()),
@@ -1109,9 +1109,9 @@ impl App {
             Status => self.conf.status_bar ^= true,
             Toolbar => self.conf.toolbar ^= true,
             Menu => self.conf.menu_bar ^= true,
-            Fit(f) => {
-                self.conf.fit = f;
-                self.view.fit(f);
+            Fit(fit) => {
+                self.conf.fit = fit;
+                self.view.fit(fit);
             }
             Fullscreen => self.toggle_fullscreen(),
             ZoomIn => self.zoom_step(true, None),
@@ -1137,8 +1137,8 @@ impl App {
                 self.frame_since = Instant::now();
             }
             Minimize => self.ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
-            Sort(s) => {
-                self.conf.sort = s;
+            Sort(key) => {
+                self.conf.sort = key;
                 self.resort();
             }
             SortDown => {
@@ -1155,30 +1155,30 @@ impl App {
     // the commands that take more than a line
 
     fn open_picker(&mut self) {
-        let mut d =
+        let mut picker =
             rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).add_filter(tr("All files"), &["*"]);
-        if let Some(f) = self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|p| p.as_path())) {
-            d = d.set_directory(f);
+        if let Some(folder) = self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|path| path.as_path())) {
+            picker = picker.set_directory(folder);
         }
-        match d.pick_files() {
-            Some(f) if f.len() == 1 => self.save_changes_then(move |app| app.open(&f[0])),
-            Some(f) => self.save_changes_then(move |app| app.set_list(f, 0)),
+        match picker.pick_files() {
+            Some(files) if files.len() == 1 => self.save_changes_then(move |app| app.open(&files[0])),
+            Some(files) => self.save_changes_then(move |app| app.set_list(files, 0)),
             None => {}
         }
     }
 
     /// Forgets the picture shown and loads it again.
     fn reopen_shown(&mut self) {
-        if let Some(d) = self.doc.clone() {
-            self.forget_loaded(&d.path);
-            self.wanted = Some((d.path.clone(), d.page));
+        if let Some(doc) = self.doc.clone() {
+            self.forget_loaded(&doc.path);
+            self.wanted = Some((doc.path.clone(), doc.page));
         }
     }
 
     fn refresh_all(&mut self) {
         self.thumbs.refresh();
-        if let Some(p) = self.path().map(Path::to_path_buf).filter(|_| !self.files_are_own_list) {
-            self.read_folder(&p);
+        if let Some(path) = self.path().map(Path::to_path_buf).filter(|_| !self.files_are_own_list) {
+            self.read_folder(&path);
         }
         self.view.changed();
     }
@@ -1191,7 +1191,7 @@ impl App {
         let now = self.path().map(Path::to_path_buf);
         let dir =
             now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(self.conf.recent_folders.first().cloned());
-        let dir = dir.filter(|d| d.is_dir()).or(sys::root_folders().first().cloned()).unwrap_or_default();
+        let dir = dir.filter(|path| path.is_dir()).or(sys::root_folders().first().cloned()).unwrap_or_default();
         self.thumbs.open(&dir);
         self.thumbs.wanted = now;
         self.in_thumbs = true;
@@ -1236,8 +1236,8 @@ impl App {
     }
 
     fn rename_picked(&mut self) {
-        if let [p] = &self.picked()[..] {
-            self.open_dialog(dialogs::Rename::new(p.clone()));
+        if let [path] = &self.picked()[..] {
+            self.open_dialog(dialogs::Rename::new(path.clone()));
         }
     }
 
@@ -1245,8 +1245,8 @@ impl App {
         let files = self.picked();
         if self.conf.ask_delete {
             let text = match &files[..] {
-                [f] => tf("Move {} to the recycle bin?", &[&f.file_name().unwrap_or_default().to_string_lossy()]),
-                l => tf("Move the selected files to the recycle bin? Number: {}", &[&l.len()]),
+                [file] => tf("Move {} to the recycle bin?", &[&file.file_name().unwrap_or_default().to_string_lossy()]),
+                list => tf("Move the selected files to the recycle bin? Number: {}", &[&list.len()]),
             };
             self.open_dialog(dialogs::Confirm::new(tr("Delete"), text, move |app| app.delete(files)));
         } else {
@@ -1256,75 +1256,75 @@ impl App {
 
     /// Saves over the file shown when its format can be written, otherwise asks for a name.
     fn save_current(&mut self) {
-        let p = self.path().map(Path::to_path_buf);
-        match p.filter(|p| {
-            img::FORMATS.iter().any(|f| f.0 == img::ending(p)) || matches!(img::ending(p).as_str(), "jpeg" | "tiff")
+        let path = self.path().map(Path::to_path_buf);
+        match path.filter(|path| {
+            img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path)) || matches!(img::ending(path).as_str(), "jpeg" | "tiff")
         }) {
-            Some(p) => self.save_to(p, self.conf.save_options.clone(), None),
+            Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),
         }
     }
 
     /// Prints the picture, or sets it as the wallpaper when the command is a wall one.
-    fn print_or_wallpaper(&mut self, c: Command) {
-        let Some(i) = self.image().cloned() else {
-            if let Err(e) = sys::set_wallpaper(&RgbaImage::new(1, 1), sys::WallpaperMode::Previous) {
-                self.error(e);
+    fn print_or_wallpaper(&mut self, command: Command) {
+        let Some(picture) = self.image().cloned() else {
+            if let Err(error) = sys::set_wallpaper(&RgbaImage::new(1, 1), sys::WallpaperMode::Previous) {
+                self.error(error);
             }
             return;
         };
         self.run_in_background(tr("Working …"), move || {
-            let r = if let Command::Wall(w) = c { sys::set_wallpaper(&i, w) } else { sys::print(&i) };
-            Box::new(move |app| r.unwrap_or_else(|e| app.error(e)))
+            let result = if let Command::Wall(mode) = command { sys::set_wallpaper(&picture, mode) } else { sys::print(&picture) };
+            Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
         });
     }
 
     fn show_picked_in_folder(&mut self) {
-        if let Some(p) = self.picked().first() {
-            sys::show_in_folder(p);
+        if let Some(path) = self.picked().first() {
+            sys::show_in_folder(path);
         }
     }
 
-    fn select_ratio(&mut self, w: u32, h: u32) {
-        if let Some(i) = self.image() {
+    fn select_ratio(&mut self, width: u32, height: u32) {
+        if let Some(picture) = self.image() {
             // as large as possible, in the middle
-            let k = (i.width() as f32 / w as f32).min(i.height() as f32 / h as f32);
-            let (sw, sh) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
-            self.selection = Some([(i.width() - sw) / 2, (i.height() - sh) / 2, sw, sh]);
+            let scale = (picture.width() as f32 / width as f32).min(picture.height() as f32 / height as f32);
+            let (selection_width, selection_height) = (((width as f32 * scale) as u32).max(1), ((height as f32 * scale) as u32).max(1));
+            self.selection = Some([(picture.width() - selection_width) / 2, (picture.height() - selection_height) / 2, selection_width, selection_height]);
         }
     }
 
     fn copy_selection(&mut self) {
-        if let Some(i) = self.image() {
-            let i = match self.selection {
-                Some([x, y, w, h]) => image::imageops::crop_imm(&**i, x, y, w, h).to_image(),
-                None => (**i).clone(),
+        if let Some(picture) = self.image() {
+            let picture = match self.selection {
+                Some([x, y, width, height]) => image::imageops::crop_imm(&**picture, x, y, width, height).to_image(),
+                None => (**picture).clone(),
             };
-            let size = [i.width() as usize, i.height() as usize];
-            self.ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &i));
+            let size = [picture.width() as usize, picture.height() as usize];
+            self.ctx.copy_image(egui::ColorImage::from_rgba_unmultiplied(size, &picture));
         }
     }
 
     /// Saves every page of the file, one PNG each, into a folder asked for.
     fn extract_pages(&mut self) {
-        if let (Some(d), Some(dir)) = (self.doc.clone(), rfd::FileDialog::new().pick_folder()) {
+        if let (Some(doc), Some(dir)) = (self.doc.clone(), rfd::FileDialog::new().pick_folder()) {
             let (frames, rotate) = (self.frames.clone(), self.conf.rotate_exif);
             self.run_in_background(tr("Saving …"), move || {
-                let name = d.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let all = if frames.len() > 1 { Ok(frames) } else { cli::load_all_pages((*d).clone(), rotate) };
-                let r = all.and_then(|all| {
-                    all.into_iter().enumerate().try_for_each(|(i, f)| {
-                        img::save(&[f], &dir.join(format!("{name}_{:03}.png", i + 1)), &Default::default(), None)
+                let name = doc.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let all = if frames.len() > 1 { Ok(frames) } else { cli::load_all_pages((*doc).clone(), rotate) };
+                let result = all.and_then(|all| {
+                    all.into_iter().enumerate().try_for_each(|(index, frame)| {
+                        img::save(&[frame], &dir.join(format!("{name}_{:03}.png", index + 1)), &Default::default(), None)
                     })
                 });
-                Box::new(move |app| r.unwrap_or_else(|e| app.error(e)))
+                Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
             });
         }
     }
 
     fn open_hex(&mut self) {
-        if let Some(p) = self.path() {
-            self.open_dialog(dialogs::Hex::new(p));
+        if let Some(path) = self.path() {
+            self.open_dialog(dialogs::Hex::new(path));
         }
     }
 
@@ -1333,15 +1333,15 @@ impl App {
     }
 
     fn toggle_show_pause(&mut self) {
-        if let Some(s) = &mut self.slideshow {
-            s.paused ^= true;
+        if let Some(slideshow) = &mut self.slideshow {
+            slideshow.paused ^= true;
         }
     }
 
     fn resort(&mut self) {
         let now = self.files.get(self.position).cloned();
         sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-        self.position = now.and_then(|n| self.files.iter().position(|p| *p == n)).unwrap_or(0);
+        self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
         self.thumbs.refresh();
     }
 
@@ -1350,50 +1350,50 @@ impl App {
         if self.dialog.is_some() || self.message.is_some() || typing {
             return;
         }
-        let events = self.ctx.input(|i| i.events.clone());
-        for e in events {
-            match e {
+        let events = self.ctx.input(|picture| picture.events.clone());
+        for event in events {
+            match event {
                 egui::Event::Copy => self.run(Command::Copy),
                 egui::Event::Cut => self.run(Command::Cut),
-                egui::Event::PasteImage(i) => self.paste_image(&i),
-                egui::Event::Paste(t) => self.paste_text(&t),
-                egui::Event::Key { key, pressed: true, modifiers: m, .. } => self.key_press(key, m),
+                egui::Event::PasteImage(picture) => self.paste_image(&picture),
+                egui::Event::Paste(text) => self.paste_text(&text),
+                egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
                 _ => {}
             }
         }
     }
 
     /// A picture that was copied in another program.
-    fn paste_image(&mut self, i: &egui::ColorImage) {
-        let px: Vec<u8> = i.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
-        if let Some(i) = RgbaImage::from_raw(i.resolution()[0] as u32, i.resolution()[1] as u32, px) {
-            self.save_changes_then(move |app| app.show_unsaved_picture(i, "clipboard"));
+    fn paste_image(&mut self, pasted: &egui::ColorImage) {
+        let bytes: Vec<u8> = pasted.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect();
+        if let Some(picture) = RgbaImage::from_raw(pasted.resolution()[0] as u32, pasted.resolution()[1] as u32, bytes) {
+            self.save_changes_then(move |app| app.show_unsaved_picture(picture, "clipboard"));
         }
     }
 
     /// Text that was pasted: a file name, when it names a file.
-    fn paste_text(&mut self, t: &str) {
+    fn paste_text(&mut self, text: &str) {
         // copied files come as their names
-        let p = PathBuf::from(t.trim().trim_matches('"').trim_start_matches("file://"));
-        if p.is_file() {
-            self.save_changes_then(move |app| app.open(&p));
+        let path = PathBuf::from(text.trim().trim_matches('"').trim_start_matches("file://"));
+        if path.is_file() {
+            self.save_changes_then(move |app| app.open(&path));
         }
     }
 
     /// A key that no text field takes: Escape, or the command the key stands for.
-    fn key_press(&mut self, key: Key, m: egui::Modifiers) {
+    fn key_press(&mut self, key: Key, modifiers: egui::Modifiers) {
         if key == Key::Escape {
             self.escape();
-        } else if (!self.in_thumbs || !self.thumbs.key(key, m))
-            && let Some(c) = ui::command(key, m, self.slideshow.is_some())
+        } else if (!self.in_thumbs || !self.thumbs.key(key, modifiers))
+            && let Some(command) = ui::command(key, modifiers, self.slideshow.is_some())
         {
-            self.run(c);
+            self.run(command);
         }
     }
 
     fn escape(&mut self) {
         if self.slideshow.is_some() {
-            let exit = self.slideshow.as_ref().is_some_and(|s| s.exit_at_end);
+            let exit = self.slideshow.as_ref().is_some_and(|slideshow| slideshow.exit_at_end);
             self.end_show();
             self.closing |= exit;
         } else if self.fullscreen {
@@ -1423,18 +1423,18 @@ impl App {
     }
 
     fn window_title(&mut self) {
-        let t = match (&self.title, &self.doc) {
-            (Some(t), _) => t.clone(),
-            (_, Some(d)) if !self.in_thumbs => {
+        let title = match (&self.title, &self.doc) {
+            (Some(title), _) => title.clone(),
+            (_, Some(doc)) if !self.in_thumbs => {
                 let star = if self.dirty { "*" } else { "" };
-                format!("{}{star} – {}", d.path.file_name().unwrap_or_default().to_string_lossy(), sys::NAME)
+                format!("{}{star} – {}", doc.path.file_name().unwrap_or_default().to_string_lossy(), sys::NAME)
             }
             _ if self.in_thumbs => format!("{} – {}", self.thumbs.folder.display(), sys::NAME),
             _ => sys::NAME.to_string(),
         };
-        if t != self.last_title {
-            self.ctx.send_viewport_cmd(ViewportCommand::Title(t.clone()));
-            self.last_title = t;
+        if title != self.last_title {
+            self.ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.last_title = title;
         }
     }
 
@@ -1459,17 +1459,17 @@ impl App {
         self.ctx.request_repaint();
         if self.frames_drawn == 120 {
             let ctx = self.ctx.clone();
-            let save = move |i: Arc<egui::ColorImage>| {
-                let px: Vec<u8> = i.pixels().iter().flat_map(|c| c.to_array()).collect();
+            let save = move |picture: Arc<egui::ColorImage>| {
+                let bytes: Vec<u8> = picture.pixels().iter().flat_map(|pixel| pixel.to_array()).collect();
                 let done = image::save_buffer(
                     &to,
-                    &px,
-                    i.resolution()[0] as u32,
-                    i.resolution()[1] as u32,
+                    &bytes,
+                    picture.resolution()[0] as u32,
+                    picture.resolution()[1] as u32,
                     image::ColorType::Rgba8,
                 );
-                if let Err(e) = done {
-                    eprintln!("{}: {e}", to.display());
+                if let Err(error) = done {
+                    eprintln!("{}: {error}", to.display());
                     std::process::exit(1);
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1483,7 +1483,7 @@ impl App {
     }
 
     fn close_request(&mut self) {
-        if self.ctx.input(|i| i.viewport().close_requested())
+        if self.ctx.input(|input| input.viewport().close_requested())
             && self.dirty
             && !self.closing
             && self.screenshot.is_none()
@@ -1497,8 +1497,8 @@ impl App {
     }
 
     fn finish_job(&mut self) {
-        let Some(j) = &self.job else { return };
-        if let Ok(then) = j.rx.try_recv() {
+        let Some(job) = &self.job else { return };
+        if let Ok(then) = job.rx.try_recv() {
             self.job = None;
             then(self);
         }
@@ -1506,8 +1506,8 @@ impl App {
 
     fn dropped(&mut self) {
         let files: Vec<PathBuf> =
-            self.ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if files.is_empty() || self.dialog.as_mut().is_some_and(|d| d.drop_files(&files)) {
+            self.ctx.input(|input| input.raw.dropped_files.iter().map(|dropped| dropped.path().to_path_buf()).collect());
+        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&files)) {
             return;
         }
         self.save_changes_then(move |app| if files.len() == 1 { app.open(&files[0]) } else { app.set_list(files, 0) });
@@ -1523,10 +1523,10 @@ impl eframe::App for App {
         if self.screenshot.is_some() {
             return;
         }
-        if let Some(j) = &self.job
-            && let Some((p, _)) = &j.progress
+        if let Some(job) = &self.job
+            && let Some((progress, _)) = &job.progress
         {
-            p.stop.store(true, Relaxed);
+            progress.stop.store(true, Relaxed);
         }
         self.conf.store();
     }
@@ -1546,15 +1546,15 @@ impl App {
         self.window_title();
         self.close_request();
         self.screenshot_step();
-        let place = self.ctx.input(|i| {
-            let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized.unwrap_or(false), v.minimized.unwrap_or(false))
+        let place = self.ctx.input(|input| {
+            let viewport = input.viewport();
+            (viewport.outer_rect, viewport.inner_rect, viewport.maximized.unwrap_or(false), viewport.minimized.unwrap_or(false))
         });
-        if let ((Some(o), Some(i), max, false), false) = (place, self.fullscreen) {
-            self.conf.maximized = max;
-            if !max {
-                let size = vec2(i.width(), i.height());
-                self.conf.window_rect = Some([o.left(), o.top(), size.x, size.y]);
+        if let ((Some(outer), Some(inner), maximized, false), false) = (place, self.fullscreen) {
+            self.conf.maximized = maximized;
+            if !maximized {
+                let size = vec2(inner.width(), inner.height());
+                self.conf.window_rect = Some([outer.left(), outer.top(), size.x, size.y]);
             }
         }
     }

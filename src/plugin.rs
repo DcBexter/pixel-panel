@@ -60,39 +60,39 @@ pub fn load_all(off: &[String]) {
         let end = std::env::consts::DLL_EXTENSION;
         let mut files: Vec<PathBuf> = Vec::new();
         let here = crate::conf::exe_dir();
-        let add = |files: &mut Vec<PathBuf>, dir: &Path, all: bool| {
-            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let (p, name) = (e.path(), e.file_name());
+        let add = |files: &mut Vec<PathBuf>, folder: &Path, all: bool| {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let (path, name) = (entry.path(), entry.file_name());
                 let own = || name.to_string_lossy().trim_start_matches("lib").starts_with("pixel_panel_");
-                if p.extension().is_some_and(|x| x == end)
+                if path.extension().is_some_and(|extension| extension == end)
                     && (all || own())
-                    && !files.iter().any(|f| f.file_name() == p.file_name())
+                    && !files.iter().any(|listed| listed.file_name() == path.file_name())
                 {
-                    files.push(p);
+                    files.push(path);
                 }
             }
         };
-        for d in crate::conf::data_dirs("Plugins") {
-            add(&mut files, &d, true);
+        for folder in crate::conf::data_dirs("Plugins") {
+            add(&mut files, &folder, true);
         }
         // right beside the program: where the portable version and cargo put them
         add(&mut files, &here, false);
         files.sort();
-        files.into_iter().map(|f| open_library(f, off)).collect()
+        files.into_iter().map(|file| open_library(file, off)).collect()
     });
 }
 
 pub fn all() -> &'static [Plugin] {
-    ALL.get().map_or(&[], |a| a)
+    ALL.get().map_or(&[], |plugins| plugins)
 }
 
 fn active() -> impl Iterator<Item = &'static Plugin> {
-    all().iter().filter(|p| !p.disabled && p.problem.is_none())
+    all().iter().filter(|plugin| !plugin.disabled && plugin.problem.is_none())
 }
 
 fn open_library(file: PathBuf, off: &[String]) -> Plugin {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-    let mut p = Plugin {
+    let mut plugin = Plugin {
         name: stem.clone(),
         version: String::new(),
         description: String::new(),
@@ -107,46 +107,46 @@ fn open_library(file: PathBuf, off: &[String]) -> Plugin {
         file,
     };
     // not even loaded, because one that crashes has to be switched off too
-    if p.disabled {
-        return p;
+    if plugin.disabled {
+        return plugin;
     }
     // SAFETY: the person put the library into the folder for plugins; the texts are read right away and the
     // functions are used only while the library stays loaded, which is until the program ends.
     unsafe {
-        let lib = match Library::new(&p.file) {
+        let lib = match Library::new(&plugin.file) {
             Ok(l) => l,
-            Err(e) => {
-                p.problem = Some(e.to_string());
-                return p;
+            Err(error) => {
+                plugin.problem = Some(error.to_string());
+                return plugin;
             }
         };
-        let Some(i) = lib.get::<InfoFn>(b"pp_info").ok().and_then(|f| f().as_ref()) else {
-            p.problem = Some("pp_info?".into());
-            return p;
+        let Some(info) = lib.get::<InfoFn>(b"pp_info").ok().and_then(|function| function().as_ref()) else {
+            plugin.problem = Some("pp_info?".into());
+            return plugin;
         };
-        if i.abi != ABI {
-            p.problem = Some(format!("ABI {}, not {ABI}", i.abi));
-            return p;
+        if info.abi != ABI {
+            plugin.problem = Some(format!("ABI {}, not {ABI}", info.abi));
+            return plugin;
         }
-        let text = |t: *const c_char| {
-            if t.is_null() { String::new() } else { CStr::from_ptr(t).to_string_lossy().into_owned() }
+        let text = |pointer: *const c_char| {
+            if pointer.is_null() { String::new() } else { CStr::from_ptr(pointer).to_string_lossy().into_owned() }
         };
-        let list = |t| text(t).split(';').filter(|e| !e.is_empty()).map(String::from).collect::<Vec<_>>();
-        p.name = text(i.name);
-        p.version = text(i.version);
-        p.description = text(i.text);
-        p.load = lib.get::<LoadFn>(b"pp_load").ok().map(|f| *f);
-        p.effect = lib.get::<EffectFn>(b"pp_effect").ok().map(|f| *f);
-        p.free = lib.get::<FreeFn>(b"pp_free").ok().map(|f| *f);
-        if p.load.is_some() {
-            p.endings = list(i.endings).iter().map(|e| e.to_lowercase()).collect();
+        let list = |pointer| text(pointer).split(';').filter(|item| !item.is_empty()).map(String::from).collect::<Vec<_>>();
+        plugin.name = text(info.name);
+        plugin.version = text(info.version);
+        plugin.description = text(info.text);
+        plugin.load = lib.get::<LoadFn>(b"pp_load").ok().map(|function| *function);
+        plugin.effect = lib.get::<EffectFn>(b"pp_effect").ok().map(|function| *function);
+        plugin.free = lib.get::<FreeFn>(b"pp_free").ok().map(|function| *function);
+        if plugin.load.is_some() {
+            plugin.endings = list(info.endings).iter().map(|ending| ending.to_lowercase()).collect();
         }
-        if p.effect.is_some() {
-            p.effects = list(i.effects);
+        if plugin.effect.is_some() {
+            plugin.effects = list(info.effects);
         }
-        p._lib = Some(lib);
+        plugin._lib = Some(lib);
     }
-    p
+    plugin
 }
 
 impl Plugin {
@@ -158,7 +158,7 @@ impl Plugin {
     fn picture(&self, call: impl FnOnce(*mut Picture) -> i32) -> Result<RgbaImage, String> {
         let mut out = Picture { width: 0, height: 0, pixels: std::ptr::null_mut(), len: 0 };
         let code = call(&mut out);
-        let want = (out.width as usize).checked_mul(out.height as usize).and_then(|n| n.checked_mul(4));
+        let want = (out.width as usize).checked_mul(out.height as usize).and_then(|count| count.checked_mul(4));
         let img = if code == 0 && !out.pixels.is_null() && want == Some(out.len) && out.len > 0 {
             // SAFETY: the plugin says that so many bytes are there
             let data = unsafe { std::slice::from_raw_parts(out.pixels, out.len) }.to_vec();
@@ -175,26 +175,26 @@ impl Plugin {
 }
 
 pub fn endings() -> impl Iterator<Item = String> {
-    active().flat_map(|p| p.endings.iter().cloned())
+    active().flat_map(|plugin| plugin.endings.iter().cloned())
 }
 
 /// The names of all effects.
 pub fn effects() -> Vec<String> {
-    active().flat_map(|p| p.effects.iter().cloned()).collect()
+    active().flat_map(|plugin| plugin.effects.iter().cloned()).collect()
 }
 
 /// The picture when a plugin opens files with this ending.
 pub fn load_picture(ending: &str, data: &[u8]) -> Option<Result<RgbaImage, String>> {
-    let p = active().find(|p| p.endings.iter().any(|e| e == ending))?;
-    let f = p.load?;
+    let plugin = active().find(|plugin| plugin.endings.iter().any(|supported| supported == ending))?;
+    let function = plugin.load?;
     // SAFETY: the pointer and the length belong together, `out` is there during the call
-    Some(p.picture(|out| unsafe { f(data.as_ptr(), data.len(), out) }))
+    Some(plugin.picture(|out| unsafe { function(data.as_ptr(), data.len(), out) }))
 }
 
 pub fn run_effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImage, String> {
-    let found = active().find_map(|p| Some((p, p.effects.iter().position(|e| e == name)?, p.effect?)));
-    let (p, i, f) = found.ok_or_else(|| format!("{name}?"))?;
+    let found = active().find_map(|plugin| Some((plugin, plugin.effects.iter().position(|candidate| candidate == name)?, plugin.effect?)));
+    let (plugin, index, function) = found.ok_or_else(|| format!("{name}?"))?;
     let from = Picture { width: img.width(), height: img.height(), pixels: img.as_ptr().cast_mut(), len: img.len() };
     // SAFETY: the plugin only reads `from`, which is what `const` in the interface says
-    p.picture(|out| unsafe { f(i as u32, strength, &from, out) })
+    plugin.picture(|out| unsafe { function(index as u32, strength, &from, out) })
 }

@@ -36,42 +36,42 @@ pub extern "C" fn pp_info() -> *const Info {
 }
 
 /// Strength is 1 to 100.
-fn apply(index: u32, strength: i32, w: usize, h: usize, px: &mut [u8]) -> bool {
-    let s = strength.clamp(1, 100);
-    let each = |px: &mut [u8], f: &mut dyn FnMut(usize, u8) -> i32| {
-        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            for v in &mut p[..3] {
-                *v = f(i, *v).clamp(0, 255) as u8;
+fn apply(index: u32, strength: i32, width: usize, height: usize, pixels: &mut [u8]) -> bool {
+    let clamped_strength = strength.clamp(1, 100);
+    let each = |pixels: &mut [u8], change_channel: &mut dyn FnMut(usize, u8) -> i32| {
+        for (pixel_index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            for value in &mut pixel[..3] {
+                *value = change_channel(pixel_index, *value).clamp(0, 255) as u8;
             }
         }
     };
     match index {
         0 => {
-            let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-            each(px, &mut |i, v| {
-                let (x, y) = ((i % w) as f32 + 0.5 - cx, (i / w) as f32 + 0.5 - cy);
-                let d = (x * x / (cx * cx) + y * y / (cy * cy)) / 2.0;
-                (v as f32 * (1.0 - d * d * s as f32 / 100.0)) as i32
+            let (cx, cy) = (width as f32 / 2.0, height as f32 / 2.0);
+            each(pixels, &mut |pixel_index, value| {
+                let (x, y) = ((pixel_index % width) as f32 + 0.5 - cx, (pixel_index / width) as f32 + 0.5 - cy);
+                let distance = (x * x / (cx * cx) + y * y / (cy * cy)) / 2.0;
+                (value as f32 * (1.0 - distance * distance * clamped_strength as f32 / 100.0)) as i32
             });
         }
         1 => {
-            let (mut n, mut last) = (0x2545_F491u32, usize::MAX);
-            each(px, &mut |i, v| {
+            let (mut state, mut last) = (0x2545_F491u32, usize::MAX);
+            each(pixels, &mut |pixel_index, value| {
                 // one random number for each pixel, so that the grain stays grey
-                if i != last {
-                    n ^= n << 13;
-                    n ^= n >> 17;
-                    n ^= n << 5;
-                    last = i;
+                if pixel_index != last {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    last = pixel_index;
                 }
-                v as i32 + ((n >> 8 & 255) as i32 - 128) * s / 150
+                value as i32 + ((state >> 8 & 255) as i32 - 128) * clamped_strength / 150
             });
         }
         2 => {
-            let steps = 2 + (100 - s) / 7;
-            each(px, &mut |_, v| (v as i32 * steps / 256) * 255 / (steps - 1));
+            let steps = 2 + (100 - clamped_strength) / 7;
+            each(pixels, &mut |_, value| (value as i32 * steps / 256) * 255 / (steps - 1));
         }
-        3 => each(px, &mut |_, v| if v as i32 > 255 - s * 2 { 255 - v as i32 } else { v as i32 }),
+        3 => each(pixels, &mut |_, value| if value as i32 > 255 - clamped_strength * 2 { 255 - value as i32 } else { value as i32 }),
         _ => return false,
     }
     true
@@ -82,32 +82,32 @@ fn apply(index: u32, strength: i32, w: usize, h: usize, px: &mut [u8]) -> bool {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pp_effect(index: u32, strength: i32, from: *const Picture, out: *mut Picture) -> i32 {
     let (from, out) = unsafe { (&*from, &mut *out) };
-    let mut px = unsafe { std::slice::from_raw_parts(from.pixels, from.len) }.to_vec();
-    if !apply(index, strength, from.width as usize, from.height as usize, &mut px) {
+    let mut pixels = unsafe { std::slice::from_raw_parts(from.pixels, from.len) }.to_vec();
+    if !apply(index, strength, from.width as usize, from.height as usize, &mut pixels) {
         return 1;
     }
-    let px = Box::leak(px.into_boxed_slice());
-    *out = Picture { width: from.width, height: from.height, pixels: px.as_mut_ptr(), len: px.len() };
+    let leaked_pixels = Box::leak(pixels.into_boxed_slice());
+    *out = Picture { width: from.width, height: from.height, pixels: leaked_pixels.as_mut_ptr(), len: leaked_pixels.len() };
     0
 }
 
 /// # Safety
-/// `p` was filled in by this plugin.
+/// `picture` was filled in by this plugin.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pp_free(p: *mut Picture) {
-    unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut((*p).pixels, (*p).len))) }
+pub unsafe extern "C" fn pp_free(picture: *mut Picture) {
+    unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut((*picture).pixels, (*picture).len))) }
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn effects_keep_the_transparency() {
-        for i in 0..4 {
-            let mut px: Vec<u8> = (0..400).map(|n| (n % 251) as u8).collect();
-            let before = px.clone();
-            assert!(super::apply(i, 80, 10, 10, &mut px));
-            assert_ne!(px, before);
-            assert!(px.iter().zip(&before).skip(3).step_by(4).all(|(a, b)| a == b));
+        for index in 0..4 {
+            let mut pixels: Vec<u8> = (0..400).map(|number| (number % 251) as u8).collect();
+            let before = pixels.clone();
+            assert!(super::apply(index, 80, 10, 10, &mut pixels));
+            assert_ne!(pixels, before);
+            assert!(pixels.iter().zip(&before).skip(3).step_by(4).all(|(a, b)| a == b));
         }
         assert!(!super::apply(9, 1, 1, 1, &mut [0; 4]));
     }
