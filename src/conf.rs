@@ -84,6 +84,8 @@ pub struct Conf {
     pub menu_bar: bool,
     pub icon_size: f32,
     pub thumb_size: f32,
+    /// of video and sound, 1 is as loud as the file
+    pub volume: f32,
     /// percent for each step; 0 uses the table
     pub zoom_step: f32,
     #[serde(alias = "full_text")]
@@ -133,6 +135,7 @@ impl Default for Conf {
             menu_bar: true,
             icon_size: 24.0,
             thumb_size: 140.0,
+            volume: 1.0,
             zoom_step: 0.0,
             fullscreen_text: "$D$F  $X  |  $W x $H  |  $S  |  $T".into(),
             slideshow_text: "$D$F  $X".into(),

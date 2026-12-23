@@ -1,6 +1,7 @@
 //! The window around the picture: menus, toolbar, status bar, keys.
 use crate::batch::{FileFacts, fill_pattern};
 use crate::conf::{Conf, Fit, Look, Sort};
+use crate::img::JpegTurn;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
@@ -43,6 +44,7 @@ pub const KEYS: &[(u8, Key, Command)] = &[
     (SHIFT, Key::C, Command::CustomSelection),
     (CTRL, Key::A, Command::SelectAll),
     (CTRL, Key::T, Command::InsertText),
+    (0, Key::F12, Command::Paint),
     (CTRL, Key::X, Command::Cut),
     (CTRL, Key::Y, Command::Crop),
     (CTRL | SHIFT, Key::Y, Command::Trim),
@@ -57,6 +59,8 @@ pub const KEYS: &[(u8, Key, Command)] = &[
     (CTRL, Key::U, Command::Turn),
     (0, Key::V, Command::FlipV),
     (0, Key::H, Command::FlipH),
+    (CTRL | SHIFT, Key::L, Command::Lossless(JpegTurn::Left)),
+    (CTRL | SHIFT, Key::R, Command::Lossless(JpegTurn::Right)),
     (CTRL, Key::R, Command::Resize),
     (SHIFT, Key::V, Command::Canvas),
     (CTRL, Key::D, Command::Frame),
@@ -69,6 +73,7 @@ pub const KEYS: &[(u8, Key, Command)] = &[
     (CTRL, Key::E, Command::Effects),
     (0, Key::P, Command::Settings),
     (0, Key::C, Command::Capture),
+    (0, Key::F9, Command::Ocr),
     (0, Key::F3, Command::Hex),
     (ALT | SHIFT, Key::S, Command::Status),
     (ALT | SHIFT, Key::T, Command::Toolbar),
@@ -291,9 +296,15 @@ impl App {
                 let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(2, 3));
                 egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
             }
+            if self.paint.is_some() && !self.in_thumbs {
+                egui::Panel::top("paint").show(ui, |ui| self.paint_bar(ui));
+            }
             if self.conf.status_bar {
                 egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
             }
+        }
+        if self.player.is_some() && !self.in_thumbs && !self.fullscreen {
+            egui::Panel::bottom("media").show(ui, |ui| self.media_bar(ui));
         }
         if self.in_thumbs {
             self.thumbs_ui(ui);
@@ -508,6 +519,7 @@ impl App {
         self.item(ui, tr("Slideshow with this list"), Command::SlideshowNow);
         self.item(ui, tr("Convert or rename many …"), Command::Batch);
         self.item(ui, tr("Search files …"), Command::Search);
+        self.item(ui, tr("Scan …"), Command::Scan);
         ui.separator();
         self.item(ui, tr("Rename …"), Command::Rename);
         self.item(ui, tr("Move to folder …"), Command::MoveTo);
@@ -553,6 +565,7 @@ impl App {
         ui.separator();
         self.item(ui, tr("Insert text …"), Command::InsertText);
         self.item(ui, tr("Insert picture …"), Command::InsertPicture);
+        self.item_on(ui, tr("Draw"), Command::Paint, Some(self.paint.is_some()));
         ui.separator();
         self.item(ui, tr("Copy"), Command::Copy);
         self.item(ui, tr("Copy file name"), Command::CopyPath);
@@ -574,6 +587,14 @@ impl App {
         self.item(ui, tr("Rotate by angle …"), Command::Turn);
         self.item(ui, tr("Flip vertically"), Command::FlipV);
         self.item(ui, tr("Flip horizontally"), Command::FlipH);
+        ui.menu_button(tr("Turn the JPG file without loss"), |ui| {
+            ui.set_min_width(220.0);
+            self.item(ui, tr("Rotate left"), Command::Lossless(JpegTurn::Left));
+            self.item(ui, tr("Rotate right"), Command::Lossless(JpegTurn::Right));
+            self.item(ui, "180°", Command::Lossless(JpegTurn::Half));
+            self.item(ui, tr("Flip vertically"), Command::Lossless(JpegTurn::FlipV));
+            self.item(ui, tr("Flip horizontally"), Command::Lossless(JpegTurn::FlipH));
+        });
         ui.separator();
         self.item(ui, tr("Resize …"), Command::Resize);
         self.item(ui, tr("Canvas size …"), Command::Canvas);
@@ -628,6 +649,7 @@ impl App {
         });
         ui.separator();
         self.item(ui, tr("Take a screenshot …"), Command::Capture);
+        self.item(ui, tr("Recognize text"), Command::Ocr);
         self.item(ui, tr("Show the bytes of the file …"), Command::Hex);
     }
 
@@ -818,6 +840,10 @@ impl App {
                 parts.push(tr("changed").into());
             }
             parts
+        } else if let Some(player) = &self.player {
+            let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
+            let place = format!("{}/{}", self.position + 1, self.files.len().max(1));
+            vec![file_name(&player.path), place, crate::batch::file_size(size)]
         } else {
             vec![tr("No file is open (menu File, Open)").into()]
         }

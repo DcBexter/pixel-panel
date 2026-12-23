@@ -1,13 +1,19 @@
-## Neu in 0.3.0
+## Neu in 0.4.0
 
-- **Einfacher installieren in Windows:** Das Setup hat nur noch eine Seite. Ein Klick auf „Installieren“ genügt, die Sprache ist die von Windows.
-- **Neues Paket für Fedora und openSUSE** (.rpm).
-- **Läuft auf älteren Systemen:** ab Ubuntu 22.04 und Debian 12.
-- **Einstellungen in einem Ordner:** Das Setup legt keine mehr neben dem Programm ab.
+- **Video und Ton:** Videos und Musik liegen beim Blättern zwischen den Bildern und laufen im selben Fenster, auch in der Diashow.
+- **PDF ansehen,** Seite für Seite, und als Bild speichern.
+- **Zeichnen** (F12): Pinsel, Linie, Pfeil, Rechteck, Ellipse, Füllen, Radierer und Farbpipette.
+- **Text erkennen** (F9) im ganzen Bild oder in der Auswahl, zum Kopieren.
+- **Scannen** über das Menü Datei.
+- **JPG-Dateien verlustfrei drehen und spiegeln,** auch viele auf einmal in den Miniaturen.
+- **Linux:** Für Video, Scanner und Texterkennung nimmt das Programm libmpv, SANE und Tesseract. Die Pakete empfehlen sie.
 
-## New in 0.3.0
+## New in 0.4.0
 
-- **Easier to install on Windows:** The setup has only one page. One click on "Install" is enough, the language is that of Windows.
-- **New package for Fedora and openSUSE** (.rpm).
-- **Runs on older systems:** from Ubuntu 22.04 and Debian 12 on.
-- **Settings in one folder:** The setup no longer puts any beside the program.
+- **Video and sound:** Videos and music sit between the pictures while you browse and play in the same window, in the slideshow too.
+- **View PDF files** page by page and save them as pictures.
+- **Draw** (F12): brush, line, arrow, rectangle, ellipse, fill, eraser and colour picker.
+- **Recognize text** (F9) in the whole picture or in the selection, ready to copy.
+- **Scan** from the File menu.
+- **Turn and flip JPG files without loss,** many at once in the thumbnails too.
+- **Linux:** The program uses libmpv, SANE and Tesseract for video, scanner and text. The packages recommend them.

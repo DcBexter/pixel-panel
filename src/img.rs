@@ -26,7 +26,7 @@ pub fn check_size(width: u32, height: u32) -> image::ImageResult<()> {
 
 const ENDINGS: &[&str] = &[
     "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff", "ico", "tga", "dds",
-    "exr", "hdr", "ff", "qoi", "pnm", "pbm", "pgm", "ppm", "pam",
+    "exr", "hdr", "ff", "qoi", "pnm", "pbm", "pgm", "ppm", "pam", "pdf",
 ];
 
 /// Ending and name of the formats to save in.
@@ -118,6 +118,12 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
         exif: None,
         load_ms: 0,
     };
+    if data.starts_with(b"%PDF") || ending(path) == "pdf" {
+        let (picture, page, pages) = pdf_page(data, page)?;
+        (doc.format, doc.page, doc.pages) = ("PDF".into(), page, pages);
+        doc.frames.push((Arc::new(picture), 0));
+        return Ok(doc);
+    }
     // the content counts, not the name; TGA and drawings have no mark in the content
     let format = image::guess_format(data).ok();
     if format.is_none()
@@ -179,6 +185,27 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     }
     doc.frames.push((Arc::new(img), 0));
     Ok(doc)
+}
+
+/// A page of a PDF with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture,
+/// the page it shows and the number of pages.
+fn pdf_page(data: &[u8], page: usize) -> Result<(RgbaImage, usize, usize), String> {
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    let pdf = hayro::hayro_syntax::Pdf::new(data.to_vec()).map_err(|error| error.to_string())?;
+    let pages = pdf.pages();
+    let index = page.min(pages.len().saturating_sub(1));
+    let sheet = pages.get(index).ok_or("PDF: 0")?;
+    let (width, height) = sheet.render_dimensions();
+    // a plan can be metres wide
+    let scale = (200.0 / 72.0_f32).min(8192.0 / width.max(height));
+    if !(width * scale >= 1.0 && height * scale >= 1.0) {
+        return Err(format!("PDF: {width} x {height}"));
+    }
+    let paper = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
+    let drawn = hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
+    let size = (drawn.width() as u32, drawn.height() as u32);
+    let picture = RgbaImage::from_raw(size.0, size.1, drawn.data_as_u8_slice().to_vec()).ok_or("size")?;
+    Ok((picture, index, pages.len()))
 }
 
 /// The same as `into_rgba8`, on all cores.
@@ -301,7 +328,7 @@ pub fn is_opaque(img: &RgbaImage) -> bool {
 }
 
 /// The picture without transparency, on white.
-fn rgb_on_white(img: &RgbaImage) -> Vec<u8> {
+pub fn rgb_on_white(img: &RgbaImage) -> Vec<u8> {
     let mut out = vec![0; img.len() / 4 * 3];
     out.par_chunks_mut(3 << 16).zip(img.par_chunks(4 << 16)).for_each(|(out, source)| {
         for (to, [r, g, b, a]) in out.as_chunks_mut::<3>().0.iter_mut().zip(source.as_chunks::<4>().0) {
@@ -331,6 +358,110 @@ pub fn save(
 
 pub fn set_date(path: &Path, date: SystemTime) {
     let _ = std::fs::File::options().write(true).open(path).and_then(|file| file.set_modified(date));
+}
+
+/// A turn that a JPG can take without being packed again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum JpegTurn {
+    Left,
+    Right,
+    Half,
+    FlipH,
+    FlipV,
+}
+
+pub fn is_jpeg(path: &Path) -> bool {
+    matches!(ending(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif")
+}
+
+/// Turns a JPG without any loss: the packed picture stays as it is, only the note of how to hold it changes (EXIF
+/// orientation). So it works for every size, also where moving the packed blocks would cut off an edge.
+pub fn turn_jpeg(path: &Path, turn: JpegTurn, keep_date: bool) -> Result<(), String> {
+    let told = |error: String| format!("{}: {error}", path.display());
+    let data = std::fs::read(path).map_err(|error| told(error.to_string()))?;
+    let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
+    let turned = with_turn(&data, turn).ok_or_else(|| told("JPEG / EXIF?".into()))?;
+    write_file(path, &turned).map_err(|error| told(error.to_string()))?;
+    if let Some(modified) = date {
+        set_date(path, modified);
+    }
+    Ok(())
+}
+
+/// The number of the orientation after one more turn.
+fn next_orientation(now: u8, turn: JpegTurn) -> u8 {
+    // first mirrored, then so many quarters to the right
+    const MEANING: [(bool, u8); 8] =
+        [(false, 0), (true, 0), (false, 2), (true, 2), (true, 3), (false, 1), (true, 1), (false, 3)];
+    let (mirrored, quarters) = MEANING[(now.clamp(1, 8) - 1) as usize];
+    let after = match turn {
+        JpegTurn::Right => (mirrored, quarters + 1),
+        JpegTurn::Half => (mirrored, quarters + 2),
+        JpegTurn::Left => (mirrored, quarters + 3),
+        JpegTurn::FlipH => (!mirrored, 4 - quarters),
+        JpegTurn::FlipV => (!mirrored, 6 - quarters),
+    };
+    MEANING.iter().position(|meaning| *meaning == (after.0, after.1 % 4)).map_or(1, |index| index as u8 + 1)
+}
+
+fn with_turn(data: &[u8], turn: JpegTurn) -> Option<Vec<u8>> {
+    const MARK: &[u8] = b"Exif\0\0";
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    // the parts before the packed picture: FF, kind, length with itself, content
+    let (mut at, mut place) = (2, 2..2);
+    let mut tiff = b"II*\0\x08\0\0\0\0\0\0\0\0\0".to_vec();
+    while let Some(&[0xff, kind @ 0xe0..=0xef, high, low]) = data.get(at..at + 4) {
+        let end = at + 2 + u16::from_be_bytes([high, low]) as usize;
+        let content = data.get(at + 4..end)?;
+        if kind == 0xe1 && content.starts_with(MARK) {
+            (place, tiff) = (at..end, content[MARK.len()..].to_vec());
+            break;
+        }
+        if kind == 0xe0 {
+            // JFIF wants to be the first
+            place = end..end;
+        }
+        at = end;
+    }
+    let content = [MARK, &with_orientation(tiff, turn)?].concat();
+    let length = u16::try_from(content.len() + 2).ok()?.to_be_bytes();
+    Some([&data[..place.start], &[0xff, 0xe1], &length, &content, &data[place.end..]].concat())
+}
+
+/// The EXIF data with the orientation turned; an entry for it is added when there is none.
+fn with_orientation(mut tiff: Vec<u8>, turn: JpegTurn) -> Option<Vec<u8>> {
+    const ORIENTATION: u64 = 0x112;
+    let little = tiff.starts_with(b"II");
+    let number = |value: u32, len: usize| {
+        if little { value.to_le_bytes()[..len].to_vec() } else { value.to_be_bytes()[4 - len..].to_vec() }
+    };
+    // tag, type (a short number), how many, value in the first two of four bytes
+    let entry_with = |value: u8| {
+        [number(ORIENTATION as u32, 2), number(3, 2), number(1, 4), number(value as u32, 2), vec![0; 2]].concat()
+    };
+    let table = read_number(&tiff, 4, 4, little)?;
+    let count = read_number(&tiff, table, 2, little)?;
+    let first = usize::try_from(table).ok()? + 2;
+    let end = first + count as usize * 12;
+    let next_table = tiff.get(end..end + 4)?.to_vec();
+    let mut entries: Vec<Vec<u8>> = tiff[first..end].chunks(12).map(<[u8]>::to_vec).collect();
+    let tag = |entry: &[u8]| read_number(entry, 0, 2, little).unwrap_or(0);
+    if let Some(index) = entries.iter().position(|entry| tag(entry) == ORIENTATION) {
+        let now = read_number(&entries[index], 8, 2, little)?;
+        let entry = entry_with(next_orientation(now.min(8) as u8, turn));
+        tiff[first + index * 12..][..12].copy_from_slice(&entry);
+        return Some(tiff);
+    }
+    // a longer table at the end, so that everything else stays where the other entries look for it
+    let place = entries.partition_point(|entry| tag(entry) < ORIENTATION);
+    entries.insert(place, entry_with(next_orientation(1, turn)));
+    tiff.resize(tiff.len().next_multiple_of(2), 0);
+    let table = number(u32::try_from(tiff.len()).ok()?, 4);
+    tiff[4..8].copy_from_slice(&table);
+    tiff.extend([number(entries.len() as u32, 2), entries.concat(), next_table].concat());
+    Some(tiff)
 }
 
 /// First beside the file and then in its place, so that a full disk does not cost the picture that was there.
@@ -542,7 +673,7 @@ fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOptions) -> Result<Vec<
 
 /// A small version for the overview, from the preview inside the file when there is one large enough.
 pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u32, u32)), String> {
-    if matches!(ending(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif")
+    if is_jpeg(path)
         && let Some(r) = exif_thumbnail(path, side, rotate)
     {
         return Ok(r);
@@ -700,6 +831,75 @@ mod tests {
         bmp.resize(60, 0);
         assert!(decode(&bmp, Path::new("a.bmp"), 0, true).is_err());
         assert!(check_size(20_000, 20_000).is_ok());
+    }
+
+    #[test]
+    fn a_jpg_turns_without_loss() {
+        use crate::ops::Op;
+        // 31 x 20 does not fit the blocks of a JPG, and that must not matter
+        let plain = encode(&[(Arc::new(sample(31, 20)), 0)], "jpg", &SaveOptions::default(), None).unwrap();
+        // with camera data of both byte orders, but without the orientation
+        let little = b"II*\0\x08\0\0\0\x01\0\x31\x01\x02\0\x03\0\0\0ab\0\0\0\0\0\0";
+        let big = b"MM\0*\0\0\0\x08\0\x01\x01\x31\0\x02\0\0\0\x03ab\0\0\0\0\0\0";
+        let with =
+            |exif: &[u8]| encode(&[(Arc::new(sample(31, 20)), 0)], "jpg", &SaveOptions::default(), Some(exif)).unwrap();
+        let packed = |data: &[u8]| data[data.windows(2).position(|pair| pair == [0xff, 0xdb]).unwrap()..].to_vec();
+        for start in [plain, with(little), with(big)] {
+            let (mut data, name) = (start.clone(), Path::new("x.jpg"));
+            let mut want = (*decode(&start, name, 0, true).unwrap().frames[0].0).clone();
+            for (turn, op) in [
+                (JpegTurn::Right, Op::Right),
+                (JpegTurn::FlipH, Op::FlipH),
+                (JpegTurn::Right, Op::Right),
+                (JpegTurn::FlipV, Op::FlipV),
+                (JpegTurn::Left, Op::Left),
+                (JpegTurn::Half, Op::Half),
+                (JpegTurn::FlipV, Op::FlipV),
+                (JpegTurn::Left, Op::Left),
+                (JpegTurn::FlipH, Op::FlipH),
+            ] {
+                data = with_turn(&data, turn).unwrap();
+                op.run(&mut want, None).unwrap();
+                assert_eq!(*decode(&data, name, 0, true).unwrap().frames[0].0, want, "{turn:?}");
+            }
+            assert_eq!(packed(&data), packed(&start));
+            let software = |data: &[u8]| {
+                let exif = decode(data, name, 0, false).unwrap().exif.unwrap_or_default();
+                exif_entries(&exif).into_iter().find(|entry| entry.0 == "Software")
+            };
+            assert_eq!(software(&data), software(&start));
+        }
+        assert!(with_turn(b"\x89PNG", JpegTurn::Left).is_none());
+        assert!(with_turn(b"\xff\xd8\xff\xe1\0\x0eExif\0\0II*\0\xff\xff", JpegTurn::Left).is_none());
+    }
+
+    #[test]
+    fn pages_of_a_pdf() {
+        // two pages: a red one, and a wide one that is half blue
+        let parts = [
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 144]/Contents 4 0 R>>".into(),
+            "<</Length 25>>stream\n1 0 0 rg 0 0 72 144 re f \nendstream".into(),
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
+            "<</Length 25>>stream\n0 0 1 rg 0 0 72  72 re f \nendstream".into(),
+        ];
+        let (mut pdf, mut places) = ("%PDF-1.4\n".to_string(), String::new());
+        for (index, part) in parts.iter().enumerate() {
+            places += &format!("{:010} 00000 n \n", pdf.len());
+            pdf += &format!("{} 0 obj{part}endobj\n", index + 1);
+        }
+        let start = pdf.len();
+        pdf += &format!(
+            "xref\n0 7\n0000000000 65535 f \n{places}trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF"
+        );
+        let page = |index| decode(pdf.as_bytes(), Path::new("x.pdf"), index, true).unwrap();
+        let (first, second) = (page(0), page(1));
+        assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
+        assert_eq!(first.frames[0].0[(100, 200)].0, [255, 0, 0, 255]);
+        assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
+        assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
+        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
     }
 
     #[test]

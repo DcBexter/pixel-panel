@@ -189,11 +189,11 @@ impl App {
         self.zoom_to(next_zoom(self.view.zoom, up, self.conf.zoom_step), around);
     }
 
-    fn to_screen(&self, point: Pos2) -> Pos2 {
+    pub fn to_screen(&self, point: Pos2) -> Pos2 {
         self.view.area.center() + (point - self.view.center) * self.view.zoom / self.ctx.pixels_per_point()
     }
 
-    fn to_image(&self, point: Pos2) -> Pos2 {
+    pub fn to_image(&self, point: Pos2) -> Pos2 {
         self.view.center + (point - self.view.area.center()) * self.ctx.pixels_per_point() / self.view.zoom
     }
 
@@ -205,6 +205,10 @@ impl App {
             Color32::from_rgb(self.conf.background[0], self.conf.background[1], self.conf.background[2])
         };
         ui.painter().rect_filled(area, 0.0, back);
+        if self.player.is_some() {
+            self.media_canvas(ui, area);
+            return;
+        }
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         self.view.area = area;
         let Some(img) = self.image().cloned() else {
@@ -254,6 +258,7 @@ impl App {
             );
         }
         self.draw_selection(&painter);
+        self.draw_paint(&painter);
     }
 
     fn empty(&mut self, ui: &egui::Ui, area: Rect, back: Color32) {
@@ -359,6 +364,12 @@ impl App {
         self.wheel(ui, response, pos, size);
 
         let free = self.dialog.is_none();
+        if free && !self.fullscreen && self.paint_pointer(ui, response) {
+            if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
+                self.view.center -= response.drag_delta() * ui.pixels_per_point() / self.view.zoom;
+            }
+            return;
+        }
         if self.fullscreen || !free {
             // no selection here: clicks browse, and every button moves the picture
             self.browse_pointer(ui, response, free);
@@ -431,6 +442,20 @@ impl App {
             self.wheel_browse(lines);
         } else if delta != Vec2::ZERO {
             self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
+        }
+    }
+
+    /// Over a video the wheel can only browse.
+    pub fn media_wheel(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        if response.contains_pointer() {
+            let (lines, ctrl) = wheel_lines(ui.input(|input| input.events.clone()));
+            if self.conf.wheel_browses && !ctrl {
+                self.wheel_browse(lines);
+            }
+            if ui.input(|input| input.pointer.delta() != Vec2::ZERO) {
+                self.pointer_moved = Instant::now();
+            }
+            self.hide_cursor_when_still(ui);
         }
     }
 

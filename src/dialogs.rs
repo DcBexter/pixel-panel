@@ -195,10 +195,12 @@ impl Dialog for Rename {
                     app.error(tf("There is already a file with the name {}.", &[&new_name]));
                     return true;
                 }
+                app.release(std::slice::from_ref(&self.path));
                 match std::fs::rename(&self.path, &to) {
                     Ok(()) => app.files_changed(&[], &[(self.path.clone(), to)]),
                     Err(error) => app.error(error.to_string()),
                 }
+                app.show_again();
                 false
             }
         }
@@ -245,6 +247,9 @@ impl Dialog for Transfer {
 }
 
 fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
+    if !copy {
+        app.release(&files);
+    }
     app.run_in_background(tr("Working …"), move || {
         let (mut gone, mut bad) = (Vec::new(), None);
         for file in files {
@@ -270,6 +275,7 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
         }
         Box::new(move |app| {
             app.files_changed(&gone, &[]);
+            app.show_again();
             if let Some(error) = bad {
                 app.error(error);
             }
@@ -1005,7 +1011,7 @@ fn search_folder(
         if is_folder && deep {
             folders.push(path);
         } else if !is_folder
-            && img::is_picture(&path)
+            && (img::is_picture(&path) || crate::media::is_media(&path))
             && file_name(&path).to_lowercase().contains(text)
             && tx.send(path).is_err()
         {
@@ -1249,6 +1255,34 @@ impl Dialog for Hex {
     }
 }
 
+/// The text that was read from a picture. It can be corrected before it is copied.
+pub struct FoundText(pub String);
+
+impl Dialog for FoundText {
+    fn title(&self) -> String {
+        tr("Recognize text").into()
+    }
+
+    fn width(&self) -> f32 {
+        520.0
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            let field = TextEdit::multiline(&mut self.0).desired_rows(12).desired_width(f32::INFINITY);
+            with_spoken_name(ui.add(field), tr("Text"));
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if main_button(ui, tr("Copy")) {
+                app.ctx.copy_text(self.0.clone());
+            }
+            !button(ui, tr("Close"))
+        })
+        .inner
+    }
+}
+
 /// The keys, or the options of the command line.
 pub struct Help(pub bool);
 
@@ -1280,6 +1314,8 @@ impl Dialog for Help {
                     (tr("Rotate right"), Command::Right),
                     (tr("Crop to selection"), Command::Crop),
                     (tr("Resize …"), Command::Resize),
+                    (tr("Draw"), Command::Paint),
+                    (tr("Recognize text"), Command::Ocr),
                     (tr("Adjust colours …"), Command::Colors),
                     (tr("Undo"), Command::Undo),
                     (tr("Save as …"), Command::SaveAs),
