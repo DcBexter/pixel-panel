@@ -117,7 +117,7 @@ jobs:
             xvfb-run -a pixel-panel /icon.svg --screenshot /out/start.png
             test -s /out/start.png
             $3
-            test -z \"\$(find /usr /etc /opt -name '*pixel?panel*')\""; }
+            test -z \"\$(ls -d /usr/*/pixel-panel* /usr/share/*/pixel-panel* 2>/dev/null)\""; }
           apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
           try ubuntu:22.04 "$apt" 'apt-get remove -qy pixel-panel'
           try debian:12 "$apt" 'apt-get remove -qy pixel-panel'

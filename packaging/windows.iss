@@ -123,7 +123,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreve
 Source: "..\target\LIZENZEN.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
-; in 0.1.0 stand hier die im Setup gewählte Sprache
+; bis 0.2.0 stand hier die im Setup gewählte Sprache
 Type: files; Name: "{app}\setup.ini"
 
 [Icons]
