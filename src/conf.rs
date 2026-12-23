@@ -99,7 +99,7 @@ impl Default for Conf {
     fn default() -> Self {
         Self {
             lang: String::new(),
-            look: Look::Light,
+            look: Look::System,
             fit: Fit::OnlyBig,
             zoom_lock: false,
             smooth: true,
