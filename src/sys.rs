@@ -51,9 +51,14 @@ pub fn set_wallpaper(img: &RgbaImage, how: Wall) -> Result<(), String> {
 
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
-    let file = std::env::temp_dir().join("pixel-panel-print.png");
-    crate::img::save(&[(std::sync::Arc::new(img.clone()), 0)], &file, &Default::default(), None)?;
-    print_file(&file)
+    let data = crate::img::encode(&[(std::sync::Arc::new(img.clone()), 0)], "png", &Default::default(), None)?;
+    // a name nobody can guess, readable only for this person: on Linux all share the folder
+    let mut file =
+        tempfile::Builder::new().prefix("pixel-panel-").suffix(".png").tempfile().map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, &data).map_err(|e| e.to_string())?;
+    // it stays, because printing goes on after this
+    let (_, path) = file.keep().map_err(|e| e.to_string())?;
+    print_file(&path)
 }
 
 #[cfg(windows)]
@@ -441,9 +446,38 @@ mod os {
         run("xdg-mime", &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
     }
 
+    /// The address of a file, with everything but letters, digits and `/-_.~` as `%20`.
+    fn to_uri(file: &Path) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        let sign = |&b: &u8| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        };
+        format!("file://{}", file.as_os_str().as_bytes().iter().map(sign).collect::<String>())
+    }
+
+    fn from_uri(uri: &str) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStringExt;
+        let mut parts = uri.strip_prefix("file://")?.split('%');
+        let mut path = parts.next()?.as_bytes().to_vec();
+        for part in parts {
+            path.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+            path.extend(&part.as_bytes()[2..]);
+        }
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn addresses_of_files_come_back() {
+        let path = Path::new("/home/me/50% größer #1 (a).jpg");
+        assert_eq!(to_uri(path), "file:///home/me/50%25%20gr%C3%B6%C3%9Fer%20%231%20%28a%29.jpg");
+        assert_eq!(from_uri(&to_uri(path)).as_deref(), Some(path));
+    }
+
     pub fn wallpaper_now() -> Option<PathBuf> {
         let t = run("gsettings", &["get", "org.gnome.desktop.background", "picture-uri"]).ok()?;
-        Some(PathBuf::from(t.trim_matches('\'').strip_prefix("file://")?.replace("%20", " ")))
+        from_uri(t.trim_matches('\''))
     }
 
     pub fn wallpaper(file: &Path, how: Wall) -> Result<(), String> {
@@ -460,7 +494,7 @@ mod os {
             return run("plasma-apply-wallpaperimage", &["--fill-mode", kde, &path]).map(|_| ());
         }
         let schema = "org.gnome.desktop.background";
-        let uri = format!("file://{}", path.replace(' ', "%20"));
+        let uri = to_uri(file);
         let set = |k: &str, v: &str| run("gsettings", &["set", schema, k, v]);
         set("picture-options", gnome)?;
         set("picture-uri", &uri)?;
@@ -486,7 +520,9 @@ mod os {
 
     /// Uses the program of the desktop; with Wayland no other way is allowed.
     pub fn capture(what: u8) -> Result<RgbaImage, String> {
-        let file = std::env::temp_dir().join(format!("pixel-panel-{}.png", std::process::id()));
+        // a folder of its own, because on Linux everybody can write into the one for temporary files
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let file = dir.path().join("screen.png");
         let f = file.display().to_string();
         let window = what == 2;
         let tools: [(&str, Vec<&str>); 5] = [
@@ -513,9 +549,7 @@ mod os {
         ];
         for (program, args) in tools {
             if run(program, &args).is_ok() && file.exists() {
-                let img = crate::img::load(&file, 0, false).map(|d| (*d.frames[0].0).clone());
-                let _ = std::fs::remove_file(&file);
-                return img;
+                return crate::img::load(&file, 0, false).map(|d| (*d.frames[0].0).clone());
             }
         }
         Err("spectacle / gnome-screenshot / grim / scrot?".into())

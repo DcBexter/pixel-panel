@@ -448,6 +448,60 @@ fn colors(img: &mut RgbaImage, c: &Colors) {
     });
 }
 
+/// Up to 256 colours, and quickly the nearest of them for any other colour.
+pub struct Palette {
+    pub colors: Vec<[u8; 3]>,
+    /// All colours are split into 32 × 32 × 32 cells. For each cell the places of those that can be the nearest
+    /// for a colour in it, usually a handful.
+    candidates: Vec<Vec<u8>>,
+}
+
+impl Palette {
+    pub fn new(colors: Vec<[u8; 3]>) -> Self {
+        let candidates = (0..32 * 32 * 32).into_par_iter().map(|cell| Self::candidates_of(cell, &colors)).collect();
+        Self { colors, candidates }
+    }
+
+    fn candidates_of(cell: i32, colors: &[[u8; 3]]) -> Vec<u8> {
+        let low = [cell >> 10, cell >> 5 & 31, cell & 31].map(|part| part * 8);
+        // the smallest and the largest squared distance from a colour to the cell
+        let range = |color: &[u8; 3]| {
+            let (mut least, mut most) = (0, 0);
+            for (&value, low) in color.iter().zip(low) {
+                let (below, above) = (low - value as i32, value as i32 - (low + 7));
+                least += below.max(above).max(0).pow(2);
+                most += below.abs().max(above.abs()).pow(2);
+            }
+            (least, most)
+        };
+        let limit = colors.iter().map(|color| range(color).1).min().unwrap_or(0);
+        (0..colors.len()).filter(|&place| range(&colors[place]).0 <= limit).map(|place| place as u8).collect()
+    }
+
+    /// The colours that suit the picture best.
+    pub fn of_picture(img: &RgbaImage, count: usize) -> Self {
+        // half a million pixels spread over the picture tell as much as all of them
+        const ENOUGH: usize = 500_000;
+        let pixels = img.as_chunks::<4>().0;
+        // an odd distance does not meet the same few columns in each row
+        let step = pixels.len() / ENOUGH | 1;
+        let sample: Vec<u8> = pixels.iter().step_by(step).flatten().copied().collect();
+        let speed = (sample.len() / 4 / 100_000).clamp(1, 30) as i32;
+        let net = color_quant::NeuQuant::new(speed, count, &sample);
+        Self::new(net.color_map_rgb().as_chunks::<3>().0.to_vec())
+    }
+
+    /// The place of the nearest colour.
+    pub fn nearest(&self, color: [u8; 3]) -> u8 {
+        let [r, g, b] = color.map(|value| value as usize / 8);
+        let distance = |&place: &u8| -> u32 {
+            let other = self.colors[place as usize];
+            (0..3).map(|i| (other[i].abs_diff(color[i]) as u32).pow(2)).sum()
+        };
+        self.candidates[r << 10 | g << 5 | b].iter().copied().min_by_key(distance).unwrap_or(0)
+    }
+}
+
 fn depth(img: &mut RgbaImage, n: u16, dither: bool, gray: bool) {
     let n = n.clamp(2, 256) as usize;
     if gray {
@@ -456,40 +510,32 @@ fn depth(img: &mut RgbaImage, n: u16, dither: bool, gray: bool) {
             [l, l, l, p[3]]
         });
     }
-    let map: Vec<[i32; 3]> = if gray || n == 2 {
-        (0..n).map(|i| [(i * 255 / (n - 1)) as i32; 3]).collect()
+    let palette = if gray || n == 2 {
+        Palette::new((0..n).map(|i| [(i * 255 / (n - 1)) as u8; 3]).collect())
     } else {
-        let sample = 1 + (img.len() / 4 / 200_000) as i32;
-        let net = color_quant::NeuQuant::new(sample.min(30), n, img);
-        net.color_map_rgb().as_chunks::<3>().0.iter().map(|c| c.map(i32::from)).collect()
+        Palette::of_picture(img, n)
     };
-    let nearest = |c: [i32; 3]| *map.iter().min_by_key(|m| (0..3).map(|i| (m[i] - c[i]).pow(2)).sum::<i32>()).unwrap();
-    let w = img.width() as usize;
     if !dither {
-        // a photo has far fewer different colours than pixels when the lowest bits are left out
-        let table: Vec<[i32; 3]> = (0..1 << 15)
-            .into_par_iter()
-            .map(|i| nearest([i >> 10 << 3 | 4, (i >> 5 & 31) << 3 | 4, (i & 31) << 3 | 4]))
-            .collect();
-        each(img, |p| {
-            let c = table[(p[0] as usize >> 3) << 10 | (p[1] as usize >> 3) << 5 | p[2] as usize >> 3];
-            [c[0] as u8, c[1] as u8, c[2] as u8, p[3]]
+        each(img, |[r, g, b, a]| {
+            let [r, g, b] = palette.colors[palette.nearest([r, g, b]) as usize];
+            [r, g, b, a]
         });
         return;
     }
     // Floyd-Steinberg: the error of each pixel goes on to its neighbours
+    let w = img.width() as usize;
     let (mut now, mut below) = (vec![[0i32; 3]; w + 2], vec![[0i32; 3]; w + 2]);
     for row in img.chunks_exact_mut(w * 4) {
         for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let want: [i32; 3] = std::array::from_fn(|i| (p[i] as i32 + now[x + 1][i] / 16).clamp(0, 255));
-            let got = nearest(want);
+            let want: [u8; 3] = std::array::from_fn(|i| (p[i] as i32 + now[x + 1][i] / 16).clamp(0, 255) as u8);
+            let got = palette.colors[palette.nearest(want) as usize];
             for i in 0..3 {
-                let e = want[i] - got[i];
+                let e = want[i] as i32 - got[i] as i32;
                 now[x + 2][i] += e * 7;
                 below[x][i] += e * 3;
                 below[x + 1][i] += e * 5;
                 below[x + 2][i] += e;
-                p[i] = got[i] as u8;
+                p[i] = got[i];
             }
         }
         std::mem::swap(&mut now, &mut below);
@@ -1292,6 +1338,18 @@ mod tests {
     }
 
     /// Values worked out by hand.
+    #[test]
+    fn the_palette_finds_the_nearest_color() {
+        let byte = |n: u32| (n.wrapping_mul(2_654_435_761) >> 24) as u8;
+        let palette = Palette::new((0..200).map(|i| [byte(i), byte(i + 1000), byte(i + 2000)]).collect());
+        let distance = |a: [u8; 3], b: [u8; 3]| (0..3).map(|i| (a[i].abs_diff(b[i]) as u32).pow(2)).sum::<u32>();
+        for i in 0..5000 {
+            let color = [byte(i * 3), byte(i * 5 + 1), byte(i * 7 + 2)];
+            let found = distance(palette.colors[palette.nearest(color) as usize], color);
+            assert_eq!(Some(found), palette.colors.iter().map(|c| distance(*c, color)).min());
+        }
+    }
+
     #[test]
     fn colours_by_hand() {
         assert_eq!([0, 100, 255].map(|x| tone(x, &c(|c| c.bright = 51))), [51, 131, 255]);

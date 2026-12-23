@@ -168,8 +168,15 @@ pub fn data_dirs(name: &str) -> Vec<PathBuf> {
 }
 
 pub fn load() -> Conf {
-    let mut c: Conf = match std::fs::read(dir().join("settings.json")) {
-        Ok(t) => serde_json::from_slice(&t).unwrap_or_default(),
+    let file = dir().join("settings.json");
+    let mut c: Conf = match std::fs::read(&file) {
+        Ok(t) => serde_json::from_slice(&t).unwrap_or_else(|e| {
+            // the next change writes the file again, so the damaged one is kept beside it
+            let kept = file.with_extension("damaged.json");
+            let _ = std::fs::copy(&file, &kept);
+            eprintln!("{}: {e} ({})", file.display(), kept.display());
+            Conf::default()
+        }),
         Err(_) => Conf::default(),
     };
     c.undo = c.undo.min(20);

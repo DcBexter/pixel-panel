@@ -1,13 +1,17 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
+use crate::ops::Palette;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
 };
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
@@ -164,12 +168,26 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
             let _ = image::metadata::Orientation::remove_from_exif_chunk(exif);
         }
     }
-    let mut img = img.into_rgba8();
+    let mut img = match img {
+        DynamicImage::ImageRgb8(img) => with_alpha(&img),
+        img => img.into_rgba8(),
+    };
     if let Some(icc) = icc {
         to_srgb(&mut img, &icc);
     }
     doc.frames.push((Arc::new(img), 0));
     Ok(doc)
+}
+
+/// The same as `into_rgba8`, on all cores.
+fn with_alpha(img: &image::RgbImage) -> RgbaImage {
+    let mut out = RgbaImage::new(img.width(), img.height());
+    out.par_chunks_mut(4 << 16).zip(img.par_chunks(3 << 16)).for_each(|(out, part)| {
+        for (to, [r, g, b]) in out.as_chunks_mut::<4>().0.iter_mut().zip(part.as_chunks::<3>().0) {
+            *to = [*r, *g, *b, 255];
+        }
+    });
+    out
 }
 
 fn fitting<D: ImageDecoder>(d: D) -> image::ImageResult<D> {
@@ -222,7 +240,6 @@ fn animation(data: &[u8], format: ImageFormat) -> image::ImageResult<Option<crat
 /// Converts to the colours of the screen when the file brings another profile.
 fn to_srgb(img: &mut RgbaImage, icc: &[u8]) {
     use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
-    use rayon::prelude::*;
     let Ok(from) = ColorProfile::new_from_slice(icc) else { return };
     if from.color_space != DataColorSpace::Rgb {
         return;
@@ -277,18 +294,20 @@ fn tiff_first(data: &[u8], ifd: u64) -> Vec<u8> {
 }
 
 pub fn opaque(img: &RgbaImage) -> bool {
-    use rayon::prelude::*;
     img.par_chunks(1 << 20).all(|c| c.iter().skip(3).step_by(4).all(|&a| a == 255))
 }
 
 /// The picture without transparency, on white.
 fn rgb(img: &RgbaImage) -> Vec<u8> {
-    img.pixels()
-        .flat_map(|p| {
-            let a = p[3] as u32;
-            [0, 1, 2].map(|i| if a == 255 { p[i] } else { ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8 })
-        })
-        .collect()
+    let mut out = vec![0; img.len() / 4 * 3];
+    out.par_chunks_mut(3 << 16).zip(img.par_chunks(4 << 16)).for_each(|(out, part)| {
+        for (to, [r, g, b, a]) in out.as_chunks_mut::<3>().0.iter_mut().zip(part.as_chunks::<4>().0) {
+            let alpha = *a as u32;
+            let on_white = |v: u8| ((v as u32 * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+            *to = if alpha == 255 { [*r, *g, *b] } else { [*r, *g, *b].map(on_white) };
+        }
+    });
+    out
 }
 
 /// Writes one picture, or an animation or several pages where the format has them.
@@ -308,8 +327,10 @@ pub fn set_date(path: &Path, date: SystemTime) {
 
 /// First beside the file and then in its place, so that a full disk does not cost the picture that was there.
 fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    // a number of its own, because several files can be written at once
+    static COUNT: AtomicU32 = AtomicU32::new(0);
     let mut part = path.as_os_str().to_owned();
-    part.push(".part");
+    part.push(format!(".{}-{}.part", std::process::id(), COUNT.fetch_add(1, Relaxed)));
     let done = std::fs::write(&part, data).and_then(|()| {
         if let Ok(m) = std::fs::metadata(path) {
             std::fs::set_permissions(&part, m.permissions())?;
@@ -352,15 +373,7 @@ pub fn encode(
             let (data, kind) = raw();
             e.write_image(&data, w, h, kind)
         }
-        "gif" => {
-            let mut e = gif::GifEncoder::new_with_speed(&mut out, 10);
-            let many = frames.len() > 1;
-            if many { e.set_repeat(gif::Repeat::Infinite) } else { Ok(()) }.and_then(|()| {
-                e.encode_frames(frames.iter().map(|(f, ms)| {
-                    image::Frame::from_parts((**f).clone(), 0, 0, image::Delay::from_numer_denom_ms(*ms, 1))
-                }))
-            })
-        }
+        "gif" => return gif_file(frames),
         "tif" | "tiff" => return tiff_file(frames, opt),
         "bmp" | "dib" => bmp::BmpEncoder::new(&mut out).write_image(&rgb(img), w, h, ExtendedColorType::Rgb8),
         "ico" => icons(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
@@ -401,6 +414,74 @@ fn jpeg_file(img: &RgbaImage, opt: &SaveOpt, exif: Option<Vec<u8>>) -> Result<Ve
     }
     .map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
+    let (width, height) = frames[0].0.dimensions();
+    let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+        return Err("a GIF can be 65535 × 65535 pixels at most".into());
+    };
+    // where a frame can be seen through, the one before it must be gone
+    let see_through = frames.iter().any(|(img, _)| !opaque(img));
+    let write = || -> Result<Vec<u8>, ::gif::EncodingError> {
+        let mut encoder = ::gif::Encoder::new(Vec::new(), width, height, &[])?;
+        if frames.len() > 1 {
+            encoder.set_repeat(::gif::Repeat::Infinite)?;
+        }
+        // as many at once as there are cores, so that a long animation does not lie in memory twice
+        for part in frames.chunks(rayon::current_num_threads()) {
+            let packed: Vec<_> = part.par_iter().map(|(img, ms)| gif_frame(img, *ms, see_through)).collect();
+            for frame in &packed {
+                encoder.write_lzw_pre_encoded_frame(frame)?;
+            }
+        }
+        encoder.into_inner().map_err(Into::into)
+    };
+    write().map_err(|e| e.to_string())
+}
+
+fn gif_frame(img: &RgbaImage, ms: u32, see_through: bool) -> ::gif::Frame<'static> {
+    // the last place is for pixels that cannot be seen
+    let most = 256 - see_through as usize;
+    let palette = few_colors(img, most).map_or_else(|| Palette::of_picture(img, most), Palette::new);
+    let clear = palette.colors.len() as u8;
+    let mut places = vec![0; img.len() / 4];
+    places.par_chunks_mut(1 << 16).zip(img.par_chunks(4 << 16)).for_each(|(places, part)| {
+        for (place, [r, g, b, a]) in places.iter_mut().zip(part.as_chunks::<4>().0) {
+            *place = if *a == 0 { clear } else { palette.nearest([*r, *g, *b]) };
+        }
+    });
+    let mut colors = palette.colors.concat();
+    if see_through {
+        colors.extend([0; 3]);
+    }
+    let mut frame = ::gif::Frame {
+        width: img.width() as u16,
+        height: img.height() as u16,
+        delay: (ms / 10).min(u16::MAX as u32) as u16,
+        dispose: if see_through { ::gif::DisposalMethod::Background } else { ::gif::DisposalMethod::Keep },
+        transparent: see_through.then_some(clear),
+        palette: Some(colors),
+        buffer: places.into(),
+        ..Default::default()
+    };
+    frame.make_lzw_pre_encoded();
+    frame
+}
+
+/// All colours of a picture that has no more than `most`.
+fn few_colors(img: &RgbaImage, most: usize) -> Option<Vec<[u8; 3]>> {
+    let mut colors = HashSet::new();
+    let mut last = None;
+    for &[r, g, b, a] in img.as_chunks::<4>().0 {
+        if a > 0 && last != Some([r, g, b]) {
+            last = Some([r, g, b]);
+            if colors.insert([r, g, b]) && colors.len() > most {
+                return None;
+            }
+        }
+    }
+    Some(colors.into_iter().collect())
 }
 
 /// The usual sizes up to that of the picture, always square.
@@ -569,6 +650,27 @@ mod tests {
         let doc =
             decode(&encode(&same, "gif", &SaveOpt::default(), None).unwrap(), Path::new("x.gif"), 0, true).unwrap();
         assert_eq!((doc.frames.len(), doc.frames[1].1), (3, 70));
+    }
+
+    #[test]
+    fn gif_keeps_few_colours_and_clear_places() {
+        // the clear place moves, and no frame may shine through the one after it
+        let frame = |clear: u32| {
+            Arc::new(RgbaImage::from_fn(6, 1, |x, _| {
+                image::Rgba(if x == clear { [0; 4] } else { [x as u8 * 50, 7, 200, 255] })
+            }))
+        };
+        let data = encode(&[(frame(1), 50), (frame(4), 50)], "gif", &SaveOpt::default(), None).unwrap();
+        let back = decode(&data, Path::new("x.gif"), 0, true).unwrap().frames;
+        assert_eq!((back.len(), back[1].1), (2, 50));
+        for (got, clear) in back.iter().zip([1, 4]) {
+            for (x, _, pixel) in got.0.enumerate_pixels() {
+                assert_eq!(pixel.0, if x == clear { [0; 4] } else { [x as u8 * 50, 7, 200, 255] }, "{clear} {x}");
+            }
+        }
+        // no pixel can be seen at all
+        let clear = [(Arc::new(RgbaImage::new(3, 3)), 0)];
+        assert!(encode(&clear, "gif", &SaveOpt::default(), None).is_ok());
     }
 
     #[test]

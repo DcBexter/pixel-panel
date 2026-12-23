@@ -2,7 +2,7 @@
 use crate::batch::{self, Batch, Mode, Progress};
 use crate::conf::{Advance, Fit, Look, Show};
 use crate::img::{self, FORMATS, SaveOpt};
-use crate::lang::{mark, tf, tr};
+use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, main_button, name, spoken};
 use crate::{App, Cmd, Then, cli, plugin, sys};
@@ -2222,17 +2222,22 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, p: &plugin::Plugin) {
     let mut on = !app.conf.plugins_off.contains(&key);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui.checkbox(&mut on, RichText::new(format!("{}  {}", p.name, p.version)).strong()).changed() {
+        if ui.checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&p.name), p.version)).strong()).changed() {
             app.conf.plugins_off.retain(|k| *k != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());
             }
         }
-        ui.label(&p.text);
+        ui.label(tr_any(&p.text));
         let files = p.endings.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" ");
         ui.label(
             RichText::new(
-                [files, p.effects.join(", ")].iter().filter(|t| !t.is_empty()).cloned().collect::<Vec<_>>().join("   "),
+                [files, p.effects.iter().map(|name| tr_any(name)).collect::<Vec<_>>().join(", ")]
+                    .iter()
+                    .filter(|t| !t.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("   "),
             )
             .weak(),
         );

@@ -3270,6 +3270,7 @@ dependencies = [
  "egui-phosphor",
  "egui_kittest",
  "fast_image_resize",
+ "gif",
  "image",
  "jpeg-encoder",
  "kamadak-exif",

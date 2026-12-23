@@ -4,9 +4,10 @@ use crate::img::{self, SaveOpt};
 use crate::lang::tf;
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
 use image::RgbaImage;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    (/option or --option)
 
@@ -306,16 +307,16 @@ impl Args {
         let files: Vec<PathBuf> =
             self.files.iter().flat_map(|f| if f.is_dir() { crate::list_folder(f) } else { vec![f.clone()] }).collect();
         let sources = files.iter().map(|f| batch::same_file(f)).collect();
-        let mut job = Job { rotate, sources, count: files.len(), pages: Vec::new(), infos: String::new() };
-        let mut code = self.each(&files, &mut job);
-        match self.write_pages(&mut job) {
+        let job = Job { rotate, sources, count: files.len(), written: Mutex::default() };
+        let (mut code, found) = self.run_all(&files, &job);
+        match self.write_pages(found.pages) {
             Ok(c) => code = code.max(c),
             Err(e) => return Some(done(self.silent, Err(e))),
         }
         match self.info.as_deref() {
-            Some("") => println!("{}", job.infos),
+            Some("") => println!("{}", found.infos),
             Some(p) => {
-                let written = std::fs::write(p, job.infos).map_err(|e| format!("{p}: {e}"));
+                let written = std::fs::write(p, found.infos).map_err(|e| format!("{p}: {e}"));
                 code = code.max(done(self.silent, written));
             }
             None => {}
@@ -324,7 +325,7 @@ impl Args {
     }
 
     /// Writes the collected pages into one file. An error means that the file to add to cannot be read.
-    fn write_pages(&self, job: &mut Job) -> Result<i32, String> {
+    fn write_pages(&self, mut collected: crate::Frames) -> Result<i32, String> {
         let mut code = 0;
         for (to, append) in [(&self.multitif, false), (&self.append, true)] {
             let Some(to) = to else { continue };
@@ -332,44 +333,55 @@ impl Args {
             if append && to.exists() {
                 pages = img::load(to, 0, false).and_then(|d| all_pages(d, false))?;
             }
-            pages.append(&mut job.pages);
+            pages.append(&mut collected);
             code = code.max(done(self.silent, img::save(&pages, to, &self.save, None)) * 2);
         }
         Ok(code)
     }
 
     /// Goes through all pictures, or through the one made from them. Returns the exit code.
-    fn each(&self, files: &[PathBuf], job: &mut Job) -> i32 {
-        if let Some(down) = self.panorama {
-            let all = join(files, down, job.rotate);
-            return done(self.silent, all.and_then(|i| self.one(0, picture(i, "panorama"), job)));
-        }
+    fn run_all(&self, files: &[PathBuf], job: &Job) -> (i32, Found) {
+        let mut all = Found::default();
         let mut code = 0;
-        for (i, f) in files.iter().enumerate() {
-            code = code.max(match img::load(f, self.page, job.rotate) {
-                Ok(d) => done(self.silent, self.one(i, d, job)) * 2,
-                Err(e) => done(self.silent, Err(format!("{}: {e}", f.display()))),
-            });
+        let mut take = |result: Result<Found, (i32, String)>| match result {
+            Ok(mut found) => {
+                all.pages.append(&mut found.pages);
+                all.infos += &found.infos;
+            }
+            Err((worse, text)) => code = code.max(done(self.silent, Err(text)) * worse),
+        };
+        if let Some(down) = self.panorama {
+            let joined = join(files, down, job.rotate);
+            take(joined.and_then(|img| self.run_one(0, picture(img, "panorama"), job)).map_err(|e| (1, e)));
+            return (code, all);
         }
-        code
+        let run = |(i, file): (usize, &PathBuf)| {
+            let doc = img::load(file, self.page, job.rotate).map_err(|e| (1, format!("{}: {e}", file.display())))?;
+            self.run_one(i, doc, job).map_err(|e| (2, e))
+        };
+        // all at once, but what they have to say comes in the order of the files
+        let results: Vec<_> = files.par_iter().enumerate().with_max_len(1).map(run).collect();
+        results.into_iter().for_each(take);
+        (code, all)
     }
 
     /// Everything that is asked for one picture; `i` is its place in the list.
-    fn one(&self, i: usize, mut d: img::Doc, job: &mut Job) -> Result<(), String> {
+    fn run_one(&self, i: usize, mut d: img::Doc, job: &Job) -> Result<Found, String> {
+        let mut found = Found::default();
         batch::change(&mut d, &self.ops)?;
         if let Some(pattern) = &self.convert {
             self.convert_to(pattern, i, &d, job)?;
         }
         if self.info.is_some() {
-            job.infos += &about(&d);
+            found.infos = about(&d);
         }
         if let Some((dir, end)) = &self.extract {
             self.extract_to(dir, end, &d, job.rotate)?;
         }
         if self.multitif.is_some() || self.append.is_some() {
-            job.pages.extend(all_pages(d, job.rotate)?);
+            found.pages = all_pages(d, job.rotate)?;
         }
-        Ok(())
+        Ok(found)
     }
 
     fn convert_to(&self, pattern: &str, i: usize, d: &img::Doc, job: &Job) -> Result<(), String> {
@@ -379,7 +391,9 @@ impl Args {
         }
         // a.png must not become a.jpg when that one is still to be converted itself
         let id = batch::same_file(&to);
-        if id != batch::same_file(&d.path) && job.sources.contains(&id) {
+        let is_source = id != batch::same_file(&d.path) && job.sources.contains(&id);
+        // a.png and a.gif would both become a.jpg
+        if is_source || !job.written.lock().unwrap().insert(id) {
             return Err(tf("There is already a file with the name {}.", &[&to.display()]));
         }
         if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -400,11 +414,17 @@ impl Args {
     }
 }
 
-/// One run without a window: what it goes through, and what is collected before it is written.
+/// One run without a window.
 struct Job {
     rotate: bool,
     sources: HashSet<PathBuf>,
     count: usize,
+    written: Mutex<HashSet<PathBuf>>,
+}
+
+/// What is collected from the pictures before it is written.
+#[derive(Default)]
+struct Found {
     pages: crate::Frames,
     infos: String,
 }
@@ -441,7 +461,7 @@ pub fn all_pages(d: img::Doc, rotate: bool) -> Result<crate::Frames, String> {
 
 pub fn join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, String> {
     let list: Result<Vec<RgbaImage>, String> = files
-        .iter()
+        .par_iter()
         .map(|f| Ok((*img::load(f, 0, rotate).map_err(|e| format!("{}: {e}", f.display()))?.frames[0].0).clone()))
         .collect();
     crate::ops::panorama(&list?, down).ok_or_else(|| "0".into())
@@ -517,5 +537,12 @@ mod tests {
         let both = ["a.png", "a.jpg"].map(|n| at(n).display().to_string());
         let code = run([both.to_vec(), vec!["--silent".into(), opt("convert", format!("{d}/*.jpg"))]].concat());
         assert_eq!((code, image::image_dimensions(at("a.jpg")).unwrap()), (Some(2), (50, 20)));
+        // two pictures with one new name: the second is told and not lost without a word
+        let code = run([both.to_vec(), vec!["--silent".into(), opt("convert", format!("{d}/same.bmp"))]].concat());
+        assert_eq!((code, at("same.bmp").exists()), (Some(2), true));
+        // the order stays that of the files
+        run([both.to_vec(), vec![opt("info", format!("{d}/order.txt"))]].concat());
+        let text = std::fs::read_to_string(at("order.txt")).unwrap();
+        assert!(text.find("a.png").unwrap() < text.find("a.jpg").unwrap());
     }
 }

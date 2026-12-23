@@ -1,7 +1,7 @@
 //! The window around the picture: menus, toolbar, status bar, keys.
 use crate::batch::{About, fill};
 use crate::conf::{Conf, Fit, Look, Sort};
-use crate::lang::{mark, tf, tr};
+use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::Wall;
 use crate::{App, Cmd, ops, plugin};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, pos2, vec2};
@@ -836,7 +836,7 @@ pub fn effects() -> Vec<(String, ops::Op, i32, i32)> {
     let own = ops::EFFECTS
         .iter()
         .map(|&(e, name, low, high, usual)| (tr(name).to_string(), ops::Op::Effect(e, usual), low, high));
-    let more = plugin::effects().into_iter().map(|n| (n.clone(), ops::Op::Plugin(n, 50), 1, 100));
+    let more = plugin::effects().into_iter().map(|n| (tr_any(&n), ops::Op::Plugin(n, 50), 1, 100));
     own.chain(more).collect()
 }
 

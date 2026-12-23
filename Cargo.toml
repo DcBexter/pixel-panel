@@ -18,6 +18,7 @@ color_quant = "2"
 eframe = "0.38.1"
 egui-phosphor = "0.15"
 fast_image_resize = { version = "6.2", features = ["rayon"] }
+gif = "0.14"
 image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 kamadak-exif = "0.6"

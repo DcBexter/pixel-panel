@@ -83,6 +83,22 @@ pub fn tr(en: &'static str) -> &'static str {
     TEXTS.read().unwrap().as_ref().and_then(|t| t.get(en).copied()).unwrap_or(en)
 }
 
+/// The same for a text that only comes while the program runs, such as the name of an effect from a plugin.
+pub fn tr_any(en: &str) -> String {
+    TEXTS.read().unwrap().as_ref().and_then(|t| t.get(en).copied()).unwrap_or(en).to_string()
+}
+
+/// The texts of the plugins that come with the program.
+const _: &[&str] = &[
+    mark("More effects"),
+    mark("Vignette, film grain, posterize and solarize"),
+    mark("Vignette"),
+    mark("Film grain"),
+    mark("Posterize"),
+    mark("Solarize"),
+    mark("Opens SVG drawings (resvg)"),
+];
+
 /// The same with `{}` filled in, one after the other.
 pub fn tf(en: &'static str, with: &[&dyn std::fmt::Display]) -> String {
     let mut parts = tr(en).split("{}");

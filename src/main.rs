@@ -18,6 +18,7 @@ mod view;
 use conf::{Advance, Conf, Fit, Sort};
 use dialogs::Dialog;
 use eframe::egui::{self, Key, ViewportCommand, vec2};
+use eframe::egui_wgpu::{self, wgpu};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
@@ -227,7 +228,13 @@ fn main() {
             port = port.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let opt = eframe::NativeOptions { viewport: port, ..Default::default() };
+    let mut opt = eframe::NativeOptions { viewport: port, ..Default::default() };
+    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
+    if cfg!(windows)
+        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut opt.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
+    }
     // the picture loads while the window opens
     let (tx, rx) = channel();
     if let [f] = &args.files[..]
@@ -289,30 +296,55 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// A name that sorts as `natural` says.
+struct NaturalName(String);
+
+impl Ord for NaturalName {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        natural(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for NaturalName {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for NaturalName {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for NaturalName {}
+
 pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| img::is_picture(p) && p.is_file())
+        .filter_map(|entry| {
+            let path = entry.path();
+            // the listing knows the type already; only a link has to be looked at
+            let is_file = || entry.file_type().is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file());
+            (img::is_picture(&path) && is_file()).then_some(path)
+        })
         .collect();
     sort(&mut list, Sort::Name, false);
     list
 }
 
 pub fn sort(list: &mut [PathBuf], by: Sort, down: bool) {
-    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = |p: &Path| NaturalName(p.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let meta = |p: &Path| std::fs::metadata(p).ok();
     match by {
         Sort::Off => return,
-        Sort::Name => list.sort_by(|a, b| natural(&name(a), &name(b))),
+        Sort::Name => list.sort_by_cached_key(|p| name(p)),
         Sort::Date => list.sort_by_cached_key(|p| meta(p).and_then(|m| m.modified().ok())),
         Sort::Size => list.sort_by_cached_key(|p| meta(p).map(|m| m.len())),
         Sort::Taken => list.sort_by_cached_key(|p| img::taken(p)),
-        Sort::Ending => {
-            list.sort_by(|a, b| img::ending(a).cmp(&img::ending(b)).then_with(|| natural(&name(a), &name(b))))
-        }
+        Sort::Ending => list.sort_by_cached_key(|p| (img::ending(p), name(p))),
     }
     if down {
         list.reverse();

@@ -59,6 +59,8 @@ pub struct Thumbs {
     columns: usize,
     reload: bool,
     scroll: bool,
+    /// the folder shown comes into sight in the tree
+    scroll_tree: bool,
     enter: bool,
 }
 
@@ -94,6 +96,7 @@ impl Thumbs {
         self.picked.clear();
         self.cursor = 0;
         self.scroll = true;
+        self.scroll_tree = true;
     }
 
     pub fn refresh(&mut self) {
@@ -324,7 +327,10 @@ impl App {
         let here = self.thumbs.folder == dir;
         // open at first: the way to the folder shown
         let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(self.thumbs.folder.starts_with(dir) && !here);
-        Self::folder_line(ui, dir, depth, here, id, &mut open, to);
+        let line = Self::folder_line(ui, dir, depth, here, id, &mut open, to);
+        if here && std::mem::take(&mut self.thumbs.scroll_tree) && !ui.clip_rect().contains_rect(line) {
+            ui.scroll_to_rect(line, Some(egui::Align::Center));
+        }
         if open && depth < 40 {
             let inside = self.thumbs.folders.entry(dir.to_path_buf()).or_insert_with(|| subfolders(dir)).clone();
             for d in inside {
@@ -342,8 +348,8 @@ impl App {
         id: egui::Id,
         open: &mut bool,
         to: &mut Option<PathBuf>,
-    ) {
-        ui.horizontal(|ui| {
+    ) -> Rect {
+        let line = ui.horizontal(|ui| {
             ui.add_space(depth as f32 * 14.0);
             ui.spacing_mut().item_spacing.x = 2.0;
             Self::folder_caret(ui, id, open);
@@ -356,6 +362,7 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(id, !*open));
             }
         });
+        line.response.rect
     }
 
     /// The caret that opens or closes a folder; a click toggles it and remembers it under the id.
