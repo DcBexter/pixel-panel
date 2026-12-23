@@ -160,6 +160,8 @@ pub struct App {
     pub player: Option<media::Player>,
     /// closed only while its file is moved or deleted
     pub released: Option<PathBuf>,
+    /// where to get what Windows lacks for the file that could not be played
+    pub extension: Option<media::Extension>,
     /// there while the person draws
     pub paint: Option<paint::Paint>,
     pub undo: Vec<Frames>,
@@ -413,6 +415,7 @@ impl App {
             frames: Vec::new(),
             player: None,
             released: None,
+            extension: None,
             paint: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -780,6 +783,7 @@ impl App {
     fn reset(&mut self) {
         self.doc = None;
         self.player = None;
+        self.extension = None;
         self.frames.clear();
         self.undo.clear();
         self.redo.clear();

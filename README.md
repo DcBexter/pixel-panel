@@ -52,7 +52,7 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
-- **Video und Ton** spielt das System ab. Fehlt Windows ein Format, hilft der Microsoft Store: für viele Handyvideos sind es die „HEVC-Videoerweiterungen“, in den N-Ausgaben das „Media Feature Pack“. Linux braucht `libmpv`.
+- **Video und Ton** spielt das System ab. Fehlt Windows dafür eine Erweiterung, zeigt das Programm einen Knopf zur passenden Seite im Microsoft Store. Bei vielen Handyvideos sind das die „HEVC-Videoerweiterungen“ (knapp 1 €). Linux braucht `libmpv`.
 - **Scannen** steht unter **Datei → Scannen**, mehrere Seiten lassen sich als eine TIFF-Datei speichern. Linux braucht `scanimage` (SANE) und nimmt den ersten Scanner, eine Seite auf einmal.
 - **Texterkennung** liest das ganze Bild oder die Auswahl, in Windows in den Sprachen, die dort eingerichtet sind. Linux braucht `tesseract` mit der eigenen Sprache, für Deutsch zum Beispiel `tesseract-ocr-deu`.
 - **JPG verlustfrei drehen** ändert nur die Angabe in der Datei, wie herum das Foto gehört. Die Bilddaten bleiben unberührt. Sehr alte Programme beachten diese Angabe nicht.

@@ -1,6 +1,6 @@
 ## Neu in 0.4.0
 
-- **Video und Ton:** Videos und Musik liegen beim Blättern zwischen den Bildern und laufen im selben Fenster, auch in der Diashow.
+- **Video und Ton:** Videos und Musik liegen beim Blättern zwischen den Bildern und laufen im selben Fenster, auch in der Diashow. Fehlt Windows eine Erweiterung dafür, führt ein Knopf in den Microsoft Store.
 - **PDF ansehen,** Seite für Seite, und als Bild speichern.
 - **Zeichnen** (F12): Pinsel, Linie, Pfeil, Rechteck, Ellipse, Füllen, Radierer und Farbpipette.
 - **Text erkennen** (F9) im ganzen Bild oder in der Auswahl, zum Kopieren.
@@ -10,7 +10,7 @@
 
 ## New in 0.4.0
 
-- **Video and sound:** Videos and music sit between the pictures while you browse and play in the same window, in the slideshow too.
+- **Video and sound:** Videos and music sit between the pictures while you browse and play in the same window, in the slideshow too. If Windows lacks an extension for it, a button leads to the Microsoft Store.
 - **View PDF files** page by page and save them as pictures.
 - **Draw** (F12): brush, line, arrow, rectangle, ellipse, fill, eraser and colour picker.
 - **Recognize text** (F9) in the whole picture or in the selection, ready to copy.

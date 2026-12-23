@@ -5,6 +5,7 @@ use crate::ui::with_spoken_name;
 use crate::{App, Command};
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Rect, Sense, Slider, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -29,6 +30,56 @@ pub fn sign(path: &Path) -> &'static str {
 /// What to install when the system cannot play anything.
 const NEEDED: &str = if cfg!(windows) { "Media Feature Pack" } else { "libmpv2 / mpv-libs" };
 
+/// Something that Windows lacks, and the page on which one gets it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Extension {
+    name: &'static str,
+    pub address: &'static str,
+    pub button: &'static str,
+}
+
+const fn in_store(name: &'static str, address: &'static str) -> Extension {
+    Extension { name, address, button: mark("Open the Microsoft Store") }
+}
+
+const HEVC: Extension = in_store("HEVC (H.265)", "ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7");
+const AV1: Extension = in_store("AV1", "ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V");
+const VP9: Extension = in_store("VP9", "ms-windows-store://pdp/?ProductId=9N4D0MSMP0PT");
+const MPEG2: Extension = in_store("MPEG-2", "ms-windows-store://pdp/?ProductId=9N95Q1ZZPMH4");
+const WEB: Extension = in_store("Ogg", "ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS");
+/// The N editions of Windows come without everything for video and sound.
+const FEATURES: Extension =
+    Extension { name: NEEDED, address: "ms-settings:optionalfeatures", button: mark("Open the settings of Windows") };
+
+/// The extension for the kind of picture or sound in a file. Asked only after Windows could not play it.
+fn extension_for(path: &Path) -> Option<Extension> {
+    // ponytail: the list of tracks is at the start or in the last 8 MB; follow the boxes of the MP4 if it is not
+    let read = || -> std::io::Result<Vec<u8>> {
+        let (mut file, mut data) = (std::fs::File::open(path)?, Vec::new());
+        let length = file.metadata()?.len();
+        (&mut file).take(1 << 20).read_to_end(&mut data)?;
+        file.seek(SeekFrom::Start(length.saturating_sub(8 << 20).max(data.len() as u64)))?;
+        file.read_to_end(&mut data)?;
+        Ok(data)
+    };
+    let data = read().ok()?;
+    let has = |text: &[u8]| data.windows(text.len()).any(|part| part == text);
+    // MP4 and MOV: "stsd", version, count and size of the entry with 4 bytes each, then the kind
+    let kinds: Vec<&[u8]> = data.windows(20).filter(|part| part.starts_with(b"stsd")).map(|part| &part[16..]).collect();
+    let is = |names: &[&[u8]]| names.iter().any(|name| kinds.contains(name));
+    if is(&[b"hvc1", b"hev1", b"dvh1", b"dvhe"]) || has(b"V_MPEGH/ISO/HEVC") {
+        Some(HEVC)
+    } else if is(&[b"av01"]) || has(b"V_AV1") {
+        Some(AV1)
+    } else if is(&[b"vp09", b"vp08"]) || has(b"V_VP9") || has(b"V_VP8") {
+        Some(VP9)
+    } else if has(b"V_MPEG2") || matches!(crate::img::ending(path).as_str(), "mpg" | "mpeg") {
+        Some(MPEG2)
+    } else {
+        data.starts_with(b"OggS").then_some(WEB)
+    }
+}
+
 /// A file that is playing.
 pub struct Player {
     pub path: PathBuf,
@@ -37,10 +88,9 @@ pub struct Player {
 }
 
 impl Player {
-    fn open(path: &Path, volume: f32) -> Result<Self, String> {
-        let engine = os::Engine::open(path).map_err(|error| {
-            error.unwrap_or_else(|| tf("This needs something that is not installed: {}", &[&NEEDED]))
-        })?;
+    /// An error without a text means that the system lacks the parts for it.
+    fn open(path: &Path, volume: f32) -> Result<Self, Option<String>> {
+        let engine = os::Engine::open(path)?;
         engine.set_volume(volume);
         Ok(Self { path: path.to_path_buf(), engine, texture: None })
     }
@@ -97,7 +147,12 @@ impl App {
                     self.conf.remember(path);
                 }
             }
-            Err(error) => self.error = Some(format!("{}\n{error}", path.display())),
+            Err(Some(error)) => self.error = Some(format!("{}\n{error}", path.display())),
+            Err(None) => {
+                let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
+                self.error = Some(format!("{}\n{error}", path.display()));
+                self.extension = cfg!(windows).then_some(FEATURES);
+            }
         }
     }
 
@@ -117,8 +172,17 @@ impl App {
 
     /// Looks after the player in each frame.
     pub fn media_step(&mut self) {
+        let back = || self.ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true)));
+        if self.extension.is_some() && self.wanted.is_none() && back() {
+            // perhaps from the Store, with the extension
+            self.go_to(self.position);
+        }
         let Some(player) = &self.player else { return };
-        if let Some(error) = player.engine.error() {
+        if let Some(mut error) = player.engine.error() {
+            self.extension = extension_for(&player.path).filter(|_| cfg!(windows));
+            if let Some(extension) = self.extension {
+                error = tf("Windows needs an extension from the Microsoft Store for this file: {}", &[&extension.name]);
+            }
             self.error = Some(format!("{}\n{error}", player.path.display()));
             self.player = None;
         } else if self.in_thumbs {
@@ -632,7 +696,7 @@ mod tests {
         std::fs::write(&path, wav).unwrap();
         let player = match Player::open(&path, 0.0) {
             Ok(player) => player,
-            Err(error) => return assert!(error.contains(NEEDED), "{error}"),
+            Err(error) => return assert_eq!(error, None),
         };
         let start = Instant::now();
         while !player.ended() && player.engine.error().is_none() {
@@ -645,6 +709,26 @@ mod tests {
         }
         drop(player);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_extension_for_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = |name: &str, start: &[u8], end: &[u8]| {
+            // longer than what is read, so that the end counts too
+            let data = [start, &vec![0; 10 << 20], end].concat();
+            std::fs::write(dir.path().join(name), data).unwrap();
+            extension_for(&dir.path().join(name))
+        };
+        let track = |kind: &[u8]| [b"stsd\0\0\0\0\0\0\0\x01\0\0\0\x99", kind].concat();
+        assert_eq!(found("a.mp4", b"", &track(b"hvc1")), Some(HEVC));
+        assert_eq!(found("a.mov", &track(b"av01"), b""), Some(AV1));
+        assert_eq!(found("a.mkv", b"\x1aE V_MPEGH/ISO/HEVC", b""), Some(HEVC));
+        assert_eq!(found("a.webm", b"\x1aE V_VP9", b""), Some(VP9));
+        assert_eq!(found("a.mpg", b"", b""), Some(MPEG2));
+        assert_eq!(found("a.ogg", b"OggS", b""), Some(WEB));
+        // letters somewhere in the picture say nothing
+        assert_eq!(found("a.mp4", b"hvc1", &track(b"apcn")), None);
     }
 
     #[test]
