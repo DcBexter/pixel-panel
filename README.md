@@ -17,9 +17,10 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 
 ## Herunterladen
 
-- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der du Pixel Panel als Standard für Bilder wählst. Windows verlangt das für jeden Dateityp einzeln; meist genügen .jpg, .jpeg, .png, .gif und .webp. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü, in der Sprache von Windows. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der du Pixel Panel als Standard für Bilder wählst. Windows verlangt das für jeden Dateityp einzeln; meist genügen .jpg, .jpeg, .png, .gif und .webp. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Pixel-Panel.exe](../../releases/latest/download/Pixel-Panel.exe) herunterladen und starten. Die Plugins sind nur im Setup dabei.
-- **Ubuntu ab 24.04, Debian ab 13:** [Pixel-Panel-Linux-amd64.deb](../../releases/latest/download/Pixel-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Pixel-Panel-Linux-amd64.deb` installieren.
+- **Ubuntu ab 22.04, Debian ab 12:** [Pixel-Panel-Linux-amd64.deb](../../releases/latest/download/Pixel-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Pixel-Panel-Linux-amd64.deb` installieren.
+- **Fedora, openSUSE:** [Pixel-Panel-Linux-x86_64.rpm](../../releases/latest/download/Pixel-Panel-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./Pixel-Panel-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./Pixel-Panel-Linux-x86_64.rpm`.
 - **Anderes Linux:** [Pixel-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Pixel-Panel-Linux-x86_64.tar.gz) entpacken und `bin/pixel-panel` starten.
 
 ## So geht’s
@@ -49,7 +50,8 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 - **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
 - **Noch nicht dabei:** Scannen, Texterkennung, Video und Ton, PDF, verlustfreies Drehen von JPGs, Malwerkzeuge.
 - **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
-- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, sonst die Programmdatei löschen. Die Einstellungen bleiben in `%APPDATA%\Pixel Panel` erhalten, unter Linux in `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es diese.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, in Fedora mit `sudo dnf remove pixel-panel`, in openSUSE mit `sudo zypper remove pixel-panel`. Ohne Installation: `pixel-panel --unregister` nimmt die Dateitypen zurück, danach die Programmdatei löschen.
+- **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.
 
 Die Bedienung orientiert sich an IrfanView. Pixel Panel ist ein eigenständiges Programm und steht mit IrfanView und dessen Autor in keiner Verbindung.
 

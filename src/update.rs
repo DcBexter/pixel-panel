@@ -20,7 +20,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_INTERVAL: i64 = 6 * 60 * 60;
 /// Given to the new version, which starts while the old one still runs.
 const UPDATED_FLAG: &str = "--updated";
-/// Where the .deb package puts the program.
+/// Where the packages for Linux put the program.
 const PACKAGED_PATH: &str = "/usr/bin/pixel-panel";
 
 /// A version that can be installed on this system.
@@ -40,16 +40,35 @@ pub struct State {
     rx: Option<Receiver<Result<Option<String>, String>>>,
 }
 
-fn file_name(packaged: bool) -> &'static str {
-    match () {
-        () if cfg!(windows) => "Pixel-Panel.exe",
-        () if packaged => "Pixel-Panel-Linux-amd64.deb",
-        () => "Pixel-Panel-Linux-x86_64.tar.gz",
-    }
+/// How this program got here.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kind {
+    /// a file of the person, which the program replaces itself
+    Own,
+    Deb,
+    Rpm,
 }
 
-fn packaged(exe: &Path) -> bool {
-    cfg!(target_os = "linux") && exe == Path::new(PACKAGED_PATH)
+impl Kind {
+    fn of(exe: &Path) -> Kind {
+        if cfg!(windows) || exe != Path::new(PACKAGED_PATH) {
+            return Kind::Own;
+        }
+        // Debian can have `rpm` too, but there it knows of no package
+        match Command::new("rpm").arg("-qf").arg(exe).output() {
+            Ok(output) if output.status.success() => Kind::Rpm,
+            _ => Kind::Deb,
+        }
+    }
+
+    fn file_name(self) -> &'static str {
+        match self {
+            Kind::Own if cfg!(windows) => "Pixel-Panel.exe",
+            Kind::Own => "Pixel-Panel-Linux-x86_64.tar.gz",
+            Kind::Deb => "Pixel-Panel-Linux-amd64.deb",
+            Kind::Rpm => "Pixel-Panel-Linux-x86_64.rpm",
+        }
+    }
 }
 
 fn is_due(last: i64, now: i64) -> bool {
@@ -118,7 +137,7 @@ fn find_newer_version() -> Result<Option<String>, String> {
 
 /// All versions for this system, the newest first.
 fn all_versions() -> Result<Vec<Release>, String> {
-    let name = file_name(std::env::current_exe().is_ok_and(|exe| packaged(&exe)));
+    let name = std::env::current_exe().map_or(Kind::Own, |exe| Kind::of(&exe)).file_name();
     let releases = github_api("releases?per_page=100")?;
     Ok(releases.as_array().into_iter().flatten().filter_map(|release| parse_release(release, name)).collect())
 }
@@ -138,24 +157,29 @@ fn checksum_matches(data: &[u8], digest: &str) -> bool {
 fn install(version: &str) -> Result<PathBuf, String> {
     // asked before the swap: Linux names a replaced program "… (deleted)"
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
-    let packaged = packaged(&exe);
-    let release = parse_release(&github_api(&format!("releases/tags/v{version}"))?, file_name(packaged))
+    let kind = Kind::of(&exe);
+    let release = parse_release(&github_api(&format!("releases/tags/v{version}"))?, kind.file_name())
         .ok_or_else(|| tf("Version {} has no file for this system.", &[&version]))?;
     let data = download(&release.url, 15)?;
     if !checksum_matches(&data, &release.digest) {
         return Err(tr("The file loaded is damaged. Nothing was changed.").into());
     }
-    let done = if packaged { install_package(&data) } else { replace_program(&exe, &data) };
+    let done = if kind == Kind::Own { replace_program(&exe, &data) } else { install_package(kind, &data) };
     done.map_err(|error| format!("{} {error}\n{}", tr("The program cannot be replaced:"), exe.display()))?;
     Ok(exe)
 }
 
-/// The .deb package belongs to the system: its package manager installs it once the person gave the password.
-fn install_package(data: &[u8]) -> io::Result<()> {
+/// A package belongs to the system: its package manager installs it once the person gave the password.
+fn install_package(kind: Kind, data: &[u8]) -> io::Result<()> {
     let folder = tempfile::tempdir()?;
-    let deb = folder.path().join("pixel-panel.deb");
-    std::fs::write(&deb, data)?;
-    let out = Command::new("pkexec").args(["apt-get", "install", "-y", "--allow-downgrades"]).arg(&deb).output()?;
+    let file = folder.path().join(kind.file_name());
+    std::fs::write(&file, data)?;
+    let command: &[&str] = match kind {
+        // Fedora refuses packages without a signature; the checksum from GitHub was compared before
+        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs", "--nosignature"],
+        _ => &["apt-get", "install", "-y", "--allow-downgrades"],
+    };
+    let out = Command::new("pkexec").args(command).arg(&file).output()?;
     if out.status.success() {
         return Ok(());
     }

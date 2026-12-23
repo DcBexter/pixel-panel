@@ -198,12 +198,6 @@ pub fn load() -> Conf {
         Err(_) => Conf::default(),
     };
     conf.undo_steps = conf.undo_steps.min(20);
-    if conf.language_code.is_empty() {
-        // the language chosen in the setup counts until another one is chosen in the program
-        let setup = std::fs::read_to_string(exe_dir().join("setup.ini")).unwrap_or_default();
-        conf.language_code =
-            setup.lines().find_map(|line| line.strip_prefix("Language=")).unwrap_or_default().trim().to_string();
-    }
     conf
 }
 
