@@ -4,13 +4,13 @@
 //! So every picture size works, and moving it costs nothing until the space around is used up.
 use crate::conf::{Conf, Fit};
 use crate::ops::{self, Filter, Op, Rect as Part};
-use crate::{App, Cmd, Then};
+use crate::{App, Command, Then};
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The steps of the zoom in percent.
-pub const STEPS: &[f32] = &[
+pub const ZOOM_STEPS: &[f32] = &[
     1.0, 2.0, 3.0, 10.0, 14.0, 16.0, 19.0, 21.0, 25.0, 28.0, 33.0, 38.0, 43.0, 50.0, 57.0, 66.0, 76.0, 87.0, 100.0,
     115.0, 132.0, 150.0, 174.0, 200.0, 230.0, 260.0, 300.0, 350.0, 400.0, 450.0, 500.0, 600.0, 700.0, 800.0, 900.0,
     1000.0, 1200.0, 1400.0, 1600.0, 2000.0, 3000.0, 4000.0,
@@ -24,7 +24,7 @@ pub struct View {
     /// follows the size of the window until the person zooms
     pub fit: Option<Fit>,
     /// done once the picture is there
-    pub then: Option<Then>,
+    pub after_shown: Option<Then>,
     texture: Option<Texture>,
     drag: Drag,
     pub area: Rect,
@@ -38,7 +38,7 @@ impl Default for View {
             zoom: 1.0,
             center: Pos2::ZERO,
             fit: Some(Fit::OnlyBig),
-            then: None,
+            after_shown: None,
             texture: None,
             drag: Drag::None,
             area: Rect::ZERO,
@@ -104,15 +104,15 @@ pub fn next_zoom(zoom: f32, up: bool, step: f32) -> f32 {
     let to = if step > 0.0 {
         if up { now + step } else { now - step }
     } else if up {
-        STEPS.iter().copied().find(|&s| s > now).unwrap_or(4000.0)
+        ZOOM_STEPS.iter().copied().find(|&s| s > now).unwrap_or(4000.0)
     } else {
-        STEPS.iter().rev().copied().find(|&s| s < now).unwrap_or(1.0)
+        ZOOM_STEPS.iter().rev().copied().find(|&s| s < now).unwrap_or(1.0)
     };
     to.clamp(1.0, 4000.0) / 100.0
 }
 
 /// Where the middle may be: the picture never leaves an empty space it could fill.
-fn hold(center: f32, size: f32, seen: f32, middle: bool) -> f32 {
+fn keep_in_range(center: f32, size: f32, seen: f32, middle: bool) -> f32 {
     if size <= seen {
         if middle { size / 2.0 } else { seen / 2.0 }
     } else if center == f32::MAX {
@@ -200,7 +200,7 @@ impl App {
         let back = if self.fullscreen {
             Color32::BLACK
         } else {
-            Color32::from_rgb(self.conf.back[0], self.conf.back[1], self.conf.back[2])
+            Color32::from_rgb(self.conf.background[0], self.conf.background[1], self.conf.background[2])
         };
         ui.painter().rect_filled(area, 0.0, back);
         let r = ui.allocate_rect(area, Sense::click_and_drag());
@@ -208,7 +208,7 @@ impl App {
         let Some(img) = self.image().cloned() else {
             self.empty(ui, area, back);
             if r.double_clicked() {
-                self.run(Cmd::Open);
+                self.run(Command::Open);
             }
             return;
         };
@@ -222,7 +222,10 @@ impl App {
         }
         let seen = area.size() * ppp / self.view.zoom;
         let hold_it = |v: &mut View, seen: Vec2, c: &Conf| {
-            v.center = pos2(hold(v.center.x, size.x, seen.x, c.centered), hold(v.center.y, size.y, seen.y, c.centered));
+            v.center = pos2(
+                keep_in_range(v.center.x, size.x, seen.x, c.centered),
+                keep_in_range(v.center.y, size.y, seen.y, c.centered),
+            );
         };
         hold_it(&mut self.view, seen, &self.conf);
         self.pointer(ui, &r, size);
@@ -265,7 +268,7 @@ impl App {
     }
 
     pub fn loading(&self) -> bool {
-        self.want.is_some()
+        self.wanted.is_some()
     }
 
     fn make_texture(&mut self, img: &Arc<image::RgbaImage>, visible: Rect, size: Vec2) {
@@ -298,7 +301,7 @@ impl App {
         let zoom = self.view.zoom;
         let limit = self.ctx.input(|i| i.max_texture_side) as f32;
         // space for moving, but for a preview only what is seen, because it has to be fast
-        let space = if self.preview.is_some() || self.showing.is_some() { Vec2::ZERO } else { visible.size() * 0.5 };
+        let space = if self.preview.is_some() || self.slideshow.is_some() { Vec2::ZERO } else { visible.size() * 0.5 };
         let space = space
             .min((Vec2::splat(limit) / zoom.min(1.0) - visible.size()).max(Vec2::ZERO) / 2.0 - Vec2::splat(2.0))
             .max(Vec2::ZERO);
@@ -315,12 +318,12 @@ impl App {
         let mut px = if zoom < 1.0 {
             let (w, h) = (((pw * zoom).round() as u32).max(1), ((ph * zoom).round() as u32).max(1));
             let filter = if self.conf.smooth { Filter::Lanczos } else { Filter::Nearest };
-            ops::resize_part(img, [x, y, pw as f64, ph as f64], w, h, filter, !crate::img::opaque(img))
+            ops::resize_part(img, [x, y, pw as f64, ph as f64], w, h, filter, !crate::img::is_opaque(img))
         } else {
             image::imageops::crop_imm(&**img, x as u32, y as u32, pw as u32, ph as u32).to_image()
         };
         if let Some(op) = &self.preview
-            && preview_failed(op, self.sel, &mut px, part, zoom)
+            && preview_failed(op, self.selection, &mut px, part, zoom)
         {
             self.preview = None;
         }
@@ -345,8 +348,8 @@ impl App {
             return;
         }
         if r.double_clicked() || r.clicked_by(PointerButton::Middle) {
-            self.sel = None;
-            self.run(Cmd::Fullscreen);
+            self.selection = None;
+            self.run(Command::Fullscreen);
             return;
         }
         self.side_buttons(ui, r);
@@ -370,18 +373,18 @@ impl App {
     fn browse_pointer(&mut self, ui: &egui::Ui, r: &egui::Response, free: bool) {
         if r.dragged() {
             self.view.center -= r.drag_delta() * ui.pixels_per_point() / self.view.zoom;
-        } else if free && r.double_clicked() && self.showing.is_none() {
-            self.run(Cmd::Fullscreen);
+        } else if free && r.double_clicked() && self.slideshow.is_none() {
+            self.run(Command::Fullscreen);
         } else if free && r.clicked() {
-            self.run(Cmd::Next);
+            self.run(Command::Next);
         } else if free && r.secondary_clicked() {
-            self.run(Cmd::Previous);
+            self.run(Command::Previous);
         }
     }
 
     /// The mouse buttons on the side go to the previous and the next picture.
     fn side_buttons(&mut self, ui: &egui::Ui, r: &egui::Response) {
-        for (b, c) in [(PointerButton::Extra1, Cmd::Previous), (PointerButton::Extra2, Cmd::Next)] {
+        for (b, c) in [(PointerButton::Extra1, Command::Previous), (PointerButton::Extra2, Command::Next)] {
             if r.hovered() && ui.input(|i| i.pointer.button_clicked(b)) {
                 self.run(c);
             }
@@ -416,7 +419,7 @@ impl App {
     /// The wheel browses the folder when the picture fits, a step for each line.
     fn wheel_browse(&mut self, lines: f32) {
         if lines.abs() >= 0.5 && self.dialog.is_none() {
-            self.run(if lines > 0.0 { Cmd::Previous } else { Cmd::Next });
+            self.run(if lines > 0.0 { Command::Previous } else { Command::Next });
         }
     }
 
@@ -445,7 +448,7 @@ impl App {
 
     /// What a press at this point of the screen grabs: an edge or the inside of the selection, or nothing.
     fn drag_at(&self, p: Pos2) -> Drag {
-        let Some([x, y, w, h]) = self.sel else { return Drag::None };
+        let Some([x, y, w, h]) = self.selection else { return Drag::None };
         let s = Rect::from_min_max(
             self.to_screen(pos2(x as f32, y as f32)),
             self.to_screen(pos2((x + w) as f32, (y + h) as f32)),
@@ -471,7 +474,7 @@ impl App {
 
     /// A click into the selection makes it as large as the window.
     fn fit_selection_on_click(&mut self, ui: &egui::Ui, pos: Option<Pos2>) {
-        if let (Some([x, y, w, h]), Some(p)) = (self.sel.take(), pos)
+        if let (Some([x, y, w, h]), Some(p)) = (self.selection.take(), pos)
             && Rect::from_min_size(pos2(x as f32, y as f32), vec2(w as f32, h as f32)).contains(self.to_image(p))
         {
             let area = self.view.area.size() * ui.pixels_per_point();
@@ -487,7 +490,7 @@ impl App {
             let (x, y) = (r.left().floor(), r.top().floor());
             [x as u32, y as u32, (r.right().ceil() - x).max(1.0) as u32, (r.bottom().ceil() - y).max(1.0) as u32]
         };
-        match (self.view.drag, self.sel) {
+        match (self.view.drag, self.selection) {
             (Drag::Scroll, _) => self.view.center -= r.drag_delta() * ui.pixels_per_point() / self.view.zoom,
             (Drag::New(from), _) => {
                 let mut to = p;
@@ -498,13 +501,13 @@ impl App {
                     to = from + vec2(n.copysign(d.x), n.copysign(d.y));
                 }
                 let inside = |a: Pos2| a.clamp(Pos2::ZERO, size.to_pos2());
-                self.sel = Some(whole(inside(from), inside(to)));
+                self.selection = Some(whole(inside(from), inside(to)));
             }
             (Drag::Move(d), Some([_, _, w, h])) => {
                 let to = p - d;
                 let x = to.x.round().clamp(0.0, size.x - w as f32) as u32;
                 let y = to.y.round().clamp(0.0, size.y - h as f32) as u32;
-                self.sel = Some([x, y, w, h]);
+                self.selection = Some([x, y, w, h]);
             }
             (Drag::Edges(e), Some(sel)) => self.resize_edges(e, sel, p, size),
             _ => {}
@@ -521,19 +524,19 @@ impl App {
                 c[i] = if i < 2 { v.min(c[i + 2] - 1.0) } else { v.max(c[i - 2] + 1.0) };
             }
         }
-        self.sel = Some([c[0] as u32, c[1] as u32, (c[2] - c[0]) as u32, (c[3] - c[1]) as u32]);
+        self.selection = Some([c[0] as u32, c[1] as u32, (c[2] - c[0]) as u32, (c[3] - c[1]) as u32]);
     }
 
     /// A drag ends; a jump of the hand while clicking is no selection.
     fn end_drag(&mut self) {
         self.view.drag = Drag::None;
-        if self.sel.is_some_and(|[_, _, w, h]| (w.max(h) as f32) * self.view.zoom < 5.0) {
-            self.sel = None;
+        if self.selection.is_some_and(|[_, _, w, h]| (w.max(h) as f32) * self.view.zoom < 5.0) {
+            self.selection = None;
         }
     }
 
     fn draw_selection(&self, painter: &egui::Painter) {
-        let Some([x, y, w, h]) = self.sel else { return };
+        let Some([x, y, w, h]) = self.selection else { return };
         let s = Rect::from_min_max(
             self.to_screen(pos2(x as f32, y as f32)),
             self.to_screen(pos2((x + w) as f32, (y + h) as f32)),
@@ -618,7 +621,11 @@ mod tests {
         );
         assert_eq!(fit_zoom(Fit::OnlyBig, vec2(10.0, 10.0), a), 1.0);
         assert_eq!(
-            (hold(-50.0, 100.0, 40.0, true), hold(90.0, 100.0, 40.0, true), hold(9.0, 20.0, 40.0, true)),
+            (
+                keep_in_range(-50.0, 100.0, 40.0, true),
+                keep_in_range(90.0, 100.0, 40.0, true),
+                keep_in_range(9.0, 20.0, 40.0, true)
+            ),
             (20.0, 80.0, 10.0)
         );
     }

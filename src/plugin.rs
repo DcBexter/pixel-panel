@@ -39,12 +39,12 @@ pub struct Plugin {
     pub file: PathBuf,
     pub name: String,
     pub version: String,
-    pub text: String,
+    pub description: String,
     pub endings: Vec<String>,
     pub effects: Vec<String>,
     /// why it is not used
     pub problem: Option<String>,
-    pub off: bool,
+    pub disabled: bool,
     load: Option<LoadFn>,
     effect: Option<EffectFn>,
     free: Option<FreeFn>,
@@ -55,7 +55,7 @@ pub struct Plugin {
 static ALL: OnceLock<Vec<Plugin>> = OnceLock::new();
 
 /// Loads the plugins, once. Those named in `off` stay unused.
-pub fn start(off: &[String]) {
+pub fn load_all(off: &[String]) {
     ALL.get_or_init(|| {
         let end = std::env::consts::DLL_EXTENSION;
         let mut files: Vec<PathBuf> = Vec::new();
@@ -78,7 +78,7 @@ pub fn start(off: &[String]) {
         // right beside the program: where the portable version and cargo put them
         add(&mut files, &here, false);
         files.sort();
-        files.into_iter().map(|f| open(f, off)).collect()
+        files.into_iter().map(|f| open_library(f, off)).collect()
     });
 }
 
@@ -86,20 +86,20 @@ pub fn all() -> &'static [Plugin] {
     ALL.get().map_or(&[], |a| a)
 }
 
-fn working() -> impl Iterator<Item = &'static Plugin> {
-    all().iter().filter(|p| !p.off && p.problem.is_none())
+fn active() -> impl Iterator<Item = &'static Plugin> {
+    all().iter().filter(|p| !p.disabled && p.problem.is_none())
 }
 
-fn open(file: PathBuf, off: &[String]) -> Plugin {
+fn open_library(file: PathBuf, off: &[String]) -> Plugin {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut p = Plugin {
         name: stem.clone(),
         version: String::new(),
-        text: String::new(),
+        description: String::new(),
         endings: Vec::new(),
         effects: Vec::new(),
         problem: None,
-        off: off.contains(&stem),
+        disabled: off.contains(&stem),
         load: None,
         effect: None,
         free: None,
@@ -107,7 +107,7 @@ fn open(file: PathBuf, off: &[String]) -> Plugin {
         file,
     };
     // not even loaded, because one that crashes has to be switched off too
-    if p.off {
+    if p.disabled {
         return p;
     }
     // SAFETY: the person put the library into the folder for plugins; the texts are read right away and the
@@ -134,7 +134,7 @@ fn open(file: PathBuf, off: &[String]) -> Plugin {
         let list = |t| text(t).split(';').filter(|e| !e.is_empty()).map(String::from).collect::<Vec<_>>();
         p.name = text(i.name);
         p.version = text(i.version);
-        p.text = text(i.text);
+        p.description = text(i.text);
         p.load = lib.get::<LoadFn>(b"pp_load").ok().map(|f| *f);
         p.effect = lib.get::<EffectFn>(b"pp_effect").ok().map(|f| *f);
         p.free = lib.get::<FreeFn>(b"pp_free").ok().map(|f| *f);
@@ -175,24 +175,24 @@ impl Plugin {
 }
 
 pub fn endings() -> impl Iterator<Item = String> {
-    working().flat_map(|p| p.endings.iter().cloned())
+    active().flat_map(|p| p.endings.iter().cloned())
 }
 
 /// The names of all effects.
 pub fn effects() -> Vec<String> {
-    working().flat_map(|p| p.effects.iter().cloned()).collect()
+    active().flat_map(|p| p.effects.iter().cloned()).collect()
 }
 
 /// The picture when a plugin opens files with this ending.
-pub fn load(ending: &str, data: &[u8]) -> Option<Result<RgbaImage, String>> {
-    let p = working().find(|p| p.endings.iter().any(|e| e == ending))?;
+pub fn load_picture(ending: &str, data: &[u8]) -> Option<Result<RgbaImage, String>> {
+    let p = active().find(|p| p.endings.iter().any(|e| e == ending))?;
     let f = p.load?;
     // SAFETY: the pointer and the length belong together, `out` is there during the call
     Some(p.picture(|out| unsafe { f(data.as_ptr(), data.len(), out) }))
 }
 
-pub fn effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImage, String> {
-    let found = working().find_map(|p| Some((p, p.effects.iter().position(|e| e == name)?, p.effect?)));
+pub fn run_effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImage, String> {
+    let found = active().find_map(|p| Some((p, p.effects.iter().position(|e| e == name)?, p.effect?)));
     let (p, i, f) = found.ok_or_else(|| format!("{name}?"))?;
     let from = Picture { width: img.width(), height: img.height(), pixels: img.as_ptr().cast_mut(), len: img.len() };
     // SAFETY: the plugin only reads `from`, which is what `const` in the interface says

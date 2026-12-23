@@ -29,7 +29,7 @@ impl Rig {
         if n > 0 {
             let p = rig.file("p1.png");
             rig.app().open(&p);
-            rig.wait(|a| a.list.len() == n as usize && a.doc.is_some());
+            rig.wait(|a| a.files.len() == n as usize && a.doc.is_some());
         }
         rig
     }
@@ -71,7 +71,7 @@ const CTRL: Modifiers = Modifiers::CTRL;
 #[test]
 fn natural_order() {
     let mut l = vec!["b10", "B2", "a", "b1", "b02x", "", "ä"];
-    l.sort_by(|a, b| natural(a, b));
+    l.sort_by(|a, b| compare_natural(a, b));
     assert_eq!(l, ["", "a", "b1", "B2", "b02x", "b10", "ä"]);
 }
 
@@ -80,13 +80,13 @@ fn browsing_with_keys() {
     let mut r = Rig::new(4);
     assert_eq!(r.size(), (100, 80));
     r.key(NONE, Key::Space);
-    assert_eq!((r.size(), r.app().at), ((110, 80), 1));
+    assert_eq!((r.size(), r.app().position), ((110, 80), 1));
     r.key(CTRL, Key::End);
     r.key(NONE, Key::ArrowRight);
-    assert_eq!(r.app().at, 3, "it stops at the last one");
+    assert_eq!(r.app().position, 3, "it stops at the last one");
     r.app().conf.loop_folder = true;
     r.key(NONE, Key::ArrowRight);
-    assert_eq!(r.app().at, 0);
+    assert_eq!(r.app().position, 0);
     r.key(NONE, Key::Backspace);
     assert_eq!(r.size(), (130, 80));
 }
@@ -96,7 +96,7 @@ fn a_file_that_is_no_picture_does_not_stop_browsing() {
     let mut r = Rig::new(2);
     std::fs::write(r.file("p1a.png"), "nothing").unwrap();
     r.key(NONE, Key::F5);
-    r.wait(|a| a.list.len() == 3);
+    r.wait(|a| a.files.len() == 3);
     r.key(NONE, Key::Space);
     assert!(r.app().failed().is_some() && r.app().doc.is_none());
     r.key(NONE, Key::Space);
@@ -113,9 +113,9 @@ fn editing_undo_and_saving() {
     assert_eq!(r.size(), (100, 80));
     r.key(CTRL, Key::J);
     assert_eq!(r.size(), (80, 100));
-    r.app().sel = Some([10, 20, 30, 40]);
+    r.app().selection = Some([10, 20, 30, 40]);
     r.key(CTRL, Key::Y);
-    assert_eq!((r.size(), r.app().sel), ((30, 40), None));
+    assert_eq!((r.size(), r.app().selection), ((30, 40), None));
     let to = r.file("new.png");
     r.app().save_to(to.clone(), Default::default(), None);
     r.wait(|a| a.job.is_none());
@@ -133,7 +133,7 @@ fn changes_do_not_get_lost() {
     let mut r = Rig::new(2);
     r.key(NONE, Key::R);
     r.key(NONE, Key::Space);
-    assert!(r.app().dialog.is_some() && r.app().at == 0);
+    assert!(r.app().dialog.is_some() && r.app().position == 0);
     // Esc leaves everything as it is
     r.h.key_press(Key::Escape);
     r.h.step();
@@ -141,7 +141,7 @@ fn changes_do_not_get_lost() {
     assert!(r.app().dialog.is_none() && r.app().dirty);
     r.app().dirty = false;
     r.key(NONE, Key::Space);
-    assert_eq!(r.app().at, 1);
+    assert_eq!(r.app().position, 1);
 }
 
 #[test]
@@ -160,13 +160,13 @@ fn selecting_with_the_mouse() {
     mouse(&mut r, mid, None);
     mouse(&mut r, mid + vec2(20.0, 10.0), None);
     mouse(&mut r, mid + vec2(20.0, 10.0), Some(false));
-    assert_eq!(r.app().sel, Some([20, 20, 50, 30]));
+    assert_eq!(r.app().selection, Some([20, 20, 50, 30]));
     // dragged from the inside it moves, but not out of the picture
     mouse(&mut r, mid, Some(true));
     mouse(&mut r, mid + vec2(50.0, 0.0), None);
     mouse(&mut r, mid + vec2(400.0, 0.0), None);
     mouse(&mut r, mid + vec2(400.0, 0.0), Some(false));
-    assert_eq!(r.app().sel, Some([50, 20, 50, 30]));
+    assert_eq!(r.app().selection, Some([50, 20, 50, 30]));
 }
 
 #[test]
@@ -190,11 +190,11 @@ fn zoom_keeps_the_point_under_the_pointer() {
 #[test]
 fn slideshow_runs_and_ends() {
     let mut r = Rig::new(3);
-    r.app().conf.show.seconds = 0.1;
+    r.app().conf.slideshow.seconds = 0.1;
     r.key(CTRL, Key::W);
-    assert!(r.app().showing.is_some() && r.app().fullscreen);
-    r.wait(|a| a.at == 2);
-    r.wait(|a| a.showing.is_none());
+    assert!(r.app().slideshow.is_some() && r.app().fullscreen);
+    r.wait(|a| a.position == 2);
+    r.wait(|a| a.slideshow.is_none());
     assert!(!r.app().fullscreen);
 }
 
@@ -207,7 +207,7 @@ fn pages_and_animation() {
     r.app().open(&p);
     r.wait(|a| !a.loading());
     r.key(CTRL, Key::PageDown);
-    assert_eq!((r.size(), r.app().pages()), ((21, 20), (1, 3)));
+    assert_eq!((r.size(), r.app().page_and_count()), ((21, 20), (1, 3)));
     r.key(Modifiers::SHIFT, Key::End);
     assert_eq!(r.size(), (22, 20));
     // saving one changed page keeps the others
@@ -237,7 +237,7 @@ fn files_that_disappear_or_change_their_name() {
     r.app().files_changed(&[], &[(b, new.clone())]);
     assert_eq!(r.app().path(), Some(&*new));
     r.app().files_changed(&[a], &[]);
-    assert_eq!((r.app().at, r.app().list.len()), (0, 2));
+    assert_eq!((r.app().position, r.app().files.len()), (0, 2));
     r.app().files_changed(&[new], &[]);
     r.wait(|a| !a.loading());
     assert_eq!(r.size(), (120, 80));
@@ -266,9 +266,9 @@ fn every_dialog_in_every_language() {
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
     r.app().conf.plugins_off.clear();
     for (code, ..) in lang::BUILT_IN {
-        lang::set(code);
+        lang::set_language(code);
         for &c in ui::MENU_COMMANDS {
-            if c == Cmd::Thumbs {
+            if c == Command::Thumbs {
                 continue;
             }
             r.app().run(c);
@@ -280,19 +280,19 @@ fn every_dialog_in_every_language() {
             r.h.step();
         }
     }
-    lang::set("en");
+    lang::set_language("en");
 }
 
 #[test]
 fn a_preview_ends_with_its_window() {
     let mut r = Rig::new(1);
-    r.app().run(Cmd::Effects);
+    r.app().run(Command::Effects);
     r.h.run_steps(3);
     assert!(r.app().preview.is_some());
     r.h.key_press(Key::Escape);
     r.h.run_steps(2);
     assert!(r.app().preview.is_none() && r.app().dialog.is_none() && !r.app().dirty);
-    r.app().run(Cmd::Effects);
+    r.app().run(Command::Effects);
     r.h.run_steps(3);
     r.h.key_press(Key::Enter);
     r.h.step();

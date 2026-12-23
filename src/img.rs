@@ -18,7 +18,7 @@ use std::time::{Instant, SystemTime};
 const LIMIT: u64 = 2 << 30;
 
 /// Fails when a picture of this size would not fit; a small file can claim to be a huge one.
-pub fn room(w: u32, h: u32) -> image::ImageResult<()> {
+pub fn check_size(w: u32, h: u32) -> image::ImageResult<()> {
     let mut limits = image::Limits::no_limits();
     limits.max_alloc = Some(LIMIT);
     limits.reserve_buffer(w, h, image::ColorType::Rgba8)
@@ -61,20 +61,22 @@ pub struct Doc {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SaveOpt {
+pub struct SaveOptions {
     pub quality: u8,
     pub keep_exif: bool,
     /// 0 fast, 1 normal, 2 small
-    pub png: u8,
+    #[serde(alias = "png")]
+    pub png_level: u8,
     /// 0 none, 1 LZW, 2 deflate, 3 packbits
-    pub tiff: u8,
+    #[serde(alias = "tiff")]
+    pub tiff_packing: u8,
     pub keep_date: bool,
     pub dpi: u16,
 }
 
-impl Default for SaveOpt {
+impl Default for SaveOptions {
     fn default() -> Self {
-        Self { quality: 80, keep_exif: true, png: 1, tiff: 1, keep_date: false, dpi: 72 }
+        Self { quality: 80, keep_exif: true, png_level: 1, tiff_packing: 1, keep_date: false, dpi: 72 }
     }
 }
 
@@ -119,7 +121,7 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     // the content counts, not the name; TGA and drawings have no mark in the content
     let format = image::guess_format(data).ok();
     if format.is_none()
-        && let Some(r) = crate::plugin::load(&ending(path), data)
+        && let Some(r) = crate::plugin::load_picture(&ending(path), data)
     {
         doc.frames.push((Arc::new(r?), 0));
         return Ok(doc);
@@ -141,11 +143,11 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     let mut patched = Vec::new();
     let mut bytes = data;
     if format == ImageFormat::Tiff {
-        let ifds = tiff_pages(data);
+        let ifds = tiff_page_offsets(data);
         doc.pages = ifds.len().max(1);
         doc.page = page.min(doc.pages - 1);
         if doc.page > 0 {
-            patched = tiff_first(data, ifds[doc.page]);
+            patched = with_page_first(data, ifds[doc.page]);
             bytes = &patched;
         }
     }
@@ -155,7 +157,7 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     reader.limits(limits);
     let mut dec = reader.into_decoder().map_err(text)?;
     let (w, h) = dec.dimensions();
-    room(w, h).map_err(text)?;
+    check_size(w, h).map_err(text)?;
     doc.bpp = dec.original_color_type().bits_per_pixel() as u32;
     doc.exif = dec.exif_metadata().ok().flatten();
     let icc = dec.icc_profile().ok().flatten();
@@ -190,29 +192,29 @@ fn with_alpha(img: &image::RgbImage) -> RgbaImage {
     out
 }
 
-fn fitting<D: ImageDecoder>(d: D) -> image::ImageResult<D> {
+fn check_decoder_size<D: ImageDecoder>(d: D) -> image::ImageResult<D> {
     let (w, h) = d.dimensions();
-    room(w, h).map(|()| d)
+    check_size(w, h).map(|()| d)
 }
 
 /// The frames of an animated file, None for a picture that stands still.
 fn animation(data: &[u8], format: ImageFormat) -> image::ImageResult<Option<crate::Frames>> {
     let c = Cursor::new(data);
     let frames = match format {
-        ImageFormat::Gif => fitting(gif::GifDecoder::new(c)?)?.into_frames(),
+        ImageFormat::Gif => check_decoder_size(gif::GifDecoder::new(c)?)?.into_frames(),
         ImageFormat::WebP => {
             let d = webp::WebPDecoder::new(c)?;
             if !d.has_animation() {
                 return Ok(None);
             }
-            fitting(d)?.into_frames()
+            check_decoder_size(d)?.into_frames()
         }
         ImageFormat::Png => {
             let d = png::PngDecoder::new(c)?;
             if !d.is_apng()? {
                 return Ok(None);
             }
-            fitting(d)?.apng()?.into_frames()
+            check_decoder_size(d)?.apng()?.into_frames()
         }
         _ => return Ok(None),
     };
@@ -257,35 +259,35 @@ fn to_srgb(img: &mut RgbaImage, icc: &[u8]) {
     });
 }
 
-fn num(data: &[u8], at: u64, len: usize, little: bool) -> Option<u64> {
+fn read_number(data: &[u8], at: u64, len: usize, little: bool) -> Option<u64> {
     let b = data.get(usize::try_from(at).ok()?..)?.get(..len)?;
     let add = |n: u64, b: &u8| n << 8 | *b as u64;
     Some(if little { b.iter().rev().fold(0, add) } else { b.iter().fold(0, add) })
 }
 
 /// Where the pages of a TIFF file begin.
-fn tiff_pages(data: &[u8]) -> Vec<u64> {
-    let (little, big) = (data.starts_with(b"II"), num(data, 2, 2, data.starts_with(b"II")) == Some(43));
+fn tiff_page_offsets(data: &[u8]) -> Vec<u64> {
+    let (little, big) = (data.starts_with(b"II"), read_number(data, 2, 2, data.starts_with(b"II")) == Some(43));
     // BigTIFF has wider numbers: first page, count of entries, entry, next page
     let (first, count, entry, next) = if big { (8, 8, 20, 8) } else { (4, 2, 12, 4) };
     let mut pages = Vec::new();
-    let mut at = num(data, first, next, little);
+    let mut at = read_number(data, first, next, little);
     while let Some(ifd) = at.filter(|&i| i != 0 && !pages.contains(&i) && pages.len() < 10_000) {
-        let Some(n) = num(data, ifd, count, little) else { break };
+        let Some(n) = read_number(data, ifd, count, little) else { break };
         pages.push(ifd);
         at = n
             .checked_mul(entry)
             .and_then(|n| n.checked_add(ifd)?.checked_add(count as u64))
-            .and_then(|a| num(data, a, next, little));
+            .and_then(|a| read_number(data, a, next, little));
     }
     pages
 }
 
 /// The file with another page as its first one, which is the one decoders read.
-fn tiff_first(data: &[u8], ifd: u64) -> Vec<u8> {
+fn with_page_first(data: &[u8], ifd: u64) -> Vec<u8> {
     let mut d = data.to_vec();
     let little = d.starts_with(b"II");
-    let (at, len) = if num(&d, 2, 2, little) == Some(43) { (8, 8) } else { (4, 4) };
+    let (at, len) = if read_number(&d, 2, 2, little) == Some(43) { (8, 8) } else { (4, 4) };
     for i in 0..len {
         let shift = if little { i } else { len - 1 - i };
         d[at + i] = (ifd >> (8 * shift)) as u8;
@@ -293,12 +295,12 @@ fn tiff_first(data: &[u8], ifd: u64) -> Vec<u8> {
     d
 }
 
-pub fn opaque(img: &RgbaImage) -> bool {
+pub fn is_opaque(img: &RgbaImage) -> bool {
     img.par_chunks(1 << 20).all(|c| c.iter().skip(3).step_by(4).all(|&a| a == 255))
 }
 
 /// The picture without transparency, on white.
-fn rgb(img: &RgbaImage) -> Vec<u8> {
+fn rgb_on_white(img: &RgbaImage) -> Vec<u8> {
     let mut out = vec![0; img.len() / 4 * 3];
     out.par_chunks_mut(3 << 16).zip(img.par_chunks(4 << 16)).for_each(|(out, part)| {
         for (to, [r, g, b, a]) in out.as_chunks_mut::<3>().0.iter_mut().zip(part.as_chunks::<4>().0) {
@@ -311,7 +313,12 @@ fn rgb(img: &RgbaImage) -> Vec<u8> {
 }
 
 /// Writes one picture, or an animation or several pages where the format has them.
-pub fn save(frames: &[(Arc<RgbaImage>, u32)], path: &Path, opt: &SaveOpt, exif: Option<&[u8]>) -> Result<(), String> {
+pub fn save(
+    frames: &[(Arc<RgbaImage>, u32)],
+    path: &Path,
+    opt: &SaveOptions,
+    exif: Option<&[u8]>,
+) -> Result<(), String> {
     let data = encode(frames, &ending(path), opt, exif)?;
     let date = std::fs::metadata(path).and_then(|m| m.modified()).ok().filter(|_| opt.keep_date);
     write_file(path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -343,21 +350,26 @@ fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
 pub fn encode(
     frames: &[(Arc<RgbaImage>, u32)],
     ending: &str,
-    opt: &SaveOpt,
+    opt: &SaveOptions,
     exif: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
     let img = &frames.first().ok_or("no picture")?.0;
     let (w, h) = img.dimensions();
     let mut out = Cursor::new(Vec::new());
-    let solid = opaque(img);
-    let raw =
-        || if solid { (rgb(img), ExtendedColorType::Rgb8) } else { (img.as_raw().clone(), ExtendedColorType::Rgba8) };
+    let solid = is_opaque(img);
+    let raw = || {
+        if solid {
+            (rgb_on_white(img), ExtendedColorType::Rgb8)
+        } else {
+            (img.as_raw().clone(), ExtendedColorType::Rgba8)
+        }
+    };
     let exif = exif.filter(|_| opt.keep_exif).map(<[u8]>::to_vec);
     match ending {
         "jpg" | "jpeg" | "jpe" | "jfif" => return jpeg_file(img, opt, exif),
         "png" => {
             use png::CompressionType::{Best, Default, Fast};
-            let level = [Fast, Default, Best][opt.png.min(2) as usize];
+            let level = [Fast, Default, Best][opt.png_level.min(2) as usize];
             let mut e = png::PngEncoder::new_with_quality(&mut out, level, png::FilterType::Adaptive);
             if let Some(x) = exif {
                 let _ = e.set_exif_metadata(x);
@@ -375,14 +387,14 @@ pub fn encode(
         }
         "gif" => return gif_file(frames),
         "tif" | "tiff" => return tiff_file(frames, opt),
-        "bmp" | "dib" => bmp::BmpEncoder::new(&mut out).write_image(&rgb(img), w, h, ExtendedColorType::Rgb8),
-        "ico" => icons(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
+        "bmp" | "dib" => bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), w, h, ExtendedColorType::Rgb8),
+        "ico" => icon_sizes(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
         "tga" | "qoi" => {
             let format = if ending == "tga" { ImageFormat::Tga } else { ImageFormat::Qoi };
             img.write_to(&mut out, format)
         }
         "ppm" | "pnm" => {
-            let img = image::RgbImage::from_raw(w, h, rgb(img)).ok_or("size")?;
+            let img = image::RgbImage::from_raw(w, h, rgb_on_white(img)).ok_or("size")?;
             img.write_to(&mut out, ImageFormat::Pnm)
         }
         _ => return Err(tf("The program cannot save {} files.", &[&ending.to_uppercase()])),
@@ -391,7 +403,7 @@ pub fn encode(
     Ok(out.into_inner())
 }
 
-fn jpeg_file(img: &RgbaImage, opt: &SaveOpt, exif: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
     use jpeg_encoder::{ColorType, Encoder, PixelDensity, SamplingFactor};
     let (Ok(w), Ok(h)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
         return Err("a JPEG can be 65535 × 65535 pixels at most".into());
@@ -405,7 +417,7 @@ fn jpeg_file(img: &RgbaImage, opt: &SaveOpt, exif: Option<Vec<u8>>) -> Result<Ve
     if let Some(x) = exif {
         let _ = e.add_exif_metadata(&x);
     }
-    let data = rgb(img);
+    let data = rgb_on_white(img);
     if data.as_chunks::<3>().0.iter().all(|p| p[0] == p[1] && p[1] == p[2]) {
         let gray: Vec<u8> = data.iter().step_by(3).copied().collect();
         e.encode(&gray, w, h, ColorType::Luma)
@@ -422,7 +434,7 @@ fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
         return Err("a GIF can be 65535 × 65535 pixels at most".into());
     };
     // where a frame can be seen through, the one before it must be gone
-    let see_through = frames.iter().any(|(img, _)| !opaque(img));
+    let see_through = frames.iter().any(|(img, _)| !is_opaque(img));
     let write = || -> Result<Vec<u8>, ::gif::EncodingError> {
         let mut encoder = ::gif::Encoder::new(Vec::new(), width, height, &[])?;
         if frames.len() > 1 {
@@ -435,7 +447,7 @@ fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
                 encoder.write_lzw_pre_encoded_frame(frame)?;
             }
         }
-        encoder.into_inner().map_err(Into::into)
+        encoder.into_inner()
     };
     write().map_err(|e| e.to_string())
 }
@@ -485,7 +497,7 @@ fn few_colors(img: &RgbaImage, most: usize) -> Option<Vec<[u8; 3]>> {
 }
 
 /// The usual sizes up to that of the picture, always square.
-fn icons(img: &RgbaImage) -> image::ImageResult<Vec<ico::IcoFrame<'static>>> {
+fn icon_sizes(img: &RgbaImage) -> image::ImageResult<Vec<ico::IcoFrame<'static>>> {
     let (w, h) = img.dimensions();
     let side = w.max(h);
     let square = |s: u32| {
@@ -500,10 +512,10 @@ fn icons(img: &RgbaImage) -> image::ImageResult<Vec<ico::IcoFrame<'static>>> {
     [16, 24, 32, 48, 64, 128, 256].into_iter().filter(|&s| s <= side.max(16)).map(square).collect()
 }
 
-fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOpt) -> Result<Vec<u8>, String> {
+fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOptions) -> Result<Vec<u8>, String> {
     use tiff::encoder::{Compression, TiffEncoder, colortype};
     let mut out = Cursor::new(Vec::new());
-    let packing = match opt.tiff {
+    let packing = match opt.tiff_packing {
         0 => Compression::Uncompressed,
         2 => Compression::Deflate(Default::default()),
         3 => Compression::Packbits,
@@ -513,8 +525,8 @@ fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOpt) -> Result<Vec<u8>,
         let mut e = TiffEncoder::new(&mut out)?.with_compression(packing);
         for (f, _) in frames {
             let (w, h) = f.dimensions();
-            if opaque(f) {
-                e.write_image::<colortype::RGB8>(w, h, &rgb(f))?;
+            if is_opaque(f) {
+                e.write_image::<colortype::RGB8>(w, h, &rgb_on_white(f))?;
             } else {
                 e.write_image::<colortype::RGBA8>(w, h, f)?;
             }
@@ -526,9 +538,9 @@ fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOpt) -> Result<Vec<u8>,
 }
 
 /// A small version for the overview, from the preview inside the file when there is one large enough.
-pub fn thumb(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u32, u32)), String> {
+pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u32, u32)), String> {
     if matches!(ending(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif")
-        && let Some(r) = exif_thumb(path, side, rotate)
+        && let Some(r) = exif_thumbnail(path, side, rotate)
     {
         return Ok(r);
     }
@@ -537,7 +549,7 @@ pub fn thumb(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u32, u
     Ok((crate::ops::shrink(img, side), img.dimensions()))
 }
 
-fn exif_thumb(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
+fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
     use exif::{In, Tag};
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let x = exif::Reader::new().read_from_container(&mut file).ok()?;
@@ -565,7 +577,7 @@ fn exif_thumb(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, 
 }
 
 /// All EXIF entries as text: name and value.
-pub fn exif_list(raw: &[u8]) -> Vec<(String, String)> {
+pub fn exif_entries(raw: &[u8]) -> Vec<(String, String)> {
     let Ok(x) = exif::Reader::new().read_raw(raw.to_vec()) else { return Vec::new() };
     x.fields()
         .filter(|f| f.ifd_num == exif::In::PRIMARY && f.tag != exif::Tag::MakerNote)
@@ -580,7 +592,7 @@ pub fn exif_list(raw: &[u8]) -> Vec<(String, String)> {
 }
 
 /// The date the picture was taken, "2026-12-23 10:00:00".
-pub fn taken(path: &Path) -> Option<String> {
+pub fn date_taken(path: &Path) -> Option<String> {
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let x = exif::Reader::new().read_from_container(&mut file).ok()?;
     let f = x.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)?;
@@ -599,7 +611,8 @@ mod tests {
     fn every_format_can_be_saved_and_read() {
         let img = Arc::new(sample(31, 20));
         for (e, _) in FORMATS {
-            let data = encode(&[(img.clone(), 0)], e, &SaveOpt { quality: 95, ..Default::default() }, None).unwrap();
+            let data =
+                encode(&[(img.clone(), 0)], e, &SaveOptions { quality: 95, ..Default::default() }, None).unwrap();
             let doc = decode(&data, Path::new(&format!("x.{e}")), 0, true).unwrap_or_else(|x| panic!("{e}: {x}"));
             let back = &doc.frames[0].0;
             if *e == "ico" {
@@ -628,7 +641,7 @@ mod tests {
             image::Rgba(if x % 2 == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
         }));
         let exif = b"II*\0\x08\0\0\0\0\0\0\0\0\0".as_slice();
-        let opt = SaveOpt { quality: 95, ..Default::default() };
+        let opt = SaveOptions { quality: 95, ..Default::default() };
         let data = encode(&[(img, 0)], "jpg", &opt, Some(exif)).unwrap();
         assert!(data.windows(exif.len()).any(|w| w == exif));
         let back = &decode(&data, Path::new("x.jpg"), 0, true).unwrap().frames[0].0;
@@ -641,14 +654,14 @@ mod tests {
     #[test]
     fn pages_and_animations_come_back() {
         let pages: Vec<_> = [10, 20, 30].map(|n| (Arc::new(sample(n, n + 1)), 50)).into();
-        let data = encode(&pages, "tif", &SaveOpt::default(), None).unwrap();
+        let data = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
         for (i, n) in [10, 20, 30].into_iter().enumerate() {
             let doc = decode(&data, Path::new("x.tif"), i, true).unwrap();
             assert_eq!((doc.pages, doc.page, doc.frames[0].0.dimensions()), (3, i, (n, n + 1)));
         }
         let same: Vec<_> = (0..3).map(|_| (Arc::new(sample(12, 12)), 70)).collect();
         let doc =
-            decode(&encode(&same, "gif", &SaveOpt::default(), None).unwrap(), Path::new("x.gif"), 0, true).unwrap();
+            decode(&encode(&same, "gif", &SaveOptions::default(), None).unwrap(), Path::new("x.gif"), 0, true).unwrap();
         assert_eq!((doc.frames.len(), doc.frames[1].1), (3, 70));
     }
 
@@ -660,7 +673,7 @@ mod tests {
                 image::Rgba(if x == clear { [0; 4] } else { [x as u8 * 50, 7, 200, 255] })
             }))
         };
-        let data = encode(&[(frame(1), 50), (frame(4), 50)], "gif", &SaveOpt::default(), None).unwrap();
+        let data = encode(&[(frame(1), 50), (frame(4), 50)], "gif", &SaveOptions::default(), None).unwrap();
         let back = decode(&data, Path::new("x.gif"), 0, true).unwrap().frames;
         assert_eq!((back.len(), back[1].1), (2, 50));
         for (got, clear) in back.iter().zip([1, 4]) {
@@ -670,7 +683,7 @@ mod tests {
         }
         // no pixel can be seen at all
         let clear = [(Arc::new(RgbaImage::new(3, 3)), 0)];
-        assert!(encode(&clear, "gif", &SaveOpt::default(), None).is_ok());
+        assert!(encode(&clear, "gif", &SaveOptions::default(), None).is_ok());
     }
 
     #[test]
@@ -681,7 +694,7 @@ mod tests {
         let mut bmp = b"BM\0\0\0\0\0\0\0\x006\0\0\0(\0\0\0\xff\xff\0\0\xff\xff\0\0\x01\0\x18\0".to_vec();
         bmp.resize(60, 0);
         assert!(decode(&bmp, Path::new("a.bmp"), 0, true).is_err());
-        assert!(room(20_000, 20_000).is_ok());
+        assert!(check_size(20_000, 20_000).is_ok());
     }
 
     #[test]
@@ -704,10 +717,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.xyz");
         std::fs::write(&p, "old").unwrap();
-        assert!(save(&[(Arc::new(sample(2, 2)), 0)], &p, &SaveOpt::default(), None).is_err());
+        assert!(save(&[(Arc::new(sample(2, 2)), 0)], &p, &SaveOptions::default(), None).is_err());
         assert_eq!(std::fs::read(&p).unwrap(), b"old");
         let p = p.with_extension("png");
-        save(&[(Arc::new(sample(2, 2)), 0)], &p, &SaveOpt::default(), None).unwrap();
+        save(&[(Arc::new(sample(2, 2)), 0)], &p, &SaveOptions::default(), None).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

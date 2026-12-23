@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 pub const NAME: &str = "Pixel Panel";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Wall {
+pub enum WallpaperMode {
     Center,
     Tile,
     Stretch,
@@ -15,32 +15,32 @@ pub enum Wall {
 }
 
 /// The endings the program offers itself for.
-pub fn types() -> Vec<String> {
+pub fn file_types() -> Vec<String> {
     crate::img::endings()
 }
 
 pub use os::*;
 
 /// The picture last set, kept as a file because the system reads it again at each start.
-pub fn set_wallpaper(img: &RgbaImage, how: Wall) -> Result<(), String> {
+pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> {
     // with portable settings the folder also holds files of the person
     const OWN: &str = "pixel-panel-wallpaper-";
-    let dir = crate::conf::dir();
+    let dir = crate::conf::settings_dir();
     let before = dir.join("wallpaper-before.txt");
     // the name has to be new each time, or the system keeps showing the one before
     let file = dir.join(format!("{OWN}{}.jpg", chrono::Utc::now().timestamp()));
-    if how == Wall::Previous {
+    if how == WallpaperMode::Previous {
         let old = std::fs::read_to_string(&before).map_err(|e| e.to_string())?;
-        return wallpaper(Path::new(old.trim()), Wall::Fill);
+        return apply_wallpaper(Path::new(old.trim()), WallpaperMode::Fill);
     }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let now = wallpaper_now().filter(|p| p.parent() != Some(&dir));
+    let now = current_wallpaper().filter(|p| p.parent() != Some(&dir));
     if let Some(p) = now {
         std::fs::write(&before, p.display().to_string()).map_err(|e| e.to_string())?;
     }
-    let opt = crate::img::SaveOpt { quality: 95, ..Default::default() };
+    let opt = crate::img::SaveOptions { quality: 95, ..Default::default() };
     crate::img::save(&[(std::sync::Arc::new(img.clone()), 0)], &file, &opt, None)?;
-    wallpaper(&file, how)?;
+    apply_wallpaper(&file, how)?;
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if e.path() != file && e.file_name().to_string_lossy().starts_with(OWN) {
             let _ = std::fs::remove_file(e.path());
@@ -63,7 +63,7 @@ pub fn print(img: &RgbaImage) -> Result<(), String> {
 
 #[cfg(windows)]
 mod os {
-    use super::{NAME, Path, PathBuf, RgbaImage, Wall, types};
+    use super::{NAME, Path, PathBuf, RgbaImage, WallpaperMode, file_types};
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -84,12 +84,12 @@ mod os {
         SPIF_UPDATEINIFILE, SW_SHOWNORMAL, SystemParametersInfoW,
     };
 
-    fn wide(s: &str) -> Vec<u16> {
+    fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain([0]).collect()
     }
 
     /// Everything written to the registry, below HKEY_CURRENT_USER: key, name, text.
-    pub fn entries(exe: &str, types: &[String]) -> Vec<(String, String, String)> {
+    pub fn registry_entries(exe: &str, types: &[String]) -> Vec<(String, String, String)> {
         let mut list = Vec::new();
         let mut put =
             |key: &str, name: &str, text: &str| list.push((key.to_string(), name.to_string(), text.to_string()));
@@ -116,14 +116,14 @@ mod os {
         list
     }
 
-    fn exe() -> Result<String, String> {
+    fn exe_path() -> Result<String, String> {
         Ok(std::env::current_exe().map_err(|e| e.to_string())?.display().to_string())
     }
 
     /// Offers the program for its file types. Windows lets only the person choose the default.
     pub fn register() -> Result<(), String> {
-        for (key, name, text) in entries(&exe()?, &types()) {
-            let (k, n, t) = (wide(&key), wide(&name), wide(&text));
+        for (key, name, text) in registry_entries(&exe_path()?, &file_types()) {
+            let (k, n, t) = (to_wide(&key), to_wide(&name), to_wide(&text));
             // SAFETY: all texts end with 0 and live during the call
             let r = unsafe {
                 RegSetKeyValueW(
@@ -139,7 +139,7 @@ mod os {
                 return Err(format!("{key}: {}", std::io::Error::from_raw_os_error(r as i32)));
             }
         }
-        changed();
+        announce_file_types();
         Ok(())
     }
 
@@ -151,20 +151,22 @@ mod os {
             }
         };
         let whole = [format!(r"Software\{NAME}"), r"Software\Classes\Applications\pixel-panel.exe".to_string()];
-        let types = types();
+        let types = file_types();
         for key in whole.into_iter().chain(types.iter().map(|t| format!(r"Software\Classes\PixelPanel.{t}"))) {
-            check(&key, unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&key).as_ptr()) });
+            check(&key, unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, to_wide(&key).as_ptr()) });
         }
         let single =
             types.iter().map(|t| (format!(r"Software\Classes\.{t}\OpenWithProgids"), format!("PixelPanel.{t}")));
         for (key, name) in single.chain([(r"Software\RegisteredApplications".to_string(), NAME.to_string())]) {
-            check(&key, unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(&key).as_ptr(), wide(&name).as_ptr()) });
+            check(&key, unsafe {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), to_wide(&name).as_ptr())
+            });
         }
-        changed();
+        announce_file_types();
         bad.map_or(Ok(()), Err)
     }
 
-    fn changed() {
+    fn announce_file_types() {
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) }
     }
 
@@ -175,14 +177,14 @@ mod os {
             AssocQueryStringW(
                 0,
                 ASSOCSTR_EXECUTABLE,
-                wide(&format!(".{ending}")).as_ptr(),
+                to_wide(&format!(".{ending}")).as_ptr(),
                 null(),
                 b.as_mut_ptr(),
                 &mut n,
             )
         };
         let found = String::from_utf16_lossy(&b[..(n as usize).clamp(1, 1024) - 1]);
-        r == 0 && exe().is_ok_and(|e| e.eq_ignore_ascii_case(&found))
+        r == 0 && exe_path().is_ok_and(|e| e.eq_ignore_ascii_case(&found))
     }
 
     /// The page of the settings for this program: Windows 11 has one button there for all types.
@@ -198,7 +200,7 @@ mod os {
         let dot = [(std::sync::Arc::new(RgbaImage::new(1, 1)), 0)];
         let data = crate::img::encode(&dot, ending, &Default::default(), None).unwrap_or_default();
         std::fs::write(&file, data).map_err(|e| e.to_string())?;
-        let path = wide(&file.display().to_string());
+        let path = to_wide(&file.display().to_string());
         let info = OPENASINFO {
             pcszFile: path.as_ptr(),
             pcszClass: null(),
@@ -209,35 +211,35 @@ mod os {
         if r < 0 && r != 0x8007_04C7_u32 as i32 { Err(format!("SHOpenWithDialog {r:#x}")) } else { Ok(()) }
     }
 
-    pub fn wallpaper_now() -> Option<PathBuf> {
+    pub fn current_wallpaper() -> Option<PathBuf> {
         let mut b = [0u16; 1024];
         let ok = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, b.len() as u32, b.as_mut_ptr().cast(), 0) };
         let end = b.iter().position(|&c| c == 0)?;
         Some(PathBuf::from(String::from_utf16_lossy(&b[..end]))).filter(|p| ok != 0 && p.is_absolute())
     }
 
-    pub fn wallpaper(file: &Path, how: Wall) -> Result<(), String> {
+    pub fn apply_wallpaper(file: &Path, how: WallpaperMode) -> Result<(), String> {
         let (style, tile) = match how {
-            Wall::Center => ("0", "0"),
-            Wall::Tile => ("0", "1"),
-            Wall::Stretch => ("2", "0"),
-            Wall::Fit => ("6", "0"),
-            Wall::Fill | Wall::Previous => ("10", "0"),
+            WallpaperMode::Center => ("0", "0"),
+            WallpaperMode::Tile => ("0", "1"),
+            WallpaperMode::Stretch => ("2", "0"),
+            WallpaperMode::Fit => ("6", "0"),
+            WallpaperMode::Fill | WallpaperMode::Previous => ("10", "0"),
         };
         for (name, v) in [("WallpaperStyle", style), ("TileWallpaper", tile)] {
-            let v = wide(v);
+            let v = to_wide(v);
             unsafe {
                 RegSetKeyValueW(
                     HKEY_CURRENT_USER,
-                    wide(r"Control Panel\Desktop").as_ptr(),
-                    wide(name).as_ptr(),
+                    to_wide(r"Control Panel\Desktop").as_ptr(),
+                    to_wide(name).as_ptr(),
                     REG_SZ,
                     v.as_ptr().cast(),
                     v.len() as u32 * 2,
                 )
             };
         }
-        let mut path = wide(&file.display().to_string());
+        let mut path = to_wide(&file.display().to_string());
         let ok = unsafe {
             SystemParametersInfoW(
                 SPI_SETDESKWALLPAPER,
@@ -250,9 +252,10 @@ mod os {
     }
 
     pub fn print_file(file: &Path) -> Result<(), String> {
-        let path = wide(&file.display().to_string());
-        let r =
-            unsafe { ShellExecuteW(null_mut(), wide("print").as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+        let path = to_wide(&file.display().to_string());
+        let r = unsafe {
+            ShellExecuteW(null_mut(), to_wide("print").as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL)
+        };
         // more than 32 means that it worked
         if r as usize > 32 { Ok(()) } else { Err(format!("ShellExecute {}", r as usize)) }
     }
@@ -262,19 +265,19 @@ mod os {
         let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
     }
 
-    pub fn roots() -> Vec<PathBuf> {
+    pub fn root_folders() -> Vec<PathBuf> {
         let bits = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
         (0..26u8).filter(|i| bits >> i & 1 == 1).map(|i| format!("{}:\\", (b'A' + i) as char).into()).collect()
     }
 
     /// Output of a program with a window goes to the console it was started from.
-    pub fn console() {
+    pub fn attach_console() {
         use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 
     /// 0 all screens, 1 the screen with the pointer, 2 the window in front, 3 all screens to choose from
-    pub fn capture(what: u8) -> Result<RgbaImage, String> {
+    pub fn capture_screen(what: u8) -> Result<RgbaImage, String> {
         let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         // SAFETY: plain GDI calls; everything made here is given back below
         unsafe {
@@ -341,7 +344,7 @@ mod os {
 
         #[test]
         fn registry_entries_belong_together() {
-            let list = entries(r"C:\Apps\pixel-panel.exe", &["jpg".into(), "png".into()]);
+            let list = registry_entries(r"C:\Apps\pixel-panel.exe", &["jpg".into(), "png".into()]);
             let get = |k: &str, n: &str| list.iter().find(|e| e.0 == k && e.1 == n).map(|e| e.2.as_str());
             let can = get(r"Software\RegisteredApplications", "Pixel Panel").unwrap();
             let id = get(&format!(r"{can}\FileAssociations"), ".jpg").unwrap();
@@ -358,7 +361,7 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use super::{Path, PathBuf, RgbaImage, Wall, types};
+    use super::{Path, PathBuf, RgbaImage, WallpaperMode, file_types};
     use std::process::Command;
 
     const DESKTOP: &str = "pixel-panel.desktop";
@@ -441,7 +444,7 @@ mod os {
     pub fn choose_defaults() -> Result<(), String> {
         register()?;
         let mut args = vec!["default".to_string(), DESKTOP.into()];
-        args.extend(types().iter().filter_map(|t| mime(t)).map(String::from));
+        args.extend(file_types().iter().filter_map(|t| mime(t)).map(String::from));
         args.dedup();
         run("xdg-mime", &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
     }
@@ -475,19 +478,19 @@ mod os {
         assert_eq!(from_uri(&to_uri(path)).as_deref(), Some(path));
     }
 
-    pub fn wallpaper_now() -> Option<PathBuf> {
+    pub fn current_wallpaper() -> Option<PathBuf> {
         let t = run("gsettings", &["get", "org.gnome.desktop.background", "picture-uri"]).ok()?;
         from_uri(t.trim_matches('\''))
     }
 
-    pub fn wallpaper(file: &Path, how: Wall) -> Result<(), String> {
+    pub fn apply_wallpaper(file: &Path, how: WallpaperMode) -> Result<(), String> {
         let path = file.display().to_string();
         let (gnome, kde) = match how {
-            Wall::Center => ("centered", "pad"),
-            Wall::Tile => ("wallpaper", "tile"),
-            Wall::Stretch => ("stretched", "stretch"),
-            Wall::Fit => ("scaled", "preserveAspectFit"),
-            Wall::Fill | Wall::Previous => ("zoom", "preserveAspectCrop"),
+            WallpaperMode::Center => ("centered", "pad"),
+            WallpaperMode::Tile => ("wallpaper", "tile"),
+            WallpaperMode::Stretch => ("stretched", "stretch"),
+            WallpaperMode::Fit => ("scaled", "preserveAspectFit"),
+            WallpaperMode::Fill | WallpaperMode::Previous => ("zoom", "preserveAspectCrop"),
         };
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase();
         if desktop.contains("KDE") {
@@ -511,15 +514,15 @@ mod os {
         let _ = open::that_detached(file.parent().unwrap_or(Path::new("/")));
     }
 
-    pub fn roots() -> Vec<PathBuf> {
+    pub fn root_folders() -> Vec<PathBuf> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         home.into_iter().chain([PathBuf::from("/")]).collect()
     }
 
-    pub fn console() {}
+    pub fn attach_console() {}
 
     /// Uses the program of the desktop; with Wayland no other way is allowed.
-    pub fn capture(what: u8) -> Result<RgbaImage, String> {
+    pub fn capture_screen(what: u8) -> Result<RgbaImage, String> {
         // a folder of its own, because on Linux everybody can write into the one for temporary files
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let file = dir.path().join("screen.png");

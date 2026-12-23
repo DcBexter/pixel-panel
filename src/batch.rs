@@ -1,5 +1,5 @@
 //! Many files at once: converting and renaming, and the patterns for names and texts.
-use crate::img::{self, Doc, SaveOpt};
+use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Op, Resize, Text};
 use chrono::{DateTime, Local};
@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::SystemTime;
 
 /// What a pattern can tell about a file.
-pub struct About<'a> {
+pub struct FileFacts<'a> {
     pub path: &'a Path,
     /// the picture, when it is known already
     pub doc: Option<&'a Doc>,
@@ -24,13 +24,13 @@ pub struct About<'a> {
     pub number: i64,
 }
 
-impl<'a> About<'a> {
-    pub fn doc(doc: &'a Doc, index: usize, count: usize, number: i64) -> Self {
+impl<'a> FileFacts<'a> {
+    pub fn of_doc(doc: &'a Doc, index: usize, count: usize, number: i64) -> Self {
         Self { path: &doc.path, doc: Some(doc), size: doc.frames[0].0.dimensions(), index, count, number }
     }
 }
 
-fn date(t: Option<SystemTime>, format: &str) -> String {
+fn format_date(t: Option<SystemTime>, format: &str) -> String {
     let Some(t) = t else { return String::new() };
     let items: Vec<_> = chrono::format::StrftimeItems::new(format).collect();
     if items.contains(&chrono::format::Item::Error) {
@@ -48,13 +48,13 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 /// Fills in `*`, `###`, `$N`, `$F`, `$D`, `$W`, `$H`, `$B`, `$S`, `$X`, `$T(format)`, `$U(format)` and `$E36867`.
-pub fn fill(pattern: &str, a: &About) -> String {
+pub fn fill_pattern(pattern: &str, a: &FileFacts) -> String {
     let mut out = String::new();
     let mut rest = pattern;
     while let Some(c) = rest.chars().next() {
         rest = &rest[c.len_utf8()..];
         match c {
-            '*' => out += &stem(a.path),
+            '*' => out += &file_stem(a.path),
             '#' => {
                 let more = rest.len() - rest.trim_start_matches('#').len();
                 rest = &rest[more..];
@@ -66,7 +66,7 @@ pub fn fill(pattern: &str, a: &About) -> String {
                     break;
                 };
                 rest = &rest[k.len_utf8()..];
-                out += &field(k, &mut rest, a);
+                out += &pattern_field(k, &mut rest, a);
             }
             c => out.push(c),
         }
@@ -74,15 +74,15 @@ pub fn fill(pattern: &str, a: &About) -> String {
     out
 }
 
-fn stem(path: &Path) -> String {
+fn file_stem(path: &Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 /// What `$` and this letter stand for. Takes from `rest` what belongs to it.
-fn field(letter: char, rest: &mut &str, a: &About) -> String {
+fn pattern_field(letter: char, rest: &mut &str, a: &FileFacts) -> String {
     const USUAL: &str = "%Y-%m-%d %H:%M:%S";
     match letter {
-        'N' => stem(a.path),
+        'N' => file_stem(a.path),
         'F' => a.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         'D' => {
             let mut d = a.path.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned();
@@ -102,14 +102,14 @@ fn field(letter: char, rest: &mut &str, a: &About) -> String {
         'T' => {
             let f = in_brackets(rest).unwrap_or(USUAL);
             let t = a.doc.map_or_else(|| std::fs::metadata(a.path).and_then(|m| m.modified()).ok(), |d| d.modified);
-            date(t, f)
+            format_date(t, f)
         }
-        'U' => date(Some(SystemTime::now()), in_brackets(rest).unwrap_or(USUAL)),
+        'U' => format_date(Some(SystemTime::now()), in_brackets(rest).unwrap_or(USUAL)),
         'E' => {
             let (tag, after) = rest.split_at(rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len());
             *rest = after;
             // the one entry people use: when the picture was taken
-            if tag == "36867" { img::taken(a.path).unwrap_or_default().replace(':', "-") } else { String::new() }
+            if tag == "36867" { img::date_taken(a.path).unwrap_or_default().replace(':', "-") } else { String::new() }
         }
         '$' => "$".into(),
         c => format!("${c}"),
@@ -143,7 +143,8 @@ pub struct Changes {
     pub resize: bool,
     pub size: Resize,
     /// quarters to the right
-    pub turn: u8,
+    #[serde(alias = "turn")]
+    pub quarter_turns: u8,
     pub flip_h: bool,
     pub flip_v: bool,
     pub auto: bool,
@@ -153,12 +154,16 @@ pub struct Changes {
     pub sharpen: i32,
     pub blur: i32,
     /// 0 leaves them
-    pub depth: u16,
+    #[serde(alias = "depth")]
+    pub color_count: u16,
     pub canvas: bool,
-    pub add: [i32; 4],
-    pub back: [u8; 4],
+    #[serde(alias = "add")]
+    pub canvas_margins: [i32; 4],
+    #[serde(alias = "back")]
+    pub background: [u8; 4],
     pub text: bool,
-    pub write: Text,
+    #[serde(alias = "write")]
+    pub text_options: Text,
     pub overlay: PathBuf,
     pub overlay_corner: u8,
     pub overlay_percent: u8,
@@ -175,7 +180,7 @@ impl Default for Changes {
             trim: false,
             resize: false,
             size: Resize::default(),
-            turn: 0,
+            quarter_turns: 0,
             flip_h: false,
             flip_v: false,
             auto: false,
@@ -184,12 +189,12 @@ impl Default for Changes {
             colors: Colors::NONE,
             sharpen: 0,
             blur: 0,
-            depth: 0,
+            color_count: 0,
             canvas: false,
-            add: [0; 4],
-            back: [255; 4],
+            canvas_margins: [0; 4],
+            background: [255; 4],
             text: false,
-            write: Text::default(),
+            text_options: Text::default(),
             overlay: PathBuf::new(),
             overlay_corner: 3,
             overlay_percent: 100,
@@ -203,19 +208,19 @@ impl Changes {
             return Vec::new();
         }
         let crop = Op::CropAt { size: self.crop_size, at: self.crop_at, corner: self.crop_corner };
-        let depth = Op::Depth { colors: self.depth.max(2), dither: true, gray: false };
+        let depth = Op::Depth { colors: self.color_count.max(2), dither: true, gray: false };
         let overlay = Op::Overlay {
             file: self.overlay.clone(),
             corner: self.overlay_corner,
             at: [20; 2],
             percent: self.overlay_percent,
         };
-        let turn = [Op::Half, Op::Right, Op::Half, Op::Left][self.turn as usize % 4].clone();
+        let turn = [Op::Half, Op::Right, Op::Half, Op::Left][self.quarter_turns as usize % 4].clone();
         [
             (self.crop, crop),
             (self.trim, Op::Trim(8)),
             (self.resize, Op::Resize(self.size.clone())),
-            (self.turn > 0, turn),
+            (self.quarter_turns > 0, turn),
             (self.flip_h, Op::FlipH),
             (self.flip_v, Op::FlipV),
             (self.auto, Op::Auto),
@@ -224,10 +229,10 @@ impl Changes {
             (self.negative, Op::Negative(None)),
             (self.blur > 0, Op::Effect(Effect::Blur, self.blur)),
             (self.sharpen > 0, Op::Effect(Effect::Sharpen, self.sharpen)),
-            (self.canvas, Op::Canvas { add: self.add, back: self.back }),
-            (self.text && !self.write.text.is_empty(), Op::Text(self.write.clone())),
+            (self.canvas, Op::Canvas { add: self.canvas_margins, back: self.background }),
+            (self.text && !self.text_options.text.is_empty(), Op::Text(self.text_options.clone())),
             (!self.overlay.as_os_str().is_empty(), overlay),
-            (self.depth > 0, depth),
+            (self.color_count > 0, depth),
         ]
         .into_iter()
         .filter_map(|(on, op)| on.then_some(op))
@@ -242,13 +247,16 @@ pub struct Batch {
     /// empty: the folder of each file
     pub folder: PathBuf,
     pub format: String,
-    pub save: SaveOpt,
+    pub save: SaveOptions,
     pub pattern: String,
-    pub first: i64,
-    pub step: i64,
+    #[serde(alias = "first")]
+    pub first_number: i64,
+    #[serde(alias = "step")]
+    pub number_step: i64,
     pub changes: Changes,
     pub overwrite: bool,
-    pub delete: bool,
+    #[serde(alias = "delete")]
+    pub delete_originals: bool,
     pub keep_date: bool,
 }
 
@@ -258,13 +266,13 @@ impl Default for Batch {
             mode: Mode::Convert,
             folder: PathBuf::new(),
             format: "jpg".into(),
-            save: SaveOpt::default(),
+            save: SaveOptions::default(),
             pattern: "image_###".into(),
-            first: 1,
-            step: 1,
+            first_number: 1,
+            number_step: 1,
             changes: Changes::default(),
             overwrite: false,
-            delete: false,
+            delete_originals: false,
             keep_date: true,
         }
     }
@@ -286,7 +294,7 @@ struct Run {
     count: usize,
     sources: HashSet<PathBuf>,
     /// the names given out already
-    taken: Mutex<HashSet<PathBuf>>,
+    used_names: Mutex<HashSet<PathBuf>>,
 }
 
 /// Equal for two spellings of one file. Windows takes `A.JPG` and `a.jpg` for the same.
@@ -300,8 +308,8 @@ impl Batch {
     pub fn target(&self, file: &Path, doc: Option<&Doc>, size: (u32, u32), index: usize, count: usize) -> PathBuf {
         let mut name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         if self.mode != Mode::Convert {
-            let number = self.first + index as i64 * self.step;
-            let text = fill(&self.pattern, &About { path: file, doc, size, index, count, number });
+            let number = self.first_number + index as i64 * self.number_step;
+            let text = fill_pattern(&self.pattern, &FileFacts { path: file, doc, size, index, count, number });
             // a pattern can make subfolders, but no characters which are not allowed
             name = text.chars().map(|c| if "<>:\"|?*".contains(c) { '-' } else { c }).collect();
         }
@@ -323,13 +331,13 @@ impl Batch {
             rotate,
             count: files.len(),
             sources: files.iter().map(|f| same_file(f)).collect(),
-            taken: Mutex::default(),
+            used_names: Mutex::default(),
         };
         let one = |(i, file): (usize, &PathBuf)| {
             if p.stop.load(Relaxed) {
                 return;
             }
-            let r = self.one(file, i, &run);
+            let r = self.process_file(file, i, &run);
             let line = match r {
                 Ok(to) => format!("{} {} {}", file.display(), egui_phosphor::regular::ARROW_RIGHT, to.display()),
                 Err(e) => {
@@ -350,7 +358,7 @@ impl Batch {
 
     /// The name itself, or with a number behind it when a file or another picture of this run has it.
     fn free_name(&self, file: &Path, plain: PathBuf, run: &Run) -> PathBuf {
-        let mut taken = run.taken.lock().unwrap();
+        let mut taken = run.used_names.lock().unwrap();
         let source = same_file(file);
         let mut to = plain.clone();
         for k in 2.. {
@@ -366,17 +374,17 @@ impl Batch {
                 break;
             }
             let end = plain.extension().unwrap_or_default().to_string_lossy();
-            to = plain.with_file_name(format!("{} ({k}).{end}", stem(&plain)));
+            to = plain.with_file_name(format!("{} ({k}).{end}", file_stem(&plain)));
         }
         to
     }
 
-    fn one(&self, file: &Path, i: usize, run: &Run) -> Result<PathBuf, String> {
+    fn process_file(&self, file: &Path, i: usize, run: &Run) -> Result<PathBuf, String> {
         let needs_size = ["$W", "$H", "$B"].iter().any(|k| self.pattern.contains(k));
         let mut doc =
             if self.mode != Mode::Rename || needs_size { Some(img::load(file, 0, run.rotate)?) } else { None };
         if let Some(d) = doc.as_mut().filter(|_| self.mode != Mode::Rename) {
-            change(d, &run.ops)?;
+            apply_ops(d, &run.ops)?;
         }
         let size = doc.as_ref().map_or((0, 0), |d| d.frames[0].0.dimensions());
         let to = self.free_name(file, self.target(file, doc.as_ref(), size, i, run.count), run);
@@ -391,7 +399,7 @@ impl Batch {
         if let Some(t) = d.modified.filter(|_| self.keep_date) {
             img::set_date(&to, t);
         }
-        if self.delete && same_file(&to) != same_file(file) {
+        if self.delete_originals && same_file(&to) != same_file(file) {
             trash::delete(file).map_err(|e| tf("saved, but the original could not be deleted: {}", &[&e]))?;
         }
         Ok(to)
@@ -399,7 +407,7 @@ impl Batch {
 }
 
 /// Makes the changes to every frame.
-pub fn change(d: &mut Doc, ops: &[Op]) -> Result<(), String> {
+pub fn apply_ops(d: &mut Doc, ops: &[Op]) -> Result<(), String> {
     if !ops.is_empty() {
         for (f, _) in &mut d.frames {
             let i = std::sync::Arc::make_mut(f);
@@ -414,8 +422,8 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn about(path: &Path) -> About<'_> {
-        About { path, doc: None, size: (640, 480), index: 4, count: 12, number: 7 }
+    fn about(path: &Path) -> FileFacts<'_> {
+        FileFacts { path, doc: None, size: (640, 480), index: 4, count: 12, number: 7 }
     }
 
     #[test]
@@ -431,13 +439,13 @@ mod tests {
             ("$T(%Y)", String::new()),
             ("$U(%Q", "x".into()),
         ] {
-            let got = fill(pattern, &about(&p));
+            let got = fill_pattern(pattern, &about(&p));
             if want != "x" {
                 assert_eq!(got, want, "{pattern}");
             }
         }
-        assert_eq!(fill("$U(%Y)", &about(&p)), Local::now().format("%Y").to_string());
-        assert_eq!(fill("$U(%&)", &about(&p)), "%&");
+        assert_eq!(fill_pattern("$U(%Y)", &about(&p)), Local::now().format("%Y").to_string());
+        assert_eq!(fill_pattern("$U(%&)", &about(&p)), "%&");
         assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
     }
 
@@ -445,7 +453,8 @@ mod tests {
         (0..n)
             .map(|i| {
                 let p = dir.join(format!("p{i}.png"));
-                img::save(&[(Arc::new(image::RgbaImage::new(40 + i, 20)), 0)], &p, &SaveOpt::default(), None).unwrap();
+                img::save(&[(Arc::new(image::RgbaImage::new(40 + i, 20)), 0)], &p, &SaveOptions::default(), None)
+                    .unwrap();
                 p
             })
             .collect()
@@ -458,7 +467,7 @@ mod tests {
         let mut b = Batch { folder: dir.path().join("out/deep"), ..Default::default() };
         b.changes.on = true;
         b.changes.resize = true;
-        b.changes.size = Resize { w: 50.0, percent: true, ..Default::default() };
+        b.changes.size = Resize { width: 50.0, percent: true, ..Default::default() };
         let p = Progress::default();
         b.run(&files, true, &p);
         assert_eq!((p.done.load(Relaxed), p.failed.load(Relaxed)), (5, 0), "{:?}", p.report);
@@ -480,14 +489,14 @@ mod tests {
         let files = [at("a.png"), at("a.jpg"), at("B.JPG")];
         for (f, side) in files.iter().zip([10, 20, 30]) {
             let img = Arc::new(image::RgbaImage::new(side, side));
-            img::save(&[(img, 0)], f, &SaveOpt::default(), None).unwrap();
+            img::save(&[(img, 0)], f, &SaveOptions::default(), None).unwrap();
         }
         // `delete` must not take away what was just saved in the place of the original
-        let mut b = Batch { overwrite: true, delete: true, ..Default::default() };
+        let mut b = Batch { overwrite: true, delete_originals: true, ..Default::default() };
         let p = Progress::default();
         // on Linux B.JPG and B.jpg are two files
         b.run(if cfg!(windows) { &files[1..] } else { &files[1..2] }, true, &p);
-        b.delete = false;
+        b.delete_originals = false;
         b.run(&[files[0].clone(), files[1].clone()], true, &Progress::default());
         assert_eq!(p.failed.load(Relaxed), 0, "{:?}", p.report);
         let side = |n: &str| image::image_dimensions(at(n)).unwrap().0;
@@ -499,7 +508,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut files = pictures(dir.path(), 4);
         files.push(dir.path().join("gone.png"));
-        let b = Batch { mode: Mode::Rename, pattern: "p#".into(), first: 1, overwrite: true, ..Default::default() };
+        let b =
+            Batch { mode: Mode::Rename, pattern: "p#".into(), first_number: 1, overwrite: true, ..Default::default() };
         let p = Progress::default();
         b.run(&files, true, &p);
         assert_eq!(p.failed.load(Relaxed), 1);

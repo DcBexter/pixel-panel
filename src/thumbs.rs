@@ -1,6 +1,6 @@
 //! The overview: folders at the left, small pictures at the right.
 use crate::lang::{tf, tr};
-use crate::{App, Cmd, img, natural, ui};
+use crate::{App, Command, compare_natural, img, ui};
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
-type Small = Result<(image::RgbaImage, (u32, u32)), String>;
+type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
 
 /// Textures kept; those farthest from what is seen go first.
-const KEEP: usize = 1500;
+const MAX_TEXTURES: usize = 1500;
 
 enum Thumb {
     Ready(egui::TextureHandle, (u32, u32)),
@@ -28,17 +28,17 @@ struct Wanted {
     rotate: bool,
     /// in the hands of a thread
     busy: std::collections::HashSet<PathBuf>,
-    end: bool,
+    stop: bool,
 }
 
 struct Workers {
     wanted: Arc<(Mutex<Wanted>, Condvar)>,
-    rx: Receiver<(PathBuf, u32, Small)>,
+    rx: Receiver<(PathBuf, u32, ThumbResult)>,
 }
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        self.wanted.0.lock().unwrap().end = true;
+        self.wanted.0.lock().unwrap().stop = true;
         self.wanted.1.notify_all();
     }
 }
@@ -51,17 +51,17 @@ pub struct Thumbs {
     /// the one the arrow keys start from
     cursor: usize,
     /// to be picked when the list is there
-    pub want: Option<PathBuf>,
-    small: HashMap<PathBuf, Thumb>,
+    pub wanted: Option<PathBuf>,
+    textures: HashMap<PathBuf, Thumb>,
     side: u32,
     workers: Option<Workers>,
-    folders: HashMap<PathBuf, Vec<PathBuf>>,
+    subfolders: HashMap<PathBuf, Vec<PathBuf>>,
     columns: usize,
     reload: bool,
-    scroll: bool,
+    scroll_to_cursor: bool,
     /// the folder shown comes into sight in the tree
-    scroll_tree: bool,
-    enter: bool,
+    scroll_to_folder: bool,
+    open_requested: bool,
 }
 
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
@@ -73,7 +73,7 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .collect();
-    l.sort_by(|a, b| natural(&ui::name(a), &ui::name(b)));
+    l.sort_by(|a, b| compare_natural(&ui::file_name(a), &ui::file_name(b)));
     l
 }
 
@@ -91,22 +91,22 @@ fn hidden(e: &std::fs::DirEntry) -> bool {
 impl Thumbs {
     pub fn open(&mut self, dir: &Path) {
         self.folder = dir.to_path_buf();
-        self.want = None;
+        self.wanted = None;
         self.reload = true;
         self.picked.clear();
         self.cursor = 0;
-        self.scroll = true;
-        self.scroll_tree = true;
+        self.scroll_to_cursor = true;
+        self.scroll_to_folder = true;
     }
 
     pub fn refresh(&mut self) {
-        self.want = self.files.get(self.cursor).cloned();
+        self.wanted = self.files.get(self.cursor).cloned();
         self.reload = true;
-        self.folders.clear();
+        self.subfolders.clear();
     }
 
     pub fn forget(&mut self, p: &Path) {
-        self.small.remove(p);
+        self.textures.remove(p);
     }
 
     pub fn picked(&self) -> Vec<PathBuf> {
@@ -124,8 +124,8 @@ impl Thumbs {
             l.push(tf("Selected: {}", &[&self.picked.len()]));
         }
         if let (1, Some(p)) = (self.picked.len(), self.picked.first().and_then(|&i| self.files.get(i))) {
-            l.push(ui::name(p));
-            if let Some(Thumb::Ready(_, (w, h))) = self.small.get(p) {
+            l.push(ui::file_name(p));
+            if let Some(Thumb::Ready(_, (w, h))) = self.textures.get(p) {
                 l.push(format!("{w} × {h}"));
             }
             l.push(crate::batch::file_size(std::fs::metadata(p).map_or(0, |m| m.len())));
@@ -154,14 +154,14 @@ impl Thumbs {
             Key::Home => 0,
             Key::End => n - 1,
             Key::Enter => {
-                self.enter = true;
+                self.open_requested = true;
                 return true;
             }
             _ => return false,
         }
         .min(n - 1);
         self.pick(to, m.shift, false);
-        self.scroll = true;
+        self.scroll_to_cursor = true;
         true
     }
 
@@ -195,7 +195,7 @@ impl Thumbs {
 fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
     let mut w = wanted.0.lock().unwrap();
     loop {
-        if w.end {
+        if w.stop {
             return None;
         }
         if let Some(p) = w.list.pop() {
@@ -207,9 +207,9 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 }
 
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
-fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, Small)>, ctx: &egui::Context) {
+fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, ThumbResult)>, ctx: &egui::Context) {
     while let Some((p, side, rotate)) = next_job(wanted) {
-        let r = std::panic::catch_unwind(|| img::thumb(&p, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let r = std::panic::catch_unwind(|| img::thumbnail(&p, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
         if tx.send((p.clone(), side, r)).is_err() {
             return;
         }
@@ -226,14 +226,14 @@ impl App {
         }
         if self.thumbs.side != side {
             self.thumbs.side = side;
-            self.thumbs.small.clear();
+            self.thumbs.textures.clear();
         }
         let ctx = self.ctx.clone();
         let mut got: Vec<_> = self.thumbs.workers(&ctx).rx.try_iter().collect();
         for (p, s, r) in got.drain(..).filter(|g| g.1 == side) {
             debug_assert_eq!(s, side);
             let t = Self::thumb_from(&ctx, r);
-            self.thumbs.small.insert(p, t);
+            self.thumbs.textures.insert(p, t);
         }
 
         let mut to = None;
@@ -246,7 +246,7 @@ impl App {
         if let Some(d) = to {
             self.thumbs.open(&d);
         }
-        if std::mem::take(&mut self.thumbs.enter) {
+        if std::mem::take(&mut self.thumbs.open_requested) {
             self.open_picked();
         }
     }
@@ -254,17 +254,17 @@ impl App {
     /// Lists the folder again and picks the wanted picture, or the first one.
     fn reload_thumbs(&mut self) {
         self.thumbs.files = crate::list_folder(&self.thumbs.folder);
-        crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_down);
+        crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_descending);
         let t = &mut self.thumbs;
         t.picked.clear();
-        t.cursor = t.want.take().and_then(|w| t.files.iter().position(|f| *f == w)).unwrap_or(0);
+        t.cursor = t.wanted.take().and_then(|w| t.files.iter().position(|f| *f == w)).unwrap_or(0);
         if !t.files.is_empty() {
             t.picked.insert(t.cursor);
         }
     }
 
     /// The texture of a finished thumbnail, or the mark of a broken one.
-    fn thumb_from(ctx: &egui::Context, r: Small) -> Thumb {
+    fn thumb_from(ctx: &egui::Context, r: ThumbResult) -> Thumb {
         match r {
             Ok((i, size)) => {
                 let c = egui::ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i);
@@ -279,7 +279,7 @@ impl App {
         egui::Panel::left("folders").default_size(240.0).size_range(150.0..=500.0).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for r in crate::sys::roots() {
+                for r in crate::sys::root_folders() {
                     self.folder_row(ui, &r, 0, to);
                 }
             });
@@ -303,7 +303,8 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let slider = egui::Slider::new(&mut self.conf.thumb_size, 80.0..=320.0).step_by(20.0).show_value(false);
-                ui::spoken(ui.add(slider), tr("Size of the thumbnails")).on_hover_text(tr("Size of the thumbnails"));
+                ui::with_spoken_name(ui.add(slider), tr("Size of the thumbnails"))
+                    .on_hover_text(tr("Size of the thumbnails"));
                 let path = RichText::new(self.thumbs.folder.display().to_string()).strong();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(path).truncate())
@@ -315,9 +316,9 @@ impl App {
     fn open_picked(&mut self) {
         let (picked, at) = (self.thumbs.picked(), self.thumbs.cursor);
         if picked.len() > 1 {
-            self.guard(move |app| app.set_list(picked, 0));
+            self.save_changes_then(move |app| app.set_list(picked, 0));
         } else if let Some(p) = self.thumbs.files.get(at).cloned() {
-            self.guard(move |app| app.open(&p));
+            self.save_changes_then(move |app| app.open(&p));
         }
     }
 
@@ -328,11 +329,11 @@ impl App {
         // open at first: the way to the folder shown
         let mut open = ui.data(|d| d.get_temp(id)).unwrap_or(self.thumbs.folder.starts_with(dir) && !here);
         let line = Self::folder_line(ui, dir, depth, here, id, &mut open, to);
-        if here && std::mem::take(&mut self.thumbs.scroll_tree) && !ui.clip_rect().contains_rect(line) {
+        if here && std::mem::take(&mut self.thumbs.scroll_to_folder) && !ui.clip_rect().contains_rect(line) {
             ui.scroll_to_rect(line, Some(egui::Align::Center));
         }
         if open && depth < 40 {
-            let inside = self.thumbs.folders.entry(dir.to_path_buf()).or_insert_with(|| subfolders(dir)).clone();
+            let inside = self.thumbs.subfolders.entry(dir.to_path_buf()).or_insert_with(|| subfolders(dir)).clone();
             for d in inside {
                 self.folder_row(ui, &d, depth + 1, to);
             }
@@ -354,7 +355,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 2.0;
             Self::folder_caret(ui, id, open);
             let sign = if depth == 0 { icon::HARD_DRIVE } else { icon::FOLDER };
-            let label = ui.selectable_label(here, format!("{sign}  {}", ui::name(dir)));
+            let label = ui.selectable_label(here, format!("{sign}  {}", ui::file_name(dir)));
             if label.clicked() {
                 *to = Some(dir.to_path_buf());
             }
@@ -389,7 +390,7 @@ impl App {
         let mut open = false;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut area = egui::ScrollArea::vertical().auto_shrink(false).id_salt(&self.thumbs.folder);
-        if std::mem::take(&mut self.thumbs.scroll) {
+        if std::mem::take(&mut self.thumbs.scroll_to_cursor) {
             // the row with the cursor in sight
             let row = (self.thumbs.cursor / columns) as f32 * cell.y;
             let id = ui.make_persistent_id(&self.thumbs.folder);
@@ -420,8 +421,8 @@ impl App {
                 w.1.notify_all();
             }
         }
-        if self.thumbs.small.len() > KEEP {
-            let around = seen.start.saturating_sub(KEEP / 4)..seen.end + KEEP / 4;
+        if self.thumbs.textures.len() > MAX_TEXTURES {
+            let around = seen.start.saturating_sub(MAX_TEXTURES / 4)..seen.end + MAX_TEXTURES / 4;
             let near: std::collections::HashSet<_> = self
                 .thumbs
                 .files
@@ -430,7 +431,7 @@ impl App {
                 .filter(|(i, _)| around.contains(i))
                 .map(|(_, p)| p.clone())
                 .collect();
-            self.thumbs.small.retain(|p, _| near.contains(p));
+            self.thumbs.textures.retain(|p, _| near.contains(p));
         }
         if open {
             self.open_picked();
@@ -446,7 +447,7 @@ impl App {
         let (back, text) = cell_colors(v, picked, resp.hovered());
         ui.painter().rect_filled(r, 6.0, back);
         let room = Rect::from_min_max(r.min + vec2(5.0, 5.0), pos2(r.right() - 5.0, r.bottom() - 23.0));
-        match self.thumbs.small.get(&path) {
+        match self.thumbs.textures.get(&path) {
             Some(Thumb::Ready(t, _)) => paint_picture(ui, room, t),
             state => {
                 paint_placeholder(ui, room, state.is_some());
@@ -455,7 +456,7 @@ impl App {
                 }
             }
         }
-        let mut job = egui::text::LayoutJob::simple_singleline(ui::name(&path), FontId::proportional(12.0), text);
+        let mut job = egui::text::LayoutJob::simple_singleline(ui::file_name(&path), FontId::proportional(12.0), text);
         job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 8.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.bottom() - 20.0), g, text);
@@ -482,18 +483,18 @@ impl App {
     fn cell_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(220.0);
         if ui.button(tr("Open")).clicked() {
-            self.thumbs.enter = true;
+            self.thumbs.open_requested = true;
             ui.close();
         }
         for (t, c) in [
-            (tr("Slideshow with this list"), Cmd::SlideshowNow),
-            (tr("Convert or rename many …"), Cmd::Batch),
-            (tr("Rename …"), Cmd::Rename),
-            (tr("Move to folder …"), Cmd::MoveTo),
-            (tr("Copy to folder …"), Cmd::CopyTo),
-            (tr("Copy file name"), Cmd::CopyPath),
-            (tr("Show in folder"), Cmd::ShowInFolder),
-            (tr("Delete"), Cmd::Delete),
+            (tr("Slideshow with this list"), Command::SlideshowNow),
+            (tr("Convert or rename many …"), Command::Batch),
+            (tr("Rename …"), Command::Rename),
+            (tr("Move to folder …"), Command::MoveTo),
+            (tr("Copy to folder …"), Command::CopyTo),
+            (tr("Copy file name"), Command::CopyPath),
+            (tr("Show in folder"), Command::ShowInFolder),
+            (tr("Delete"), Command::Delete),
         ] {
             if ui.add_enabled(self.allowed(c), egui::Button::new(t)).clicked() {
                 ui.close();

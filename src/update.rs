@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 const REPO: &str = env!("CARGO_PKG_REPOSITORY");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The program looks by itself every six hours at most.
-const PAUSE: i64 = 6 * 60 * 60;
+const CHECK_INTERVAL: i64 = 6 * 60 * 60;
 /// Given to the new version, which starts while the old one still runs.
-const FLAG: &str = "--updated";
+const UPDATED_FLAG: &str = "--updated";
 /// Where the .deb package puts the program.
-const PACKAGED: &str = "/usr/bin/pixel-panel";
+const PACKAGED_PATH: &str = "/usr/bin/pixel-panel";
 
 /// A version that can be installed on this system.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,7 +36,7 @@ struct Release {
 /// The state kept while the program runs.
 #[derive(Default)]
 pub struct State {
-    begun: bool,
+    started: bool,
     rx: Option<Receiver<Result<Option<String>, String>>>,
 }
 
@@ -49,15 +49,15 @@ fn file_name(packaged: bool) -> &'static str {
 }
 
 fn packaged(exe: &Path) -> bool {
-    cfg!(target_os = "linux") && exe == Path::new(PACKAGED)
+    cfg!(target_os = "linux") && exe == Path::new(PACKAGED_PATH)
 }
 
-fn due(last: i64, now: i64) -> bool {
+fn is_due(last: i64, now: i64) -> bool {
     // a last look in the future means the clock was wrong once
-    !(0..PAUSE).contains(&(now - last))
+    !(0..CHECK_INTERVAL).contains(&(now - last))
 }
 
-fn newer(version: &str, than: &str) -> bool {
+fn is_newer(version: &str, than: &str) -> bool {
     let parts = |v: &str| -> Option<Vec<u32>> {
         let t: Vec<u32> = v.trim_start_matches('v').split('.').map(|t| t.parse().ok()).collect::<Option<_>>()?;
         (t.len() == 3).then_some(t)
@@ -66,7 +66,7 @@ fn newer(version: &str, than: &str) -> bool {
 }
 
 /// The version a release stands for, with the file `name` of it; None when it has no such file.
-fn release(v: &Value, name: &str) -> Option<Release> {
+fn parse_release(v: &Value, name: &str) -> Option<Release> {
     let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
     let file = v["assets"].as_array()?.iter().find(|a| a["name"] == name)?;
     let date = chrono::DateTime::parse_from_rfc3339(v["published_at"].as_str().unwrap_or_default());
@@ -78,7 +78,7 @@ fn release(v: &Value, name: &str) -> Option<Release> {
     })
 }
 
-fn get(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
+fn download(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
     use ureq::tls::{RootCerts, TlsConfig};
     // the system's certificates, or it fails behind virus scanners that read HTTPS
     let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
@@ -102,23 +102,23 @@ fn get(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn github(what: &str) -> Result<Value, String> {
+fn github_api(what: &str) -> Result<Value, String> {
     let url = format!("{}/{what}", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
-    serde_json::from_slice(&get(&url, 1)?).map_err(|e| format!("{} {e}", tr("Unexpected answer from GitHub:")))
+    serde_json::from_slice(&download(&url, 1)?).map_err(|e| format!("{} {e}", tr("Unexpected answer from GitHub:")))
 }
 
 /// The newer version, when there is one.
-fn look() -> Result<Option<String>, String> {
-    let v = github("releases/latest")?;
+fn find_newer_version() -> Result<Option<String>, String> {
+    let v = github_api("releases/latest")?;
     let version = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_string();
-    Ok(newer(&version, VERSION).then_some(version))
+    Ok(is_newer(&version, VERSION).then_some(version))
 }
 
 /// All versions for this system, the newest first.
-fn versions() -> Result<Vec<Release>, String> {
+fn all_versions() -> Result<Vec<Release>, String> {
     let name = file_name(std::env::current_exe().is_ok_and(|e| packaged(&e)));
-    let all = github("releases?per_page=100")?;
-    Ok(all.as_array().into_iter().flatten().filter_map(|v| release(v, name)).collect())
+    let all = github_api("releases?per_page=100")?;
+    Ok(all.as_array().into_iter().flatten().filter_map(|v| parse_release(v, name)).collect())
 }
 
 fn with_ending(p: &Path, ending: &str) -> PathBuf {
@@ -127,7 +127,7 @@ fn with_ending(p: &Path, ending: &str) -> PathBuf {
     n.into()
 }
 
-fn sum_ok(data: &[u8], digest: &str) -> bool {
+fn checksum_matches(data: &[u8], digest: &str) -> bool {
     let is: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
     digest.strip_prefix("sha256:").is_some_and(|want| want.eq_ignore_ascii_case(&is))
 }
@@ -137,13 +137,13 @@ fn install(version: &str) -> Result<PathBuf, String> {
     // asked before the swap: Linux names a replaced program "… (deleted)"
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let packaged = packaged(&exe);
-    let r = release(&github(&format!("releases/tags/v{version}"))?, file_name(packaged))
+    let r = parse_release(&github_api(&format!("releases/tags/v{version}"))?, file_name(packaged))
         .ok_or_else(|| tf("Version {} has no file for this system.", &[&version]))?;
-    let data = get(&r.url, 15)?;
-    if !sum_ok(&data, &r.digest) {
+    let data = download(&r.url, 15)?;
+    if !checksum_matches(&data, &r.digest) {
         return Err(tr("The file loaded is damaged. Nothing was changed.").into());
     }
-    let done = if packaged { install_package(&data) } else { replace(&exe, &data) };
+    let done = if packaged { install_package(&data) } else { replace_program(&exe, &data) };
     done.map_err(|e| format!("{} {e}\n{}", tr("The program cannot be replaced:"), exe.display()))?;
     Ok(exe)
 }
@@ -161,9 +161,9 @@ fn install_package(data: &[u8]) -> io::Result<()> {
     Err(io::Error::other(text.trim().lines().last().unwrap_or("pkexec").to_string()))
 }
 
-fn replace(exe: &Path, data: &[u8]) -> io::Result<()> {
+fn replace_program(exe: &Path, data: &[u8]) -> io::Result<()> {
     let (new, old) = (with_ending(exe, ".neu"), with_ending(exe, ".alt"));
-    let done = unpack(&new, data).and_then(|()| {
+    let done = write_program(&new, data).and_then(|()| {
         // the same rights as before; on Linux running it is one of them
         #[cfg(unix)]
         std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions())?;
@@ -176,7 +176,7 @@ fn replace(exe: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+fn write_program(to: &Path, data: &[u8]) -> io::Result<()> {
     if !data.starts_with(b"MZ") {
         return Err(io::Error::other("not a Windows program"));
     }
@@ -184,7 +184,7 @@ fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+fn write_program(to: &Path, data: &[u8]) -> io::Result<()> {
     let archive = with_ending(to, ".tar.gz");
     std::fs::write(&archive, data)?;
     let out = Command::new("tar").arg("-xzOf").arg(&archive).arg("bin/pixel-panel").output();
@@ -198,14 +198,14 @@ fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
 
 /// Starts the new version. Virus scanners often hold a fresh file for some seconds. If it does not start at all,
 /// the one before comes back, or there would be no program left.
-fn start(exe: &Path) -> Result<(), String> {
-    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| match put_back(exe) {
+fn start_or_restore(exe: &Path) -> Result<(), String> {
+    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| match restore_old_version(exe) {
         Ok(()) => format!("{} ({e})", tr("The version before stays.")),
         Err(b) => format!("{} ({e}; {b})", tr("Please download the program again.")),
     })
 }
 
-fn put_back(exe: &Path) -> io::Result<()> {
+fn restore_old_version(exe: &Path) -> io::Result<()> {
     let old = with_ending(exe, ".alt");
     // without the file before nothing is deleted; the scanner may have taken the new one away already
     std::fs::metadata(&old)?;
@@ -220,7 +220,7 @@ fn put_back(exe: &Path) -> io::Result<()> {
 fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
     let mut last = String::new();
     for _ in 0..tries {
-        match Command::new(exe).arg(FLAG).spawn() {
+        match Command::new(exe).arg(UPDATED_FLAG).spawn() {
             Ok(mut child) => {
                 // if it ends at once with an error, the old window stays open
                 let until = Instant::now() + pause * 3;
@@ -258,21 +258,21 @@ fn clean_up() {
 impl App {
     /// The newer version found last, for the button in the menu bar.
     pub fn update_found(&self) -> Option<&str> {
-        Some(self.conf.update_found.as_str()).filter(|v| newer(v, VERSION))
+        Some(self.conf.update_found.as_str()).filter(|v| is_newer(v, VERSION))
     }
 
     /// Looks for an update once after the start, unseen, and takes in what it found.
     pub fn update_step(&mut self) {
-        if self.shot.is_some() || cfg!(test) {
+        if self.screenshot.is_some() || cfg!(test) {
             return;
         }
-        if !std::mem::replace(&mut self.update.begun, true) {
+        if !std::mem::replace(&mut self.update.started, true) {
             clean_up();
-            if !self.conf.update_off && due(self.conf.update_last, chrono::Utc::now().timestamp()) {
+            if !self.conf.update_off && is_due(self.conf.update_last, chrono::Utc::now().timestamp()) {
                 let ((tx, rx), ctx) = (channel(), self.ctx.clone());
                 self.update.rx = Some(rx);
                 std::thread::spawn(move || {
-                    let _ = tx.send(look());
+                    let _ = tx.send(find_newer_version());
                     ctx.request_repaint();
                 });
             }
@@ -293,13 +293,13 @@ impl App {
     }
 
     pub fn look_for_update(&mut self) {
-        self.spawn(tr("Looking for updates"), || {
-            let r = look();
+        self.run_in_background(tr("Looking for updates"), || {
+            let r = find_newer_version();
             Box::new(move |app| match r {
                 Ok(found) => {
                     app.update_note(found.clone());
                     match found {
-                        Some(v) => app.open_dialog(Fresh(v)),
+                        Some(v) => app.open_dialog(NewVersion(v)),
                         None => {
                             app.message =
                                 Some((tr("Up to date").into(), tf("Version {} is the newest one.", &[&VERSION])))
@@ -312,8 +312,8 @@ impl App {
     }
 
     fn list_versions(&mut self) {
-        self.spawn(tr("Loading the versions"), || {
-            let r = versions();
+        self.run_in_background(tr("Loading the versions"), || {
+            let r = all_versions();
             Box::new(move |app| match r {
                 Ok(v) => app.open_dialog(Versions(v)),
                 Err(e) => app.error(e),
@@ -323,10 +323,10 @@ impl App {
 
     fn update_install(&mut self, version: String) {
         // changes are saved or given up first, because the program starts again
-        self.guard(move |app| {
+        self.save_changes_then(move |app| {
             app.conf.store();
-            app.spawn(tf("Installing version {}", &[&version]), move || {
-                let r = install(&version).and_then(|exe| start(&exe));
+            app.run_in_background(tf("Installing version {}", &[&version]), move || {
+                let r = install(&version).and_then(|exe| start_or_restore(&exe));
                 Box::new(move |app| match r {
                     Ok(()) => app.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     Err(e) => app.error(e),
@@ -336,7 +336,7 @@ impl App {
     }
 
     fn web(&mut self, url: &str) {
-        if self.shot.is_none()
+        if self.screenshot.is_none()
             && let Err(e) = open::that_detached(url)
         {
             self.error(e.to_string());
@@ -345,9 +345,9 @@ impl App {
 }
 
 /// A newer version is there.
-pub struct Fresh(pub String);
+pub struct NewVersion(pub String);
 
-impl Dialog for Fresh {
+impl Dialog for NewVersion {
     fn title(&self) -> String {
         tf("Version {} is here", &[&self.0])
     }
@@ -496,11 +496,16 @@ mod tests {
 
     #[test]
     fn versions_and_pause() {
-        assert!(newer("v1.10.0", "1.9.9") && newer("2.0.0", "1.9.9"));
+        assert!(is_newer("v1.10.0", "1.9.9") && is_newer("2.0.0", "1.9.9"));
         for old in ["v1.0.0", "1.0.1", "v1.0", "abc", "", "v2.0.0-beta.1"] {
-            assert!(!newer(old, "1.0.1"), "{old}");
+            assert!(!is_newer(old, "1.0.1"), "{old}");
         }
-        assert!(due(0, 1_800_000_000) && !due(1000, 1000 + PAUSE - 1) && due(1000, 1000 + PAUSE) && due(2000, 1000));
+        assert!(
+            is_due(0, 1_800_000_000)
+                && !is_due(1000, 1000 + CHECK_INTERVAL - 1)
+                && is_due(1000, 1000 + CHECK_INTERVAL)
+                && is_due(2000, 1000)
+        );
     }
 
     #[test]
@@ -508,24 +513,26 @@ mod tests {
         let v = serde_json::json!({ "tag_name": "v0.3.0", "published_at": "2027-01-02T10:00:00Z", "assets": [
             { "name": "Pixel-Panel.exe", "browser_download_url": "https://x/y", "digest": "sha256:ab", "size": 5 },
         ] });
-        let r = release(&v, "Pixel-Panel.exe").unwrap();
+        let r = parse_release(&v, "Pixel-Panel.exe").unwrap();
         assert_eq!((r.version.as_str(), r.date.as_str()), ("0.3.0", "02.01.2027"));
-        assert_eq!(release(&v, "Pixel-Panel-Linux-amd64.deb"), None);
-        assert_eq!(release(&serde_json::json!({ "message": "Not Found" }), "Pixel-Panel.exe"), None);
+        assert_eq!(parse_release(&v, "Pixel-Panel-Linux-amd64.deb"), None);
+        assert_eq!(parse_release(&serde_json::json!({ "message": "Not Found" }), "Pixel-Panel.exe"), None);
     }
 
     #[test]
     fn only_with_the_right_sum() {
         let want = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert!(sum_ok(b"abc", want));
-        assert!(!sum_ok(b"abd", want) && !sum_ok(b"abc", "") && !sum_ok(b"abc", "sha256:"));
+        assert!(checksum_matches(b"abc", want));
+        assert!(
+            !checksum_matches(b"abd", want) && !checksum_matches(b"abc", "") && !checksum_matches(b"abc", "sha256:")
+        );
     }
 
     #[test]
     fn a_failure_leaves_the_program_alone() {
         let exe = temp("update");
         std::fs::write(&exe, "old").unwrap();
-        assert!(replace(&exe, b"<html>").is_err());
+        assert!(replace_program(&exe, b"<html>").is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         assert!(!with_ending(&exe, ".neu").exists());
         std::fs::remove_file(&exe).unwrap();
@@ -543,13 +550,13 @@ mod tests {
     fn the_version_before_comes_back() {
         let exe = temp("back");
         std::fs::write(&exe, "new").unwrap();
-        assert!(put_back(&exe).is_err() && exe.exists());
+        assert!(restore_old_version(&exe).is_err() && exe.exists());
         for new_there in [true, false] {
             std::fs::write(with_ending(&exe, ".alt"), "old").unwrap();
             if !new_there {
                 std::fs::remove_file(&exe).unwrap();
             }
-            put_back(&exe).unwrap();
+            restore_old_version(&exe).unwrap();
             assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         }
         std::fs::remove_file(&exe).unwrap();
@@ -560,9 +567,9 @@ mod tests {
     fn swapping_keeps_the_old_file() {
         let exe = temp("swap");
         std::fs::write(&exe, "old").unwrap();
-        replace(&exe, b"MZ new").unwrap();
+        replace_program(&exe, b"MZ new").unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ new");
-        put_back(&exe).unwrap();
+        restore_old_version(&exe).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
         std::fs::remove_file(&exe).unwrap();
     }
@@ -578,7 +585,7 @@ mod tests {
         let archive = Command::new("tar").arg("-czC").arg(&dir).arg("bin").output().unwrap().stdout;
         std::fs::write(&exe, "old").unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-        replace(&exe, &archive).unwrap();
+        replace_program(&exe, &archive).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"\x7fELF new");
         assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(&dir).unwrap();

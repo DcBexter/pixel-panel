@@ -27,7 +27,7 @@ fn parse(text: &'static str) -> impl Iterator<Item = (&'static str, &'static str
 }
 
 /// The languages to choose from: code and name.
-pub fn all() -> Vec<(String, String)> {
+pub fn available() -> Vec<(String, String)> {
     let mut list: Vec<_> = BUILT_IN.iter().map(|(c, n, _)| (c.to_string(), n.to_string())).collect();
     for dir in crate::conf::data_dirs("Languages") {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -44,13 +44,13 @@ pub fn all() -> Vec<(String, String)> {
 }
 
 /// The system's language when it is there, otherwise English.
-pub fn system() -> String {
-    let code = sys_locale().get(..2).unwrap_or("en").to_lowercase();
+pub fn system_language() -> String {
+    let code = system_locale().get(..2).unwrap_or("en").to_lowercase();
     if BUILT_IN.iter().any(|(c, ..)| *c == code) { code } else { "en".into() }
 }
 
 #[cfg(windows)]
-fn sys_locale() -> String {
+fn system_locale() -> String {
     use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut b = [0u16; 85];
     // the language Windows is shown in; the format of dates and numbers can be that of another country
@@ -59,14 +59,14 @@ fn sys_locale() -> String {
 }
 
 #[cfg(not(windows))]
-fn sys_locale() -> String {
+fn system_locale() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         .unwrap_or_default()
 }
 
-pub fn set(code: &str) {
+pub fn set_language(code: &str) {
     let built_in = BUILT_IN.iter().find(|(c, ..)| *c == code).map_or("", |(_, _, t)| t);
     let mut texts: Texts = parse(built_in).collect();
     for dir in crate::conf::data_dirs("Languages") {

@@ -1,6 +1,6 @@
 //! The command line: `/convert=…` or `--convert=…`. What needs no window is done here.
-use crate::batch::{self, About, fill};
-use crate::img::{self, SaveOpt};
+use crate::batch::{self, FileFacts, fill_pattern};
+use crate::img::{self, SaveOptions};
 use crate::lang::tf;
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
 use image::RgbaImage;
@@ -36,7 +36,7 @@ pub struct Args {
     /// the files come from a list and not from the folder
     pub listed: bool,
     pub ops: Vec<Op>,
-    pub save: SaveOpt,
+    pub save_options: SaveOptions,
     pub convert: Option<String>,
     pub info: Option<String>,
     pub extract: Option<(PathBuf, String)>,
@@ -50,38 +50,38 @@ pub struct Args {
     pub slideshow: bool,
     pub close_after: bool,
     pub title: Option<String>,
-    pub pos: Option<[f32; 4]>,
+    pub window_rect: Option<[f32; 4]>,
     pub capture: Option<u8>,
     pub paste: bool,
     pub copy: bool,
     pub print: bool,
-    pub wall: Option<u8>,
+    pub wallpaper: Option<u8>,
     pub silent: bool,
     pub exit: bool,
     pub help: bool,
     pub register: Option<bool>,
     pub defaults: bool,
     pub updated: bool,
-    pub shot: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
     /// for pictures of a state of the window
-    pub show: Option<String>,
+    pub show_command: Option<String>,
 }
 
 /// "(1,2,3)" or "1,2,3"
-fn list(v: &str) -> Vec<&str> {
+fn split_list(v: &str) -> Vec<&str> {
     v.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(str::trim).collect()
 }
 
-fn nums<const N: usize>(v: &str) -> Option<[f32; N]> {
+fn parse_numbers<const N: usize>(v: &str) -> Option<[f32; N]> {
     let mut out = [0.0; N];
-    for (i, t) in list(v).iter().take(N).enumerate() {
+    for (i, t) in split_list(v).iter().take(N).enumerate() {
         out[i] = t.parse().ok()?;
     }
     Some(out)
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { save: SaveOpt { ..Default::default() }, ..Default::default() };
+    let mut a = Args { save_options: SaveOptions { ..Default::default() }, ..Default::default() };
     let mut colors = Colors::NONE;
     let (mut aspect, mut nearest) = (false, false);
     let mut args = args.into_iter();
@@ -89,7 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         // on Linux a slash begins a path
         let opt = arg.strip_prefix("--").or_else(|| arg.strip_prefix('/').filter(|_| cfg!(windows)));
         let Some(opt) = opt else {
-            a.files.extend(wild(Path::new(&arg)));
+            a.files.extend(expand_wildcards(Path::new(&arg)));
             continue;
         };
         let (name, v) = opt.split_once('=').map_or((opt, None), |(n, v)| (n, Some(v)));
@@ -101,12 +101,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "fs" | "one_fs" => a.fullscreen = true,
             "thumbs" => a.thumbs = true,
             "title" => a.title = Some(text()?),
-            "pos" => a.pos = Some(nums(&text()?).ok_or_else(bad)?),
+            "pos" => a.window_rect = Some(parse_numbers(&text()?).ok_or_else(bad)?),
             "slideshow" => {
                 a.slideshow = true;
-                add_list(&mut a, &text()?)?;
+                add_folder_or_list(&mut a, &text()?)?;
             }
-            "filelist" => add_list(&mut a, &text()?)?,
+            "filelist" => add_folder_or_list(&mut a, &text()?)?,
             "file" => a.files.push(text()?.into()),
             "closeslideshow" => a.close_after = true,
             "page" => a.page = (num()? as usize).max(1) - 1,
@@ -114,7 +114,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "info" => a.info = Some(v.unwrap_or_default()),
             "extract" => {
                 let t = text()?;
-                let l = list(&t);
+                let l = split_list(&t);
                 a.extract = Some((l[0].into(), l.get(1).unwrap_or(&"png").to_string()));
             }
             "multitif" => a.multitif = Some(first_and_files(&mut a.files, &text()?).into()),
@@ -125,24 +125,31 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "append" => a.append = Some(text()?.into()),
             "resize" => {
                 let t = text()?;
-                let l = list(&t);
+                let l = split_list(&t);
                 let percent = l.iter().any(|n| n.ends_with('p'));
                 let n =
                     |i: usize| l.get(i).map_or(Ok(0.0), |t| t.trim_end_matches('p').parse::<f32>()).map_err(|_| bad());
-                a.ops.push(Op::Resize(Resize { w: n(0)?, h: n(1)?, percent, keep: false, ..Default::default() }));
+                a.ops.push(Op::Resize(Resize {
+                    width: n(0)?,
+                    height: n(1)?,
+                    percent,
+                    keep_ratio: false,
+                    ..Default::default()
+                }));
             }
-            "resize_long" => a.ops.push(Op::Resize(Resize { w: num()?, side: Side::Long, ..Default::default() })),
-            "resize_short" => a.ops.push(Op::Resize(Resize { w: num()?, side: Side::Short, ..Default::default() })),
+            "resize_long" => a.ops.push(Op::Resize(Resize { width: num()?, side: Side::Long, ..Default::default() })),
+            "resize_short" => a.ops.push(Op::Resize(Resize { width: num()?, side: Side::Short, ..Default::default() })),
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
             "noresample" => nearest = true,
             "crop" => {
-                let [x, y, w, h, c] = nums(&text()?).ok_or_else(bad)?;
+                let [x, y, w, h, c] = parse_numbers(&text()?).ok_or_else(bad)?;
                 a.ops.push(Op::CropAt { size: [w as u32, h as u32], at: [x as i32, y as i32], corner: c as u8 });
             }
-            "canvas" => {
-                a.ops.push(Op::Canvas { add: nums(&text()?).ok_or_else(bad)?.map(|n: f32| n as i32), back: [255; 4] })
-            }
+            "canvas" => a.ops.push(Op::Canvas {
+                add: parse_numbers(&text()?).ok_or_else(bad)?.map(|n: f32| n as i32),
+                back: [255; 4],
+            }),
             "autocrop" => a.ops.push(Op::Trim(8)),
             "rotate_r" => a.ops.push(Op::Right),
             "rotate_l" => a.ops.push(Op::Left),
@@ -153,10 +160,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "invert" => a.ops.push(Op::Negative(None)),
             "auto" => a.ops.push(Op::Auto),
             "swap_bw" => a.ops.push(Op::Negative(None)),
-            "bright" => colors.bright = num()? as i32,
+            "bright" => colors.brightness = num()? as i32,
             "contrast" => colors.contrast = num()? as i32,
             "gamma" => colors.gamma = num()?,
-            "saturation" => colors.sat = num()? as i32,
+            "saturation" => colors.saturation = num()? as i32,
             "sharpen" => a.ops.push(Op::Effect(Effect::Sharpen, num()? as i32)),
             "blur" => a.ops.push(Op::Effect(Effect::Blur, num()? as i32)),
             "effect" => {
@@ -171,15 +178,15 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     a.ops.push(Op::Depth { colors: 1 << b, dither: true, gray: false });
                 }
             }
-            "jpgq" => a.save.quality = num()? as u8,
-            "tifc" => a.save.tiff = num()? as u8,
-            "dpi" => a.save.dpi = num()? as u16,
-            "keepdate" => a.save.keep_date = true,
+            "jpgq" => a.save_options.quality = num()? as u8,
+            "tifc" => a.save_options.tiff_packing = num()? as u8,
+            "dpi" => a.save_options.dpi = num()? as u16,
+            "keepdate" => a.save_options.keep_date = true,
             "capture" => a.capture = Some(v.as_deref().unwrap_or("0").parse().map_err(|_| bad())?),
             "clippaste" => a.paste = true,
             "clipcopy" => a.copy = true,
             "print" => a.print = true,
-            "wall" => a.wall = Some(num()? as u8),
+            "wall" => a.wallpaper = Some(num()? as u8),
             "silent" => a.silent = true,
             "cmdexit" | "killmesoftly" => a.exit = true,
             "one" => {}
@@ -188,8 +195,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "unregister" => a.register = Some(false),
             "defaults" => a.defaults = true,
             "updated" => a.updated = true,
-            "screenshot" => a.shot = Some(v.or_else(|| args.next()).ok_or_else(bad)?.into()),
-            "show" => a.show = v,
+            "screenshot" => a.screenshot = Some(v.or_else(|| args.next()).ok_or_else(bad)?.into()),
+            "show" => a.show_command = v,
             // a file from the root folder, e.g. "/picture.jpg"
             _ if Path::new(&arg).exists() => a.files.push(arg.into()),
             _ => return Err(bad()),
@@ -201,7 +208,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let filter = if nearest { Filter::Nearest } else { Filter::Lanczos };
     for o in &mut a.ops {
         if let Op::Resize(r) = o {
-            r.keep |= aspect;
+            r.keep_ratio |= aspect;
             r.filter = filter;
         }
     }
@@ -210,13 +217,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 
 /// "(first,file,file…)": adds the files and returns the first.
 fn first_and_files(files: &mut Vec<PathBuf>, v: &str) -> String {
-    let l = list(v);
-    files.extend(l[1..].iter().flat_map(|f| wild(Path::new(f))));
+    let l = split_list(v);
+    files.extend(l[1..].iter().flat_map(|f| expand_wildcards(Path::new(f))));
     l[0].to_string()
 }
 
 /// Files for `*.jpg`; Windows leaves that to the program.
-fn wild(p: &Path) -> Vec<PathBuf> {
+fn expand_wildcards(p: &Path) -> Vec<PathBuf> {
     let name = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
     // on Linux a name can have these characters itself
     if !name.contains(['*', '?']) || p.exists() {
@@ -230,7 +237,7 @@ fn wild(p: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|f| {
             f.is_file()
-                && matches(
+                && matches_wildcard(
                     name.as_bytes(),
                     f.file_name().unwrap_or_default().to_string_lossy().to_lowercase().as_bytes(),
                 )
@@ -240,18 +247,18 @@ fn wild(p: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn matches(p: &[u8], t: &[u8]) -> bool {
+fn matches_wildcard(p: &[u8], t: &[u8]) -> bool {
     match (p.first(), t.first()) {
-        (Some(b'*'), _) => matches(&p[1..], t) || (!t.is_empty() && matches(p, &t[1..])),
-        (Some(b'?'), Some(_)) => matches(&p[1..], &t[1..]),
-        (Some(a), Some(b)) => a == b && matches(&p[1..], &t[1..]),
+        (Some(b'*'), _) => matches_wildcard(&p[1..], t) || (!t.is_empty() && matches_wildcard(p, &t[1..])),
+        (Some(b'?'), Some(_)) => matches_wildcard(&p[1..], &t[1..]),
+        (Some(a), Some(b)) => a == b && matches_wildcard(&p[1..], &t[1..]),
         (None, None) => true,
         _ => false,
     }
 }
 
 /// A folder, or a text file with one name in each line.
-fn add_list(a: &mut Args, v: &str) -> Result<(), String> {
+fn add_folder_or_list(a: &mut Args, v: &str) -> Result<(), String> {
     let p = Path::new(v);
     if p.is_dir() {
         a.files.push(p.into());
@@ -261,12 +268,12 @@ fn add_list(a: &mut Args, v: &str) -> Result<(), String> {
         a.files.push(p.into());
         return Ok(());
     }
-    a.files.extend(read_list(p).map_err(|e| format!("{v}: {e}"))?);
+    a.files.extend(read_file_list(p).map_err(|e| format!("{v}: {e}"))?);
     a.listed = true;
     Ok(())
 }
 
-pub fn read_list(p: &Path) -> std::io::Result<Vec<PathBuf>> {
+pub fn read_file_list(p: &Path) -> std::io::Result<Vec<PathBuf>> {
     let data = std::fs::read(p)?;
     let text = if data.starts_with(&[0xff, 0xfe]) {
         String::from_utf16_lossy(
@@ -280,7 +287,7 @@ pub fn read_list(p: &Path) -> std::io::Result<Vec<PathBuf>> {
 }
 
 impl Args {
-    fn headless(&self) -> bool {
+    fn needs_no_window(&self) -> bool {
         self.convert.is_some()
             || self.info.is_some()
             || self.extract.is_some()
@@ -296,12 +303,12 @@ impl Args {
             return Some(0);
         }
         if let Some(on) = self.register {
-            return Some(done(self.silent, if on { crate::sys::register() } else { crate::sys::unregister() }));
+            return Some(exit_code(self.silent, if on { crate::sys::register() } else { crate::sys::unregister() }));
         }
         if self.defaults {
-            return Some(done(self.silent, crate::sys::choose_defaults()));
+            return Some(exit_code(self.silent, crate::sys::choose_defaults()));
         }
-        if !self.headless() {
+        if !self.needs_no_window() {
             return None;
         }
         let files: Vec<PathBuf> =
@@ -311,13 +318,13 @@ impl Args {
         let (mut code, found) = self.run_all(&files, &job);
         match self.write_pages(found.pages) {
             Ok(c) => code = code.max(c),
-            Err(e) => return Some(done(self.silent, Err(e))),
+            Err(e) => return Some(exit_code(self.silent, Err(e))),
         }
         match self.info.as_deref() {
             Some("") => println!("{}", found.infos),
             Some(p) => {
                 let written = std::fs::write(p, found.infos).map_err(|e| format!("{p}: {e}"));
-                code = code.max(done(self.silent, written));
+                code = code.max(exit_code(self.silent, written));
             }
             None => {}
         }
@@ -331,28 +338,28 @@ impl Args {
             let Some(to) = to else { continue };
             let mut pages = Vec::new();
             if append && to.exists() {
-                pages = img::load(to, 0, false).and_then(|d| all_pages(d, false))?;
+                pages = img::load(to, 0, false).and_then(|d| load_all_pages(d, false))?;
             }
             pages.append(&mut collected);
-            code = code.max(done(self.silent, img::save(&pages, to, &self.save, None)) * 2);
+            code = code.max(exit_code(self.silent, img::save(&pages, to, &self.save_options, None)) * 2);
         }
         Ok(code)
     }
 
     /// Goes through all pictures, or through the one made from them. Returns the exit code.
-    fn run_all(&self, files: &[PathBuf], job: &Job) -> (i32, Found) {
-        let mut all = Found::default();
+    fn run_all(&self, files: &[PathBuf], job: &Job) -> (i32, Collected) {
+        let mut all = Collected::default();
         let mut code = 0;
-        let mut take = |result: Result<Found, (i32, String)>| match result {
+        let mut take = |result: Result<Collected, (i32, String)>| match result {
             Ok(mut found) => {
                 all.pages.append(&mut found.pages);
                 all.infos += &found.infos;
             }
-            Err((worse, text)) => code = code.max(done(self.silent, Err(text)) * worse),
+            Err((worse, text)) => code = code.max(exit_code(self.silent, Err(text)) * worse),
         };
         if let Some(down) = self.panorama {
-            let joined = join(files, down, job.rotate);
-            take(joined.and_then(|img| self.run_one(0, picture(img, "panorama"), job)).map_err(|e| (1, e)));
+            let joined = load_and_join(files, down, job.rotate);
+            take(joined.and_then(|img| self.run_one(0, doc_without_file(img, "panorama"), job)).map_err(|e| (1, e)));
             return (code, all);
         }
         let run = |(i, file): (usize, &PathBuf)| {
@@ -366,26 +373,26 @@ impl Args {
     }
 
     /// Everything that is asked for one picture; `i` is its place in the list.
-    fn run_one(&self, i: usize, mut d: img::Doc, job: &Job) -> Result<Found, String> {
-        let mut found = Found::default();
-        batch::change(&mut d, &self.ops)?;
+    fn run_one(&self, i: usize, mut d: img::Doc, job: &Job) -> Result<Collected, String> {
+        let mut found = Collected::default();
+        batch::apply_ops(&mut d, &self.ops)?;
         if let Some(pattern) = &self.convert {
             self.convert_to(pattern, i, &d, job)?;
         }
         if self.info.is_some() {
-            found.infos = about(&d);
+            found.infos = describe_picture(&d);
         }
         if let Some((dir, end)) = &self.extract {
             self.extract_to(dir, end, &d, job.rotate)?;
         }
         if self.multitif.is_some() || self.append.is_some() {
-            found.pages = all_pages(d, job.rotate)?;
+            found.pages = load_all_pages(d, job.rotate)?;
         }
         Ok(found)
     }
 
     fn convert_to(&self, pattern: &str, i: usize, d: &img::Doc, job: &Job) -> Result<(), String> {
-        let mut to = PathBuf::from(fill(pattern, &About::doc(d, i, job.count, i as i64 + 1)));
+        let mut to = PathBuf::from(fill_pattern(pattern, &FileFacts::of_doc(d, i, job.count, i as i64 + 1)));
         if to.extension().is_none() {
             to.set_extension("png");
         }
@@ -399,7 +406,7 @@ impl Args {
         if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        img::save(&d.frames, &to, &self.save, d.exif.as_deref())
+        img::save(&d.frames, &to, &self.save_options, d.exif.as_deref())
     }
 
     fn extract_to(&self, dir: &Path, end: &str, d: &img::Doc, rotate: bool) -> Result<(), String> {
@@ -408,7 +415,7 @@ impl Args {
         for page in 0..d.pages.max(d.frames.len()) {
             let frame =
                 if d.pages > 1 { img::load(&d.path, page, rotate)?.frames[0].clone() } else { d.frames[page].clone() };
-            img::save(&[frame], &dir.join(format!("{stem}_{:03}.{end}", page + 1)), &self.save, None)?;
+            img::save(&[frame], &dir.join(format!("{stem}_{:03}.{end}", page + 1)), &self.save_options, None)?;
         }
         Ok(())
     }
@@ -424,12 +431,12 @@ struct Job {
 
 /// What is collected from the pictures before it is written.
 #[derive(Default)]
-struct Found {
+struct Collected {
     pages: crate::Frames,
     infos: String,
 }
 
-fn about(d: &img::Doc) -> String {
+fn describe_picture(d: &img::Doc) -> String {
     let (w, h) = d.frames[0].0.dimensions();
     let pages = d.pages.max(d.frames.len());
     format!(
@@ -441,7 +448,7 @@ fn about(d: &img::Doc) -> String {
     )
 }
 
-fn done(silent: bool, r: Result<(), String>) -> i32 {
+fn exit_code(silent: bool, r: Result<(), String>) -> i32 {
     if let Err(e) = r {
         if !silent {
             eprintln!("{e}");
@@ -452,14 +459,14 @@ fn done(silent: bool, r: Result<(), String>) -> i32 {
 }
 
 /// All pages of a file with several.
-pub fn all_pages(d: img::Doc, rotate: bool) -> Result<crate::Frames, String> {
+pub fn load_all_pages(d: img::Doc, rotate: bool) -> Result<crate::Frames, String> {
     if d.pages < 2 {
         return Ok(d.frames);
     }
     (0..d.pages).map(|p| Ok(img::load(&d.path, p, rotate)?.frames.swap_remove(0))).collect()
 }
 
-pub fn join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, String> {
+pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, String> {
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
         .map(|f| Ok((*img::load(f, 0, rotate).map_err(|e| format!("{}: {e}", f.display()))?.frames[0].0).clone()))
@@ -468,7 +475,7 @@ pub fn join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, St
 }
 
 /// A picture that is in no file yet.
-pub fn picture(i: RgbaImage, name: &str) -> img::Doc {
+pub fn doc_without_file(i: RgbaImage, name: &str) -> img::Doc {
     img::Doc {
         path: name.into(),
         bytes: 0,
@@ -494,11 +501,16 @@ mod tests {
     #[test]
     fn options() {
         let a = p(&["a.jpg", "--resize=(800,600)", "--aspectratio", "--gray", "--jpgq=95", "--convert=out/*.png"]);
-        assert_eq!((a.files.len(), a.ops.len(), a.save.quality, a.convert.as_deref()), (1, 2, 95, Some("out/*.png")));
-        assert!(matches!(&a.ops[0], Op::Resize(r) if r.keep && r.w == 800.0 && !r.percent));
-        assert!(matches!(&p(&["--resize=(50p,25p)"]).ops[0], Op::Resize(r) if r.percent && r.h == 25.0 && !r.keep));
+        assert_eq!(
+            (a.files.len(), a.ops.len(), a.save_options.quality, a.convert.as_deref()),
+            (1, 2, 95, Some("out/*.png"))
+        );
+        assert!(matches!(&a.ops[0], Op::Resize(r) if r.keep_ratio && r.width == 800.0 && !r.percent));
+        assert!(
+            matches!(&p(&["--resize=(50p,25p)"]).ops[0], Op::Resize(r) if r.percent && r.height == 25.0 && !r.keep_ratio)
+        );
         assert!(matches!(&p(&["--crop=(1,2,30,40,3)"]).ops[0], Op::CropAt { size: [30, 40], at: [1, 2], corner: 3 }));
-        assert_eq!(p(&["--screenshot", "x.png"]).shot, Some("x.png".into()));
+        assert_eq!(p(&["--screenshot", "x.png"]).screenshot, Some("x.png".into()));
         assert_eq!(p(&["--page=3"]).page, 2);
         assert!(parse(["--nonsense".to_string()]).is_err() && parse(["--resize=(a,b)".to_string()]).is_err());
         #[cfg(windows)]
@@ -507,8 +519,12 @@ mod tests {
 
     #[test]
     fn wildcards() {
-        assert!(matches(b"*.jpg", b"a.b.jpg") && matches(b"im?_*", b"img_") && matches(b"*", b""));
-        assert!(!matches(b"*.jpg", b"a.jpeg") && !matches(b"?", b""));
+        assert!(
+            matches_wildcard(b"*.jpg", b"a.b.jpg")
+                && matches_wildcard(b"im?_*", b"img_")
+                && matches_wildcard(b"*", b"")
+        );
+        assert!(!matches_wildcard(b"*.jpg", b"a.jpeg") && !matches_wildcard(b"?", b""));
     }
 
     #[test]
@@ -516,7 +532,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = |n: &str| dir.path().join(n);
         for (n, s) in [("a.png", 30), ("b.png", 40)] {
-            img::save(&[(Arc::new(RgbaImage::new(s, 20)), 0)], &at(n), &SaveOpt::default(), None).unwrap();
+            img::save(&[(Arc::new(RgbaImage::new(s, 20)), 0)], &at(n), &SaveOptions::default(), None).unwrap();
         }
         let opt = |name: &str, v: String| format!("--{name}={v}");
         let run = |args: Vec<String>| parse(args).unwrap().run(true);
@@ -533,7 +549,7 @@ mod tests {
         assert_eq!(run(vec!["gone.png".into(), "--silent".into(), opt("info", format!("{d}/i.txt"))]), Some(1));
         assert_eq!(run(vec!["a.png".into()]), None);
         // a.png would replace a.jpg before that one is read
-        img::save(&[(Arc::new(RgbaImage::new(50, 20)), 0)], &at("a.jpg"), &SaveOpt::default(), None).unwrap();
+        img::save(&[(Arc::new(RgbaImage::new(50, 20)), 0)], &at("a.jpg"), &SaveOptions::default(), None).unwrap();
         let both = ["a.png", "a.jpg"].map(|n| at(n).display().to_string());
         let code = run([both.to_vec(), vec!["--silent".into(), opt("convert", format!("{d}/*.jpg"))]].concat());
         assert_eq!((code, image::image_dimensions(at("a.jpg")).unwrap()), (Some(2), (50, 20)));
