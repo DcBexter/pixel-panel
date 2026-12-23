@@ -2182,12 +2182,13 @@ impl Dialog for Types {
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         ui.label(if cfg!(windows) {
-            tr("Windows lets only you choose the default program. The button opens its settings at the right place; there one click is enough for all types.")
+            tr("Windows lets only you choose the default program, and only one type at a time. The button opens its settings at the right place. For most pictures .jpg, .jpeg, .png, .gif and .webp are enough.")
         } else {
             tr("One click makes Pixel Panel the default program for all these types.")
         });
         ui.add_space(4.0);
-        if main_button(ui, tr("Make it the default for all"))
+        let all = if cfg!(windows) { tr("Open the Windows settings") } else { tr("Make it the default for all") };
+        if main_button(ui, all)
             && let Err(e) = sys::choose_defaults()
         {
             app.error(e);

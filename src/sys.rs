@@ -70,8 +70,7 @@ mod os {
         HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        ASSOCSTR_EXECUTABLE, AssocQueryStringW, OAIF_ALLOW_REGISTRATION, OAIF_FORCE_REGISTRATION, OAIF_REGISTER_EXT,
-        OPENASINFO, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHOpenWithDialog, ShellExecuteW,
+        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -180,28 +179,15 @@ mod os {
         r == 0 && exe().is_ok_and(|e| e.eq_ignore_ascii_case(&found))
     }
 
-    /// The page of the settings for this program: Windows 11 has one button there for all types.
+    /// The page of the settings for this program. Windows has a button for all types there only for browsers.
     pub fn choose_defaults() -> Result<(), String> {
         register()?;
         open::that_detached("ms-settings:defaultapps?registeredAppUser=Pixel%20Panel").map_err(|e| e.to_string())
     }
 
-    /// The window "How do you want to open this file?", which can also set the default for one type.
-    pub fn make_default(ending: &str) -> Result<(), String> {
-        register()?;
-        let file = std::env::temp_dir().join(format!("{NAME}.{ending}"));
-        let dot = [(std::sync::Arc::new(RgbaImage::new(1, 1)), 0)];
-        let data = crate::img::encode(&dot, ending, &Default::default(), None).unwrap_or_default();
-        std::fs::write(&file, data).map_err(|e| e.to_string())?;
-        let path = wide(&file.display().to_string());
-        let info = OPENASINFO {
-            pcszFile: path.as_ptr(),
-            pcszClass: null(),
-            oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_FORCE_REGISTRATION,
-        };
-        let r = unsafe { SHOpenWithDialog(null_mut(), &info) };
-        // closing the window without a choice is no error
-        if r < 0 && r != 0x8007_04C7_u32 as i32 { Err(format!("SHOpenWithDialog {r:#x}")) } else { Ok(()) }
+    /// The same page: SHOpenWithDialog only tells the person to go there when it is to set a default.
+    pub fn make_default(_ending: &str) -> Result<(), String> {
+        choose_defaults()
     }
 
     pub fn wallpaper_now() -> Option<PathBuf> {
