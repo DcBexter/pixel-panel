@@ -14,6 +14,7 @@ for plugin in svg effects; do
   install -Dm644 "$from/libpixel_panel_$plugin.so" "$root/usr/lib/pixel-panel/Plugins/libpixel_panel_$plugin.so"
 done
 install -Dm644 packaging/icon.png "$root/usr/share/icons/hicolor/256x256/apps/pixel-panel.png"
+install -Dm644 packaging/icon.svg "$root/usr/share/icons/hicolor/scalable/apps/pixel-panel.svg"
 install -Dm644 packaging/pixel-panel.desktop "$root/usr/share/applications/pixel-panel.desktop"
 install -Dm644 LICENSE "$root/usr/share/doc/pixel-panel/copyright"
 install -Dm644 target/LIZENZEN.txt "$root/usr/share/doc/pixel-panel/LIZENZEN.txt"

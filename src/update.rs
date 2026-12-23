@@ -408,19 +408,7 @@ impl Dialog for Versions {
 }
 
 /// The window about the program.
-#[derive(Default)]
-pub struct About(Option<egui::TextureHandle>);
-
-impl About {
-    fn icon(&mut self, ctx: &egui::Context) -> egui::TextureId {
-        let load = || {
-            let png = image::load_from_memory(crate::ICON).unwrap_or_default().to_rgba8();
-            let size = [png.width() as usize, png.height() as usize];
-            ctx.load_texture("about", egui::ColorImage::from_rgba_unmultiplied(size, &png), Default::default())
-        };
-        self.0.get_or_insert_with(load).id()
-    }
-}
+pub struct About;
 
 impl Dialog for About {
     fn title(&self) -> String {
@@ -433,7 +421,7 @@ impl Dialog for About {
 
     fn show(&mut self, app: &mut App, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new((self.icon(ui.ctx()), vec2(64.0, 64.0))).alt_text(sys::NAME));
+            ui.add(egui::Image::new((app.logo(), vec2(64.0, 64.0))).alt_text(sys::NAME));
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.add_space(8.0);
