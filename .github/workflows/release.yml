@@ -124,8 +124,10 @@ jobs:
           apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
           try ubuntu:22.04 "$apt" 'apt-get remove -qy pixel-panel'
           try debian:12 "$apt" 'apt-get remove -qy pixel-panel'
-          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' 'dnf remove -qy pixel-panel'
-          try opensuse/tumbleweed 'zypper -qn install --recommends --allow-unsigned-rpm xvfb-run /p/*.rpm' 'zypper -qn remove pixel-panel'
+          # derselbe Aufruf wie in src/update.rs
+          update='rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm'
+          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' "$update; dnf remove -qy pixel-panel"
+          try opensuse/tumbleweed 'zypper -qn install --recommends --allow-unsigned-rpm xvfb-run /p/*.rpm' "$update; zypper -qn remove pixel-panel"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

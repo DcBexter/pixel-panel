@@ -175,7 +175,8 @@ fn install_package(kind: Kind, data: &[u8]) -> io::Result<()> {
     let file = folder.path().join(kind.file_name());
     std::fs::write(&file, data)?;
     let command: &[&str] = match kind {
-        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs"],
+        // Fedora refuses packages without a signature; the checksum from GitHub was compared before
+        Kind::Rpm => &["rpm", "-U", "--oldpackage", "--replacepkgs", "--nosignature"],
         _ => &["apt-get", "install", "-y", "--allow-downgrades"],
     };
     let out = Command::new("pkexec").args(command).arg(&file).output()?;
