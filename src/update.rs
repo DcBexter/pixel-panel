@@ -98,7 +98,7 @@ fn parse_release(release: &Value, name: &str) -> Option<Release> {
     })
 }
 
-fn download(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
+pub fn download(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
     use ureq::tls::{RootCerts, TlsConfig};
     // the system's certificates, or it fails behind virus scanners that read HTTPS
     let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
@@ -148,7 +148,7 @@ fn with_ending(path: &Path, ending: &str) -> PathBuf {
     combined.into()
 }
 
-fn checksum_matches(data: &[u8], digest: &str) -> bool {
+pub fn checksum_matches(data: &[u8], digest: &str) -> bool {
     let actual: String = Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect();
     digest.strip_prefix("sha256:").is_some_and(|want| want.eq_ignore_ascii_case(&actual))
 }

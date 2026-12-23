@@ -52,11 +52,11 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
-- **Video und Ton** spielt das System ab. Fehlt Windows dafür eine Erweiterung, zeigt das Programm einen Knopf zur passenden Seite im Microsoft Store. Bei vielen Handyvideos sind das die „HEVC-Videoerweiterungen“ (knapp 1 €). Linux braucht `libmpv`.
+- **Video und Ton** spielt das System ab. Kann Windows eine Datei nicht abspielen, etwa ein Handyvideo in HEVC, bietet das Programm an, das kostenlose `libmpv` vom [mpv-Projekt](https://github.com/mpv-player/mpv) zu laden (53 MB, liegt danach im Ordner der Einstellungen). Für HEVC, AV1, VP9, MPEG-2 und Ogg führt ein zweiter Knopf zur Erweiterung im Microsoft Store. Linux braucht `libmpv` aus der Paketverwaltung.
 - **Scannen** steht unter **Datei → Scannen**, mehrere Seiten lassen sich als eine TIFF-Datei speichern. Linux braucht `scanimage` (SANE) und nimmt den ersten Scanner, eine Seite auf einmal.
 - **Texterkennung** liest das ganze Bild oder die Auswahl, in Windows in den Sprachen, die dort eingerichtet sind. Linux braucht `tesseract` mit der eigenen Sprache, für Deutsch zum Beispiel `tesseract-ocr-deu`.
 - **JPG verlustfrei drehen** ändert nur die Angabe in der Datei, wie herum das Foto gehört. Die Bilddaten bleiben unberührt. Sehr alte Programme beachten diese Angabe nicht.
-- **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
+- **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen und, wenn du es willst, `libmpv` zu laden. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, in Fedora mit `sudo dnf remove pixel-panel`, in openSUSE mit `sudo zypper remove pixel-panel`. Ohne Installation: `pixel-panel --unregister` nimmt die Dateitypen zurück, danach die Programmdatei löschen.
 - **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.
 

@@ -269,15 +269,20 @@ fn a_jpg_file_is_turned_from_the_keys() {
     assert_eq!((rig.size(), rig.app().dirty), ((32, 64), false));
 }
 
+/// A second of silence as a WAV file.
+pub fn silence() -> Vec<u8> {
+    let mut wav =
+        b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
+    wav.resize(wav.len() + 8000, 128);
+    wav
+}
+
 /// A server plays nothing. There the message takes the place of the sound, and everything else is the same.
 #[test]
 fn a_sound_between_pictures() {
     let mut rig = Rig::new(2);
     let (sound, moved) = (rig.file("p1a.wav"), rig.file("p3.wav"));
-    let mut wav =
-        b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
-    wav.resize(wav.len() + 8000, 128);
-    std::fs::write(&sound, wav).unwrap();
+    std::fs::write(&sound, silence()).unwrap();
     rig.key(NONE, Key::F5);
     rig.wait(|app| app.files.len() == 3);
     rig.key(NONE, Key::Space);

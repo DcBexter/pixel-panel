@@ -162,6 +162,8 @@ pub struct App {
     pub released: Option<PathBuf>,
     /// where to get what Windows lacks for the file that could not be played
     pub extension: Option<media::Extension>,
+    /// Windows cannot play the file, but something else may
+    pub unplayable: bool,
     /// there while the person draws
     pub paint: Option<paint::Paint>,
     pub undo: Vec<Frames>,
@@ -416,6 +418,7 @@ impl App {
             player: None,
             released: None,
             extension: None,
+            unplayable: false,
             paint: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -784,6 +787,7 @@ impl App {
         self.doc = None;
         self.player = None;
         self.extension = None;
+        self.unplayable = false;
         self.frames.clear();
         self.undo.clear();
         self.redo.clear();
