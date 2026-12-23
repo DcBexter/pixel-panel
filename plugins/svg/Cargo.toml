@@ -1,0 +1,13 @@
+[package]
+name = "pixel-panel-svg"
+version = "0.1.0"
+edition = "2024"
+description = "Pixel Panel plugin: opens SVG drawings"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flate2 = "1"
+resvg = "0.51"

@@ -1,0 +1,9 @@
+[package]
+name = "pixel-panel-effects"
+version = "0.1.0"
+edition = "2024"
+description = "Pixel Panel plugin: a few more effects, and the example to copy for your own"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]

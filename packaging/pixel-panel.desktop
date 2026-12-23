@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Pixel Panel
+GenericName=Image Viewer
+GenericName[de]=Bildbetrachter
+Comment=Fast picture viewer, editor and converter
+Comment[de]=Schneller Bildbetrachter, Bearbeiter und Umwandler
+Exec=pixel-panel %F
+Icon=pixel-panel
+Categories=Graphics;Viewer;RasterGraphics;2DGraphics;
+Terminal=false
+MimeType=image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/x-tga;image/x-dds;image/x-exr;image/vnd.radiance;image/qoi;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/svg+xml;

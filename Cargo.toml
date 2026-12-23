@@ -1,0 +1,75 @@
+[package]
+name = "pixel-panel"
+version = "0.1.0"
+edition = "2024"
+description = "Fast picture viewer, editor and converter"
+license = "MIT"
+repository = "https://github.com/DcBexter/pixel-panel"
+default-run = "pixel-panel"
+
+[workspace]
+members = ["plugins/svg", "plugins/effects"]
+default-members = [".", "plugins/svg", "plugins/effects"]
+
+[dependencies]
+ab_glyph = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+color_quant = "2"
+eframe = "0.38.1"
+egui-phosphor = "0.15"
+fast_image_resize = { version = "6.2", features = ["rayon"] }
+image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+kamadak-exif = "0.6"
+libloading = "0.9"
+moxcms = "0.9"
+open = "5"
+rayon = "1"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+tiff = "0.11"
+trash = "5"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"
+
+[package.metadata.winresource]
+ProductName = "Pixel Panel"
+FileDescription = "Pixel Panel"
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
+
+# the libraries stay fast while developing: decoding a photo without it takes seconds
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+# compiling the tests is most of the waiting
+[profile.test]
+opt-level = 0
+
+[profile.release]
+lto = "thin"
+strip = true

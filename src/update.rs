@@ -1,0 +1,598 @@
+//! Updates from the GitHub releases: look for one, check it, swap the program file and start the new one. Any older
+//! version is put back the same way. The window about the program is here too.
+use crate::dialogs::Dialog;
+use crate::lang::{tf, tr};
+use crate::ui::{button, main_button};
+use crate::{App, sys};
+use eframe::egui::{self, RichText, vec2};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// `https://github.com/<owner>/<repo>`
+const REPO: &str = env!("CARGO_PKG_REPOSITORY");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The program looks by itself every six hours at most.
+const PAUSE: i64 = 6 * 60 * 60;
+/// Given to the new version, which starts while the old one still runs.
+const FLAG: &str = "--updated";
+/// Where the .deb package puts the program.
+const PACKAGED: &str = "/usr/bin/pixel-panel";
+
+/// A version that can be installed on this system.
+#[derive(Clone, Debug, PartialEq)]
+struct Release {
+    version: String,
+    date: String,
+    url: String,
+    /// "sha256:…", which GitHub works out when a file is uploaded
+    digest: String,
+}
+
+/// The state kept while the program runs.
+#[derive(Default)]
+pub struct State {
+    begun: bool,
+    rx: Option<Receiver<Result<Option<String>, String>>>,
+}
+
+fn file_name(packaged: bool) -> &'static str {
+    match () {
+        () if cfg!(windows) => "Pixel-Panel.exe",
+        () if packaged => "Pixel-Panel-Linux-amd64.deb",
+        () => "Pixel-Panel-Linux-x86_64.tar.gz",
+    }
+}
+
+fn packaged(exe: &Path) -> bool {
+    cfg!(target_os = "linux") && exe == Path::new(PACKAGED)
+}
+
+fn due(last: i64, now: i64) -> bool {
+    // a last look in the future means the clock was wrong once
+    !(0..PAUSE).contains(&(now - last))
+}
+
+fn newer(version: &str, than: &str) -> bool {
+    let parts = |v: &str| -> Option<Vec<u32>> {
+        let t: Vec<u32> = v.trim_start_matches('v').split('.').map(|t| t.parse().ok()).collect::<Option<_>>()?;
+        (t.len() == 3).then_some(t)
+    };
+    matches!((parts(version), parts(than)), (Some(a), Some(b)) if a > b)
+}
+
+/// The version a release stands for, with the file `name` of it; None when it has no such file.
+fn release(v: &Value, name: &str) -> Option<Release> {
+    let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+    let file = v["assets"].as_array()?.iter().find(|a| a["name"] == name)?;
+    let date = chrono::DateTime::parse_from_rfc3339(v["published_at"].as_str().unwrap_or_default());
+    Some(Release {
+        version: v["tag_name"].as_str()?.trim_start_matches('v').to_string(),
+        date: date.map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_default(),
+        url: text(file, "browser_download_url"),
+        digest: text(file, "digest"),
+    })
+}
+
+fn get(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
+    use ureq::tls::{RootCerts, TlsConfig};
+    // the system's certificates, or it fails behind virus scanners that read HTTPS
+    let tls = TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .timeout_global(Some(Duration::from_secs(minutes * 60)))
+        .user_agent(concat!("PixelPanel/", env!("CARGO_PKG_VERSION")))
+        .tls_config(tls)
+        .build()
+        .into();
+    let mut answer = agent.get(url).call().map_err(|e| match e {
+        ureq::Error::StatusCode(404) => tr("No version has been published yet.").to_string(),
+        ureq::Error::StatusCode(403 | 429) => {
+            tr("GitHub takes no requests at the moment. Please try again later.").into()
+        }
+        e => format!("{} ({e})", tr("No connection to GitHub. Is the computer connected to the internet?")),
+    })?;
+    let mut data = Vec::new();
+    let mut body = answer.body_mut().with_config().limit(200 << 20).reader();
+    body.read_to_end(&mut data).map_err(|e| format!("{} {e}", tr("The download broke off:")))?;
+    Ok(data)
+}
+
+fn github(what: &str) -> Result<Value, String> {
+    let url = format!("{}/{what}", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
+    serde_json::from_slice(&get(&url, 1)?).map_err(|e| format!("{} {e}", tr("Unexpected answer from GitHub:")))
+}
+
+/// The newer version, when there is one.
+fn look() -> Result<Option<String>, String> {
+    let v = github("releases/latest")?;
+    let version = v["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_string();
+    Ok(newer(&version, VERSION).then_some(version))
+}
+
+/// All versions for this system, the newest first.
+fn versions() -> Result<Vec<Release>, String> {
+    let name = file_name(std::env::current_exe().is_ok_and(|e| packaged(&e)));
+    let all = github("releases?per_page=100")?;
+    Ok(all.as_array().into_iter().flatten().filter_map(|v| release(v, name)).collect())
+}
+
+fn with_ending(p: &Path, ending: &str) -> PathBuf {
+    let mut n = p.as_os_str().to_owned();
+    n.push(ending);
+    n.into()
+}
+
+fn sum_ok(data: &[u8], digest: &str) -> bool {
+    let is: String = Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    digest.strip_prefix("sha256:").is_some_and(|want| want.eq_ignore_ascii_case(&is))
+}
+
+/// Loads the version, checks it and puts it in the place of this program. Returns the file to start.
+fn install(version: &str) -> Result<PathBuf, String> {
+    // asked before the swap: Linux names a replaced program "… (deleted)"
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let packaged = packaged(&exe);
+    let r = release(&github(&format!("releases/tags/v{version}"))?, file_name(packaged))
+        .ok_or_else(|| tf("Version {} has no file for this system.", &[&version]))?;
+    let data = get(&r.url, 15)?;
+    if !sum_ok(&data, &r.digest) {
+        return Err(tr("The file loaded is damaged. Nothing was changed.").into());
+    }
+    let done = if packaged { install_package(&data) } else { replace(&exe, &data) };
+    done.map_err(|e| format!("{} {e}\n{}", tr("The program cannot be replaced:"), exe.display()))?;
+    Ok(exe)
+}
+
+/// The .deb package belongs to the system: its package manager installs it once the person gave the password.
+fn install_package(data: &[u8]) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let deb = dir.path().join("pixel-panel.deb");
+    std::fs::write(&deb, data)?;
+    let out = Command::new("pkexec").args(["apt-get", "install", "-y", "--allow-downgrades"]).arg(&deb).output()?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(text.trim().lines().last().unwrap_or("pkexec").to_string()))
+}
+
+fn replace(exe: &Path, data: &[u8]) -> io::Result<()> {
+    let (new, old) = (with_ending(exe, ".neu"), with_ending(exe, ".alt"));
+    let done = unpack(&new, data).and_then(|()| {
+        // the same rights as before; on Linux running it is one of them
+        #[cfg(unix)]
+        std::fs::set_permissions(&new, std::fs::metadata(exe)?.permissions())?;
+        // Windows lets a running file be renamed, but not overwritten
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(exe, &old)?;
+        std::fs::rename(&new, exe).inspect_err(|_| _ = std::fs::rename(&old, exe))
+    });
+    done.inspect_err(|_| _ = std::fs::remove_file(&new))
+}
+
+#[cfg(windows)]
+fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+    if !data.starts_with(b"MZ") {
+        return Err(io::Error::other("not a Windows program"));
+    }
+    std::fs::write(to, data)
+}
+
+#[cfg(unix)]
+fn unpack(to: &Path, data: &[u8]) -> io::Result<()> {
+    let archive = with_ending(to, ".tar.gz");
+    std::fs::write(&archive, data)?;
+    let out = Command::new("tar").arg("-xzOf").arg(&archive).arg("bin/pixel-panel").output();
+    let _ = std::fs::remove_file(&archive);
+    let out = out?;
+    if !out.status.success() || !out.stdout.starts_with(b"\x7fELF") {
+        return Err(io::Error::other("no program in the archive"));
+    }
+    std::fs::write(to, out.stdout)
+}
+
+/// Starts the new version. Virus scanners often hold a fresh file for some seconds. If it does not start at all,
+/// the one before comes back, or there would be no program left.
+fn start(exe: &Path) -> Result<(), String> {
+    start_with(exe, 15, Duration::from_secs(1)).map_err(|e| match put_back(exe) {
+        Ok(()) => format!("{} ({e})", tr("The version before stays.")),
+        Err(b) => format!("{} ({e}; {b})", tr("Please download the program again.")),
+    })
+}
+
+fn put_back(exe: &Path) -> io::Result<()> {
+    let old = with_ending(exe, ".alt");
+    // without the file before nothing is deleted; the scanner may have taken the new one away already
+    std::fs::metadata(&old)?;
+    // moved away and not deleted: if the one before cannot come back, there is still a program
+    let bad = with_ending(exe, ".neu");
+    let _ = std::fs::rename(exe, &bad);
+    std::fs::rename(old, exe).inspect_err(|_| _ = std::fs::rename(&bad, exe))?;
+    let _ = std::fs::remove_file(bad);
+    Ok(())
+}
+
+fn start_with(exe: &Path, tries: u32, pause: Duration) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..tries {
+        match Command::new(exe).arg(FLAG).spawn() {
+            Ok(mut child) => {
+                // if it ends at once with an error, the old window stays open
+                let until = Instant::now() + pause * 3;
+                while Instant::now() < until {
+                    match child.try_wait() {
+                        Ok(Some(end)) if !end.success() => return Err(end.to_string()),
+                        Ok(Some(_)) => break,
+                        _ => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+                return Ok(());
+            }
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(pause);
+    }
+    Err(last)
+}
+
+/// Removes the program file before; right after the new start it can still be held for a moment.
+fn clean_up() {
+    let Ok(old) = std::env::current_exe().map(|e| with_ending(&e, ".alt")) else { return };
+    if old.exists() {
+        std::thread::spawn(move || {
+            for _ in 0..20 {
+                if std::fs::remove_file(&old).is_ok() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+    }
+}
+
+impl App {
+    /// The newer version found last, for the button in the menu bar.
+    pub fn update_found(&self) -> Option<&str> {
+        Some(self.conf.update_found.as_str()).filter(|v| newer(v, VERSION))
+    }
+
+    /// Looks for an update once after the start, unseen, and takes in what it found.
+    pub fn update_step(&mut self) {
+        if self.shot.is_some() || cfg!(test) {
+            return;
+        }
+        if !std::mem::replace(&mut self.update.begun, true) {
+            clean_up();
+            if !self.conf.update_off && due(self.conf.update_last, chrono::Utc::now().timestamp()) {
+                let ((tx, rx), ctx) = (channel(), self.ctx.clone());
+                self.update.rx = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(look());
+                    ctx.request_repaint();
+                });
+            }
+        }
+        // without the internet the start must not begin with an error
+        if let Some(found) = self.update.rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.update.rx = None;
+            if let Ok(v) = found {
+                self.update_note(v);
+            }
+        }
+    }
+
+    fn update_note(&mut self, found: Option<String>) {
+        self.conf.update_last = chrono::Utc::now().timestamp();
+        self.conf.update_found = found.unwrap_or_default();
+        self.conf.store();
+    }
+
+    pub fn look_for_update(&mut self) {
+        self.spawn(tr("Looking for updates"), || {
+            let r = look();
+            Box::new(move |app| match r {
+                Ok(found) => {
+                    app.update_note(found.clone());
+                    match found {
+                        Some(v) => app.open_dialog(Fresh(v)),
+                        None => {
+                            app.message =
+                                Some((tr("Up to date").into(), tf("Version {} is the newest one.", &[&VERSION])))
+                        }
+                    }
+                }
+                Err(e) => app.error(e),
+            })
+        });
+    }
+
+    fn list_versions(&mut self) {
+        self.spawn(tr("Loading the versions"), || {
+            let r = versions();
+            Box::new(move |app| match r {
+                Ok(v) => app.open_dialog(Versions(v)),
+                Err(e) => app.error(e),
+            })
+        });
+    }
+
+    fn update_install(&mut self, version: String) {
+        // changes are saved or given up first, because the program starts again
+        self.guard(move |app| {
+            app.conf.store();
+            app.spawn(tf("Installing version {}", &[&version]), move || {
+                let r = install(&version).and_then(|exe| start(&exe));
+                Box::new(move |app| match r {
+                    Ok(()) => app.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => app.error(e),
+                })
+            });
+        });
+    }
+
+    fn web(&mut self, url: &str) {
+        if self.shot.is_none()
+            && let Err(e) = open::that_detached(url)
+        {
+            self.error(e.to_string());
+        }
+    }
+}
+
+/// A newer version is there.
+pub struct Fresh(pub String);
+
+impl Dialog for Fresh {
+    fn title(&self) -> String {
+        tf("Version {} is here", &[&self.0])
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut egui::Ui) -> bool {
+        ui.label(tf("Installed is version {}.", &[&VERSION]));
+        ui.label(tr("The program loads the new version and then starts again by itself. All settings are kept."));
+        ui.add_space(10.0);
+        let mut stay = true;
+        ui.horizontal(|ui| {
+            if main_button(ui, tr("Install now")) {
+                app.update_install(self.0.clone());
+                stay = false;
+            }
+            stay &= !button(ui, tr("Later"));
+            if button(ui, tr("What is new?")) {
+                app.web(&format!("{REPO}/releases"));
+            }
+        });
+        stay
+    }
+}
+
+/// All versions, to go back to an older one.
+struct Versions(Vec<Release>);
+
+impl Dialog for Versions {
+    fn title(&self) -> String {
+        tr("Install another version").into()
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut egui::Ui) -> bool {
+        let mut pick = None;
+        ui.label(tr("If a new version causes trouble, an earlier one can be installed here. All settings are kept."));
+        ui.add_space(6.0);
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            egui::Grid::new("versions").num_columns(3).striped(true).spacing([32.0, 8.0]).show(ui, |ui| {
+                for r in &self.0 {
+                    ui.strong(&r.version);
+                    ui.label(&r.date);
+                    if r.version == VERSION {
+                        ui.label(tr("is installed"));
+                    } else if button(ui, tr("Install")) {
+                        pick = Some(r.version.clone());
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        ui.add_space(10.0);
+        let close = main_button(ui, tr("Cancel"));
+        let picked = pick.is_some();
+        if let Some(v) = pick {
+            app.update_install(v);
+        }
+        !close && !picked
+    }
+}
+
+/// The window about the program.
+#[derive(Default)]
+pub struct About(Option<egui::TextureHandle>);
+
+impl About {
+    fn icon(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        let load = || {
+            let png = image::load_from_memory(crate::ICON).unwrap_or_default().to_rgba8();
+            let size = [png.width() as usize, png.height() as usize];
+            ctx.load_texture("about", egui::ColorImage::from_rgba_unmultiplied(size, &png), Default::default())
+        };
+        self.0.get_or_insert_with(load).id()
+    }
+}
+
+impl Dialog for About {
+    fn title(&self) -> String {
+        tr("About Pixel Panel").into()
+    }
+
+    fn width(&self) -> f32 {
+        460.0
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut egui::Ui) -> bool {
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new((self.icon(ui.ctx()), vec2(64.0, 64.0))).alt_text(sys::NAME));
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.add_space(8.0);
+                ui.label(RichText::new(sys::NAME).size(25.0).strong());
+                ui.label(tf("Version {}", &[&VERSION]));
+            });
+        });
+        ui.add_space(6.0);
+        ui.label(tr("Fast picture viewer, editor and converter for Windows and Linux."));
+        ui.add_space(4.0);
+        let mut link = None;
+        egui::Grid::new("about").num_columns(2).spacing([20.0, 6.0]).show(ui, |ui| {
+            for (what, text, url) in [
+                (tr("Made by"), "DcBexter", "https://github.com/DcBexter".to_string()),
+                (tr("Source code"), REPO, REPO.to_string()),
+                (tr("Report a bug"), tr("On GitHub"), format!("{REPO}/issues")),
+                (
+                    tr("Libraries"),
+                    tr("Download the licence texts"),
+                    format!("{REPO}/releases/download/v{VERSION}/LIZENZEN.txt"),
+                ),
+            ] {
+                ui.label(what);
+                if ui.link(text).clicked() {
+                    link = Some(url);
+                }
+                ui.end_row();
+            }
+            ui.label(tr("Licence"));
+            ui.label("MIT, Open Source");
+            ui.end_row();
+        });
+        if let Some(url) = link {
+            app.web(&url);
+        }
+        ui.add_space(4.0);
+        ui.label(tr("Everyone may use, change and pass on the program free of charge. There is no warranty."));
+        ui.collapsing(tr("Show the licence text"), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("licence")
+                .max_height(180.0)
+                .show(ui, |ui| ui.label(include_str!("../LICENSE")));
+        });
+        let mut looks = !app.conf.update_off;
+        if ui.checkbox(&mut looks, tr("Look for updates at start (every 6 hours at most)")).changed() {
+            app.conf.update_off = !looks;
+        }
+        ui.add_space(8.0);
+        let mut stay = !ui.input(|i| i.key_pressed(egui::Key::Enter));
+        ui.horizontal(|ui| {
+            stay &= !main_button(ui, tr("Close"));
+            if button(ui, tr("Look for updates")) {
+                app.look_for_update();
+                stay = false;
+            }
+            if button(ui, tr("Another version …")) {
+                app.list_versions();
+                stay = false;
+            }
+        });
+        stay
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("pixel-panel-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn versions_and_pause() {
+        assert!(newer("v1.10.0", "1.9.9") && newer("2.0.0", "1.9.9"));
+        for old in ["v1.0.0", "1.0.1", "v1.0", "abc", "", "v2.0.0-beta.1"] {
+            assert!(!newer(old, "1.0.1"), "{old}");
+        }
+        assert!(due(0, 1_800_000_000) && !due(1000, 1000 + PAUSE - 1) && due(1000, 1000 + PAUSE) && due(2000, 1000));
+    }
+
+    #[test]
+    fn a_release_needs_the_file_for_this_system() {
+        let v = serde_json::json!({ "tag_name": "v0.3.0", "published_at": "2027-01-02T10:00:00Z", "assets": [
+            { "name": "Pixel-Panel.exe", "browser_download_url": "https://x/y", "digest": "sha256:ab", "size": 5 },
+        ] });
+        let r = release(&v, "Pixel-Panel.exe").unwrap();
+        assert_eq!((r.version.as_str(), r.date.as_str()), ("0.3.0", "02.01.2027"));
+        assert_eq!(release(&v, "Pixel-Panel-Linux-amd64.deb"), None);
+        assert_eq!(release(&serde_json::json!({ "message": "Not Found" }), "Pixel-Panel.exe"), None);
+    }
+
+    #[test]
+    fn only_with_the_right_sum() {
+        let want = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(sum_ok(b"abc", want));
+        assert!(!sum_ok(b"abd", want) && !sum_ok(b"abc", "") && !sum_ok(b"abc", "sha256:"));
+    }
+
+    #[test]
+    fn a_failure_leaves_the_program_alone() {
+        let exe = temp("update");
+        std::fs::write(&exe, "old").unwrap();
+        assert!(replace(&exe, b"<html>").is_err());
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert!(!with_ending(&exe, ".neu").exists());
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[test]
+    fn a_failed_start_is_told() {
+        assert!(start_with(Path::new("no-such-pixel-panel"), 2, Duration::ZERO).is_err());
+        // starts, but ends at once with an error
+        let bad = if cfg!(windows) { "where.exe" } else { "false" };
+        assert!(start_with(Path::new(bad), 1, Duration::from_secs(10)).is_err());
+    }
+
+    #[test]
+    fn the_version_before_comes_back() {
+        let exe = temp("back");
+        std::fs::write(&exe, "new").unwrap();
+        assert!(put_back(&exe).is_err() && exe.exists());
+        for new_there in [true, false] {
+            std::fs::write(with_ending(&exe, ".alt"), "old").unwrap();
+            if !new_there {
+                std::fs::remove_file(&exe).unwrap();
+            }
+            put_back(&exe).unwrap();
+            assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        }
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn swapping_keeps_the_old_file() {
+        let exe = temp("swap");
+        std::fs::write(&exe, "old").unwrap();
+        replace(&exe, b"MZ new").unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"MZ new");
+        put_back(&exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        std::fs::remove_file(&exe).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapping_keeps_the_rights() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("swap");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let exe = dir.join("bin/pixel-panel");
+        std::fs::write(&exe, b"\x7fELF new").unwrap();
+        let archive = Command::new("tar").arg("-czC").arg(&dir).arg("bin").output().unwrap().stdout;
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        replace(&exe, &archive).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"\x7fELF new");
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -1,0 +1,60 @@
+# Plugins
+
+A plugin is a shared library (`.dll` on Windows, `.so` on Linux) that opens more picture formats, adds effects, or both. It can be written in any language that can export C functions.
+
+## Install one
+
+Put the file into one of these folders and start Pixel Panel again. **Options → Plugins** lists what was found and switches single plugins off.
+
+| | Windows | Linux |
+|---|---|---|
+| For you | `%APPDATA%\Pixel Panel\Plugins` | `~/.config/pixel-panel/Plugins` |
+| With the program | `Plugins` beside `Pixel-Panel.exe` | `/usr/lib/pixel-panel/Plugins` |
+
+A plugin runs with the same rights as the program. Only install those you trust.
+
+Plugins made for IrfanView do not work here: they use its own closed interface.
+
+## Write one
+
+The quickest way is to copy [`effects`](effects/src/lib.rs), about 100 lines of Rust. [`svg`](svg/src/lib.rs) shows how to open a format.
+
+```c
+#include <stdint.h>
+#include <stddef.h>
+
+typedef struct {
+    uint32_t    abi;      /* 1 */
+    const char *name;     /* all texts: UTF-8, end with 0, stay valid */
+    const char *version;
+    const char *text;     /* one line: what it does */
+    const char *endings;  /* "svg;svgz", without dots; "" for none */
+    const char *effects;  /* "Vignette;Film grain"; "" for none */
+} Info;
+
+typedef struct {
+    uint32_t width, height;
+    uint8_t *pixels;      /* RGBA, 8 bits each, top row first, no gaps */
+    size_t   len;         /* width * height * 4 */
+} Picture;
+
+/* needed */
+const Info *pp_info(void);
+
+/* for formats: data is the whole file. 0 = worked, everything else = error number */
+int32_t pp_load(const uint8_t *data, size_t len, Picture *out);
+
+/* for effects: index counts from 0 in the order of Info.effects, strength is 1 to 100 */
+int32_t pp_effect(uint32_t index, int32_t strength, const Picture *from, Picture *out);
+
+/* frees the pixels of a picture that this plugin has made */
+void pp_free(Picture *picture);
+```
+
+- The plugin allocates `out->pixels`. Pixel Panel copies the picture and then calls `pp_free`.
+- `from` may only be read.
+- Pixel Panel calls from several threads at the same time, for instance for thumbnails.
+- `pp_load` gets files that may be broken. Check them, and never let an exception or panic leave the function.
+- A plugin with another `abi` number is listed, but not used.
+
+The names of effects can be translated: put `Vignette=…` into a file in the `Languages` folder.

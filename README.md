@@ -1,0 +1,53 @@
+<h1><img src="packaging/icon.png" alt="" width="44" align="top"> Pixel Panel</h1>
+
+[![Version](https://img.shields.io/github/v/release/DcBexter/pixel-panel?label=Version)](../../releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/ci.yml?branch=main&label=Build)](../../actions/workflows/ci.yml)
+[![Sicherheit](https://img.shields.io/github/actions/workflow/status/DcBexter/pixel-panel/github-code-scanning%2Fcodeql?label=Sicherheit)](../../actions/workflows/github-code-scanning/codeql)
+[![Downloads](https://img.shields.io/github/downloads/DcBexter/pixel-panel/total?label=Downloads)](../../releases)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-unterst%C3%BCtzen-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/DcBexter)
+
+**Schneller Bildbetrachter für Windows und Linux**
+
+Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen, alles auch über die Tastatur. Zwölf Sprachen, erweiterbar mit Plugins, kostenlos und ohne Anmeldung.
+
+## Herunterladen
+
+- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der ein Klick Pixel Panel zum Standard für Bilder macht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows ohne Installation:** [Pixel-Panel.exe](../../releases/latest/download/Pixel-Panel.exe) herunterladen und starten. Die Plugins sind nur im Setup dabei.
+- **Ubuntu ab 24.04, Debian ab 13:** [Pixel-Panel-Linux-amd64.deb](../../releases/latest/download/Pixel-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Pixel-Panel-Linux-amd64.deb` installieren.
+- **Anderes Linux:** [Pixel-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Pixel-Panel-Linux-x86_64.tar.gz) entpacken und `bin/pixel-panel` starten.
+
+## So geht’s
+
+| Taste | Wirkung |
+|---|---|
+| Leertaste / Rücktaste oder Mausrad | Nächstes / voriges Bild im Ordner |
+| Eingabe | Ganzer Bildschirm |
+| + / − / Strg+H | Größer / kleiner / Originalgröße |
+| T | Miniaturen |
+| Maus ziehen, dann Strg+Y | Zuschneiden |
+| L / R | Nach links / rechts drehen |
+| Strg+R | Größe ändern |
+| Umschalt+G | Farben ändern |
+| B | Viele Bilder umwandeln oder umbenennen |
+| W | Diashow |
+| S | Speichern unter |
+| F1 | Alle Tastenkürzel |
+
+**Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, DDS, EXR, HDR, QOI, PNM und Farbfeld, mit dem mitgelieferten Plugin auch SVG.
+
+**Kommandozeile:** `pixel-panel *.png /resize_long=1600 /convert=klein\*.jpg` wandelt ohne Fenster um. Alle Optionen zeigt `pixel-panel --help`.
+
+## Gut zu wissen
+
+- **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
+- **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md). Plugins von IrfanView passen nicht.
+- **Noch nicht dabei:** Scannen, Texterkennung, Video und Ton, PDF, verlustfreies Drehen von JPGs, Malwerkzeuge.
+- **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
+- **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, sonst die Programmdatei löschen. Die Einstellungen bleiben in `%APPDATA%\Pixel Panel` erhalten, unter Linux in `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es diese.
+
+Die Bedienung orientiert sich an IrfanView. Pixel Panel ist ein eigenständiges Programm und steht mit IrfanView und dessen Autor in keiner Verbindung.
+
+---
+
+[MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md)
