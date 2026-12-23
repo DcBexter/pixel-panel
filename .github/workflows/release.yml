@@ -44,7 +44,8 @@ jobs:
         with:
           # Caches von Tags kann kein anderer Lauf lesen
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked
+      # dasselbe Profil wie das Paket, so werden die Bibliotheken nur einmal gebaut
+      - run: cargo test --workspace --release --locked
       - run: cargo build --workspace --release --locked
       - name: Lizenztexte der Bibliotheken sammeln
         run: python tools/lizenzen.py target/LIZENZEN.txt
