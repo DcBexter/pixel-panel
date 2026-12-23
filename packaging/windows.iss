@@ -15,7 +15,7 @@ AppPublisherURL=https://github.com/DcBexter/pixel-panel
 DefaultDirName={autopf}\Pixel Panel
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-; die Seite mit den Verknüpfungen bekommt dann den Knopf „Installieren“
+; die Seite mit den Verknüpfungen bekommt den Knopf „Installieren“, siehe [Code]
 DisableReadyPage=yes
 ; ohne Administratorrechte in das eigene Konto, dort kann sich das Programm selbst aktualisieren
 PrivilegesRequired=lowest
@@ -154,3 +154,14 @@ Filename: "{app}\{#Exe}"; Parameters: "--unregister"; Flags: runhidden; RunOnceI
 ; Reste eines Updates
 Type: files; Name: "{app}\{#Exe}.alt"
 Type: files; Name: "{app}\{#Exe}.neu"
+
+[Code]
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  // die einzige Seite vor dem Kopieren: „Installieren“ statt „Weiter“
+  if CurPageID = wpSelectTasks then
+  begin
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+    WizardForm.SelectTasksLabel.Caption := SetupMessage(msgReadyLabel2b);
+  end;
+end;
