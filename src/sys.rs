@@ -441,6 +441,17 @@ mod os {
         run("xdg-mime", &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
     }
 
+    /// Whether the desktop wants dark windows. GNOME, KDE and others answer through the portal.
+    // ponytail: asked once at start, `gdbus monitor` if a change should show while running
+    pub fn dark() -> bool {
+        let portal = ["--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop"];
+        let question =
+            ["--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"];
+        let args = [&["call", "--session", "--timeout", "3"][..], &portal, &question].concat();
+        // 0: no wish, 1: dark, 2: light
+        run("gdbus", &args).is_ok_and(|answer| answer.contains("uint32 1"))
+    }
+
     pub fn wallpaper_now() -> Option<PathBuf> {
         let t = run("gsettings", &["get", "org.gnome.desktop.background", "picture-uri"]).ok()?;
         Some(PathBuf::from(t.trim_matches('\'').strip_prefix("file://")?.replace("%20", " ")))

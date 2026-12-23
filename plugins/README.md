@@ -13,8 +13,6 @@ Put the file into one of these folders and start Pixel Panel again. **Options â†
 
 A plugin runs with the same rights as the program. Only install those you trust.
 
-Plugins made for IrfanView do not work here: they use its own closed interface.
-
 ## Write one
 
 The quickest way is to copy [`effects`](effects/src/lib.rs), about 100 lines of Rust. [`svg`](svg/src/lib.rs) shows how to open a format.

@@ -41,7 +41,7 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 ## Gut zu wissen
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
-- **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md). Plugins von IrfanView passen nicht.
+- **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
 - **Noch nicht dabei:** Scannen, Texterkennung, Video und Ton, PDF, verlustfreies Drehen von JPGs, Malwerkzeuge.
 - **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, sonst die Programmdatei löschen. Die Einstellungen bleiben in `%APPDATA%\Pixel Panel` erhalten, unter Linux in `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es diese.

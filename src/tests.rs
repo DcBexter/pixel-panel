@@ -299,3 +299,18 @@ fn a_preview_ends_with_its_window() {
     r.wait(|a| a.job.is_none());
     assert!(r.app().dirty && r.app().undo.len() == 1 && r.app().preview.is_none());
 }
+
+#[test]
+fn the_look_follows_the_system() {
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        rig.h.input_mut().system_theme = Some(theme);
+        rig.h.step();
+        assert_eq!(rig.app().ctx.theme(), theme);
+    }
+    let ctx = rig.app().ctx.clone();
+    ui::look(&ctx, conf::Look::Dark);
+    rig.h.step();
+    assert_eq!(ctx.theme(), egui::Theme::Dark);
+}
