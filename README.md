@@ -17,7 +17,7 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 
 ## Herunterladen
 
-- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der ein Klick Pixel Panel zum Standard für Bilder macht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der du Pixel Panel als Standard für Bilder wählst. Windows verlangt das für jeden Dateityp einzeln; meist genügen .jpg, .jpeg, .png, .gif und .webp. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Pixel-Panel.exe](../../releases/latest/download/Pixel-Panel.exe) herunterladen und starten. Die Plugins sind nur im Setup dabei.
 - **Ubuntu ab 24.04, Debian ab 13:** [Pixel-Panel-Linux-amd64.deb](../../releases/latest/download/Pixel-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Pixel-Panel-Linux-amd64.deb` installieren.
 - **Anderes Linux:** [Pixel-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Pixel-Panel-Linux-x86_64.tar.gz) entpacken und `bin/pixel-panel` starten.

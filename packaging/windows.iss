@@ -94,18 +94,18 @@ pt.BrowseTask=Adicionar "Explorar com o Pixel Panel" ao menu das pastas
 ru.BrowseTask=Добавить «Просмотреть в Pixel Panel» в меню папок
 tr.BrowseTask=Klasör menüsüne "Pixel Panel ile göz at" ekle
 uk.BrowseTask=Додати «Переглянути в Pixel Panel» до меню папок
-en.Default=Open pictures with Pixel Panel by default (Windows asks for one click)
-cs.Default=Otevírat obrázky v Pixel Panel jako výchozí (Windows chce jedno kliknutí)
-de.Default=Bilder standardmäßig mit Pixel Panel öffnen (Windows verlangt dafür einen Klick)
-es.Default=Abrir las imágenes con Pixel Panel de forma predeterminada (Windows pide un clic)
-fr.Default=Ouvrir les images avec Pixel Panel par défaut (Windows demande un clic)
-it.Default=Apri le immagini con Pixel Panel per impostazione predefinita (Windows chiede un clic)
-nl.Default=Afbeeldingen standaard met Pixel Panel openen (Windows vraagt om één klik)
-pl.Default=Otwieraj obrazy domyślnie w Pixel Panel (Windows prosi o jedno kliknięcie)
-pt.Default=Abrir imagens com o Pixel Panel por predefinição (o Windows pede um clique)
-ru.Default=Открывать изображения в Pixel Panel по умолчанию (Windows попросит один щелчок)
-tr.Default=Resimleri varsayılan olarak Pixel Panel ile aç (Windows tek tıklama ister)
-uk.Default=Відкривати зображення в Pixel Panel за замовчуванням (Windows попросить одне клацання)
+en.Default=Open the Windows settings to choose Pixel Panel as the default for pictures (each file type separately)
+cs.Default=Otevřít nastavení Windows a nastavit Pixel Panel jako výchozí pro obrázky (každý typ souboru zvlášť)
+de.Default=Windows-Einstellungen öffnen, um Pixel Panel als Standard für Bilder zu wählen (jeder Dateityp einzeln)
+es.Default=Abrir la configuración de Windows para elegir Pixel Panel como predeterminado para imágenes (cada tipo de archivo por separado)
+fr.Default=Ouvrir les paramètres Windows pour choisir Pixel Panel par défaut pour les images (chaque type de fichier séparément)
+it.Default=Apri le impostazioni di Windows per scegliere Pixel Panel come predefinito per le immagini (ogni tipo di file separatamente)
+nl.Default=Windows-instellingen openen om Pixel Panel als standaard voor afbeeldingen te kiezen (elk bestandstype apart)
+pl.Default=Otwórz ustawienia Windows, aby wybrać Pixel Panel jako domyślny dla obrazów (każdy typ pliku osobno)
+pt.Default=Abrir as definições do Windows para escolher o Pixel Panel como predefinição para imagens (cada tipo de ficheiro em separado)
+ru.Default=Открыть параметры Windows, чтобы выбрать Pixel Panel по умолчанию для изображений (каждый тип файлов отдельно)
+tr.Default=Pixel Panel'i resimler için varsayılan seçmek üzere Windows ayarlarını aç (her dosya türü ayrı ayrı)
+uk.Default=Відкрити параметри Windows, щоб вибрати Pixel Panel типовою програмою для зображень (кожен тип файлів окремо)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
@@ -139,7 +139,7 @@ Root: HKA; Subkey: "Software\Classes\Drive\shell\PixelPanel\command"; ValueType:
 [Run]
 ; das Programm kennt seine Dateitypen selbst und trägt sie ein
 Filename: "{app}\{#Exe}"; Parameters: "--register"; Flags: runhidden
-; öffnet die Seite von Pixel Panel in den Windows-Einstellungen, dort steht „Als Standard festlegen“
+; öffnet die Seite von Pixel Panel in den Windows-Einstellungen, dort wird jeder Dateityp einzeln gewählt
 Filename: "{app}\{#Exe}"; Parameters: "--defaults"; Description: "{cm:Default}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,Pixel Panel}"; Flags: nowait postinstall skipifsilent unchecked
 
