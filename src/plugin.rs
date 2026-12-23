@@ -114,7 +114,7 @@ fn open_library(file: PathBuf, off: &[String]) -> Plugin {
     // functions are used only while the library stays loaded, which is until the program ends.
     unsafe {
         let lib = match Library::new(&plugin.file) {
-            Ok(l) => l,
+            Ok(library) => library,
             Err(error) => {
                 plugin.problem = Some(error.to_string());
                 return plugin;

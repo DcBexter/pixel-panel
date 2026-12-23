@@ -100,7 +100,7 @@ pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     let data = std::fs::read(path).map_err(|error| error.to_string())?;
     let mut doc = decode(&data, path, page, rotate)?;
     doc.bytes = data.len() as u64;
-    doc.modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    doc.modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
     doc.load_ms = start.elapsed().as_millis() as u32;
     Ok(doc)
 }
@@ -321,7 +321,7 @@ pub fn save(
     exif: Option<&[u8]>,
 ) -> Result<(), String> {
     let data = encode(frames, &ending(path), opt, exif)?;
-    let date = std::fs::metadata(path).and_then(|m| m.modified()).ok().filter(|_| opt.keep_date);
+    let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| opt.keep_date);
     write_file(path, &data).map_err(|error| format!("{}: {error}", path.display()))?;
     if let Some(modified) = date {
         set_date(path, modified);

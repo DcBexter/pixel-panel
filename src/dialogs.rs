@@ -2324,7 +2324,7 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
             .checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong())
             .changed()
         {
-            app.conf.plugins_off.retain(|k| *k != key);
+            app.conf.plugins_off.retain(|disabled| *disabled != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());
             }
@@ -2335,7 +2335,7 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
             RichText::new(
                 [files, plugin.effects.iter().map(|name| tr_any(name)).collect::<Vec<_>>().join(", ")]
                     .iter()
-                    .filter(|t| !t.is_empty())
+                    .filter(|text| !text.is_empty())
                     .cloned()
                     .collect::<Vec<_>>()
                     .join("   "),

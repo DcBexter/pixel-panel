@@ -301,7 +301,7 @@ impl App {
                 Ok(found) => {
                     app.update_note(found.clone());
                     match found {
-                        Some(v) => app.open_dialog(NewVersion(v)),
+                        Some(version) => app.open_dialog(NewVersion(version)),
                         None => {
                             app.message =
                                 Some((tr("Up to date").into(), tf("Version {} is the newest one.", &[&VERSION])))
