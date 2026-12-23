@@ -17,7 +17,7 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 
 ## Herunterladen
 
-- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der ein Klick Pixel Panel zum Standard für Bilder macht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows 10/11:** [Pixel-Panel-Setup.exe](../../releases/latest/download/Pixel-Panel-Setup.exe) herunterladen und starten. Alle Sprachen sind enthalten. Am Ende öffnet sich auf Wunsch die Windows-Seite, auf der du Pixel Panel als Standard für Bilder wählst. Windows verlangt das für jeden Dateityp einzeln; meist genügen .jpg, .jpeg, .png, .gif und .webp. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [Pixel-Panel.exe](../../releases/latest/download/Pixel-Panel.exe) herunterladen und starten. Die Plugins sind nur im Setup dabei.
 - **Ubuntu ab 24.04, Debian ab 13:** [Pixel-Panel-Linux-amd64.deb](../../releases/latest/download/Pixel-Panel-Linux-amd64.deb) herunterladen und mit `sudo apt install ./Pixel-Panel-Linux-amd64.deb` installieren.
 - **Anderes Linux:** [Pixel-Panel-Linux-x86_64.tar.gz](../../releases/latest/download/Pixel-Panel-Linux-x86_64.tar.gz) entpacken und `bin/pixel-panel` starten.
@@ -46,7 +46,7 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 ## Gut zu wissen
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
-- **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md). Plugins von IrfanView passen nicht.
+- **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
 - **Noch nicht dabei:** Scannen, Texterkennung, Video und Ton, PDF, verlustfreies Drehen von JPGs, Malwerkzeuge.
 - **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, sonst die Programmdatei löschen. Die Einstellungen bleiben in `%APPDATA%\Pixel Panel` erhalten, unter Linux in `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es diese.

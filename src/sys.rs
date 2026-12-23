@@ -75,8 +75,7 @@ mod os {
         HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        ASSOCSTR_EXECUTABLE, AssocQueryStringW, OAIF_ALLOW_REGISTRATION, OAIF_FORCE_REGISTRATION, OAIF_REGISTER_EXT,
-        OPENASINFO, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHOpenWithDialog, ShellExecuteW,
+        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -187,28 +186,15 @@ mod os {
         status == 0 && exe_path().is_ok_and(|executable| executable.eq_ignore_ascii_case(&found))
     }
 
-    /// The page of the settings for this program: Windows 11 has one button there for all types.
+    /// The page of the settings for this program. Windows has a button for all types there only for browsers.
     pub fn choose_defaults() -> Result<(), String> {
         register()?;
         open::that_detached("ms-settings:defaultapps?registeredAppUser=Pixel%20Panel").map_err(|error| error.to_string())
     }
 
-    /// The window "How do you want to open this file?", which can also set the default for one type.
-    pub fn make_default(ending: &str) -> Result<(), String> {
-        register()?;
-        let file = std::env::temp_dir().join(format!("{NAME}.{ending}"));
-        let single_pixel = [(std::sync::Arc::new(RgbaImage::new(1, 1)), 0)];
-        let data = crate::img::encode(&single_pixel, ending, &Default::default(), None).unwrap_or_default();
-        std::fs::write(&file, data).map_err(|e| e.to_string())?;
-        let path = to_wide(&file.display().to_string());
-        let info = OPENASINFO {
-            pcszFile: path.as_ptr(),
-            pcszClass: null(),
-            oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_REGISTER_EXT | OAIF_FORCE_REGISTRATION,
-        };
-        let status = unsafe { SHOpenWithDialog(null_mut(), &info) };
-        // closing the window without a choice is no error
-        if status < 0 && status != 0x8007_04C7_u32 as i32 { Err(format!("SHOpenWithDialog {status:#x}")) } else { Ok(()) }
+    /// The same page: SHOpenWithDialog only tells the person to go there when it is to set a default.
+    pub fn make_default(_ending: &str) -> Result<(), String> {
+        choose_defaults()
     }
 
     pub fn current_wallpaper() -> Option<PathBuf> {
@@ -447,6 +433,17 @@ mod os {
         args.extend(file_types().iter().filter_map(|file_type| mime(file_type)).map(String::from));
         args.dedup();
         run("xdg-mime", &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
+    }
+
+    /// Whether the desktop wants dark windows. GNOME, KDE and others answer through the portal.
+    // ponytail: asked once at start, `gdbus monitor` if a change should show while running
+    pub fn dark() -> bool {
+        let portal = ["--dest", "org.freedesktop.portal.Desktop", "--object-path", "/org/freedesktop/portal/desktop"];
+        let question =
+            ["--method", "org.freedesktop.portal.Settings.Read", "org.freedesktop.appearance", "color-scheme"];
+        let args = [&["call", "--session", "--timeout", "3"][..], &portal, &question].concat();
+        // 0: no wish, 1: dark, 2: light
+        run("gdbus", &args).is_ok_and(|answer| answer.contains("uint32 1"))
     }
 
     /// The address of a file, with everything but letters, digits and `/-_.~` as `%20`.

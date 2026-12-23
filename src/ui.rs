@@ -210,6 +210,18 @@ pub fn style(ctx: &egui::Context, conf: &Conf) {
         egui_style.spacing.interact_size.y = 24.0;
         egui_style.interaction.selectable_labels = false;
     });
+    // what counts when the system does not say; on Linux the window library never knows
+    ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
+    #[cfg(not(windows))]
+    {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if crate::sys::dark() {
+                ctx.options_mut(|options| options.fallback_theme = egui::Theme::Dark);
+                ctx.request_repaint();
+            }
+        });
+    }
     look(ctx, conf.look);
 }
 
