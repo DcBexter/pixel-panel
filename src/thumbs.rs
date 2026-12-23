@@ -255,7 +255,7 @@ impl App {
 
     /// Lists the folder again and picks the wanted picture, or the first one.
     fn reload_thumbs(&mut self) {
-        self.thumbs.files = crate::list_folder(&self.thumbs.folder);
+        self.thumbs.files = crate::list_viewable(&self.thumbs.folder);
         crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_descending);
         let thumbs = &mut self.thumbs;
         thumbs.picked.clear();
@@ -303,7 +303,8 @@ impl App {
             {
                 *target_folder = up;
             }
-            if self.doc.is_some() && ui.button(format!("{}  {}", icon::ARROW_LEFT, tr("Back to the picture"))).clicked()
+            if self.path().is_some()
+                && ui.button(format!("{}  {}", icon::ARROW_LEFT, tr("Back to the picture"))).clicked()
             {
                 self.in_thumbs = false;
             }
@@ -456,8 +457,9 @@ impl App {
         let room = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.right() - 5.0, rect.bottom() - 23.0));
         match self.thumbs.textures.get(&path) {
             Some(Thumb::Ready(texture, _)) => paint_picture(ui, room, texture),
+            _ if crate::media::is_media(&path) => paint_sign(ui, room, crate::media::sign(&path)),
             state => {
-                paint_placeholder(ui, room, state.is_some());
+                paint_sign(ui, room, if state.is_some() { icon::IMAGE_BROKEN } else { icon::IMAGE });
                 if state.is_none() {
                     missing.push(path.clone());
                 }
@@ -530,9 +532,8 @@ fn paint_picture(ui: &egui::Ui, room: Rect, texture: &egui::TextureHandle) {
     ui.painter().image(texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-/// The mark of a picture that is still loading, or broken.
-fn paint_placeholder(ui: &egui::Ui, room: Rect, broken: bool) {
-    let sign = if broken { icon::IMAGE_BROKEN } else { icon::IMAGE };
+/// The mark of a video, a sound, or a picture that is still loading or broken.
+fn paint_sign(ui: &egui::Ui, room: Rect, sign: &str) {
     let weak = ui.visuals().weak_text_color();
     ui.painter().text(room.center(), Align2::CENTER_CENTER, sign, FontId::proportional(28.0), weak);
 }

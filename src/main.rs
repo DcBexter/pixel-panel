@@ -7,8 +7,11 @@ mod conf;
 mod dialogs;
 mod img;
 mod lang;
+mod media;
 mod ops;
+mod paint;
 mod plugin;
+mod scan;
 mod sys;
 mod thumbs;
 mod ui;
@@ -62,6 +65,7 @@ pub enum Command {
     Ratio(u32, u32),
     InsertText,
     InsertPicture,
+    Paint,
     Cut,
     Crop,
     Trim,
@@ -78,6 +82,7 @@ pub enum Command {
     Turn,
     FlipV,
     FlipH,
+    Lossless(img::JpegTurn),
     Resize,
     Canvas,
     Frame,
@@ -97,6 +102,8 @@ pub enum Command {
     Types,
     Plugins,
     Capture,
+    Scan,
+    Ocr,
     Hex,
     Status,
     Toolbar,
@@ -149,6 +156,14 @@ pub struct App {
     pub doc: Option<Arc<img::Doc>>,
     /// the picture as it is now; empty when nothing is open
     pub frames: Frames,
+    /// a video or a sound in place of the picture
+    pub player: Option<media::Player>,
+    /// closed only while its file is moved or deleted
+    pub released: Option<PathBuf>,
+    /// where to get what Windows lacks for the file that could not be played
+    pub extension: Option<media::Extension>,
+    /// there while the person draws
+    pub paint: Option<paint::Paint>,
     pub undo: Vec<Frames>,
     pub redo: Vec<Frames>,
     pub dirty: bool,
@@ -243,6 +258,7 @@ fn main() {
     let (tx, rx) = channel();
     if let [file] = &args.files[..]
         && file.is_file()
+        && !media::is_media(file)
     {
         load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
     }
@@ -325,7 +341,17 @@ impl PartialEq for NaturalName {
 
 impl Eq for NaturalName {}
 
+/// The pictures of a folder.
 pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
+    list_files(dir, img::is_picture)
+}
+
+/// Everything in a folder that can be shown: pictures, video and sound.
+pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
+    list_files(dir, |path| img::is_picture(path) || media::is_media(path))
+}
+
+fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -334,7 +360,7 @@ pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
             let path = entry.path();
             // the listing knows the type already; only a link has to be looked at
             let is_file = || entry.file_type().is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file());
-            (img::is_picture(&path) && is_file()).then_some(path)
+            (wanted(&path) && is_file()).then_some(path)
         })
         .collect();
     sort(&mut list, Sort::Name, false);
@@ -387,6 +413,10 @@ impl App {
             conf,
             doc: None,
             frames: Vec::new(),
+            player: None,
+            released: None,
+            extension: None,
+            paint: None,
             undo: Vec::new(),
             redo: Vec::new(),
             dirty: false,
@@ -456,7 +486,7 @@ impl App {
     fn open_args(&mut self, args: &cli::Args) {
         match &args.files[..] {
             [folder] if folder.is_dir() => {
-                self.files = list_folder(folder);
+                self.files = list_viewable(folder);
                 sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
                 if args.thumbs || self.files.is_empty() || !args.slideshow {
                     self.thumbs.open(folder);
@@ -467,7 +497,9 @@ impl App {
             }
             [file] if !args.listed => {
                 // it is loading already
-                self.loading.insert((file.clone(), args.page));
+                if !media::is_media(file) {
+                    self.loading.insert((file.clone(), args.page));
+                }
                 self.open_page(file, args.page);
                 if args.thumbs {
                     self.run(Command::Thumbs);
@@ -497,8 +529,11 @@ impl App {
     /// Opens the window states named on the command line, one picture each.
     fn show_states(&mut self, names: &str) {
         for name in names.split(',') {
-            let found =
-                ui::MENU_COMMANDS.iter().find(|command| format!("{command:?}").eq_ignore_ascii_case(name)).copied();
+            let found = ui::MENU_COMMANDS
+                .iter()
+                .chain(&[Command::Paint, Command::Ocr, Command::Scan])
+                .find(|command| format!("{command:?}").eq_ignore_ascii_case(name))
+                .copied();
             if let Some(command) = found {
                 self.view.after_shown = Some(Box::new(move |app| app.run(command)));
                 if self.wanted.is_none() {
@@ -523,7 +558,8 @@ impl App {
     }
 
     pub fn path(&self) -> Option<&Path> {
-        self.doc.as_ref().map(|doc| doc.path.as_path()).filter(|path| path.is_absolute() || path.exists())
+        let shown = self.doc.as_ref().map(|doc| &doc.path).or(self.player.as_ref().map(|player| &player.path));
+        shown.map(PathBuf::as_path).filter(|path| path.is_absolute() || path.exists())
     }
 
     pub fn image(&self) -> Option<&Arc<RgbaImage>> {
@@ -565,7 +601,7 @@ impl App {
         let ((tx, rx), key, down, ctx) = (channel(), self.conf.sort, self.conf.sort_descending, self.ctx.clone());
         self.list_rx = Some((path.to_path_buf(), rx));
         std::thread::spawn(move || {
-            let mut list = list_folder(&dir);
+            let mut list = list_viewable(&dir);
             sort(&mut list, key, down);
             let _ = tx.send(list);
             ctx.request_repaint();
@@ -674,7 +710,11 @@ impl App {
 
     /// The wanted picture is shown when it is in the cache, otherwise it is loaded.
     fn show_or_load(&mut self, wanted: (PathBuf, usize)) {
-        if let Some(index) = self.loaded.iter().position(|loaded| (&loaded.0, loaded.1) == (&wanted.0, wanted.1)) {
+        if media::is_media(&wanted.0) {
+            self.wanted = None;
+            self.show_media(&wanted.0);
+        } else if let Some(index) = self.loaded.iter().position(|loaded| (&loaded.0, loaded.1) == (&wanted.0, wanted.1))
+        {
             self.wanted = None;
             let (_, _, result) = self.loaded[index].clone();
             self.show(&wanted.0, result);
@@ -692,7 +732,7 @@ impl App {
             for offset in near {
                 let path = self.files[(self.position + offset) % count].clone();
                 let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
-                if !self.loaded.iter().any(|loaded| loaded.0 == path) && small() {
+                if !media::is_media(&path) && !self.loaded.iter().any(|loaded| loaded.0 == path) && small() {
                     self.start_load((path, 0));
                     break;
                 }
@@ -742,6 +782,8 @@ impl App {
 
     fn reset(&mut self) {
         self.doc = None;
+        self.player = None;
+        self.extension = None;
         self.frames.clear();
         self.undo.clear();
         self.redo.clear();
@@ -887,7 +929,9 @@ impl App {
             }
         }
         if !gone.is_empty() {
-            let shown_gone = self.doc.as_ref().is_some_and(|doc| gone.contains(&doc.path));
+            let playing = self.player.as_ref().map(|player| &player.path).or(self.released.as_ref());
+            let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing);
+            let shown_gone = shown.is_some_and(|path| gone.contains(path));
             let before =
                 self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
             self.files.retain(|file| !gone.contains(file));
@@ -906,6 +950,7 @@ impl App {
     }
 
     pub fn delete(&mut self, files: Vec<PathBuf>) {
+        self.release(&files);
         self.run_in_background(tr("Deleting …"), move || {
             let (mut gone, mut bad) = (Vec::new(), None);
             for file in files {
@@ -916,6 +961,7 @@ impl App {
             }
             Box::new(move |app| {
                 app.files_changed(&gone, &[]);
+                app.show_again();
                 if let Some(error) = bad {
                     app.error(error);
                 }
@@ -946,11 +992,17 @@ impl App {
 
     fn show_step(&mut self) {
         let Some(slideshow) = &self.slideshow else { return };
-        if slideshow.paused || self.conf.slideshow.advance == Advance::ByHand || self.wanted.is_some() {
+        // a video is shown to its end, however long that takes
+        let playing = self.player.as_ref().map(|player| !player.ended());
+        if playing == Some(true)
+            || slideshow.paused
+            || self.conf.slideshow.advance == Advance::ByHand
+            || self.wanted.is_some()
+        {
             return;
         }
         let now = Instant::now();
-        if now < slideshow.next_change {
+        if now < slideshow.next_change && playing.is_none() {
             self.ctx.request_repaint_after(slideshow.next_change - now);
             return;
         }
@@ -999,15 +1051,18 @@ impl App {
         let (page, pages) = self.page_and_count();
         match command {
             Open | Thumbs | Slideshow | Batch | Search | Exit | Paste | New | Panorama | Settings | Types | Plugins
-            | Capture | Status | Toolbar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers | Minimize | Sort(_)
-            | SortDown | Help | CommandLine | Update | About => true,
+            | Capture | Scan | Status | Toolbar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers | Minimize
+            | Sort(_) | SortDown | Help | CommandLine | Update | About => true,
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
             Next | Last | Random | AutoView | Previous | First => files && self.files.len() > 1,
             SlideshowNow => files || !self.thumbs.files.is_empty(),
             Refresh => open || self.in_thumbs,
-            Play => self.slideshow.is_some() || (open && self.frames.len() > 1),
+            Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
+            Clear => open || (self.player.is_some() && !self.in_thumbs),
+            // with this setting off nothing would seem to happen
+            Lossless(_) => self.conf.rotate_exif && self.picked().iter().any(|path| img::is_jpeg(path)),
             _ => self.allowed_on_picture(command, open, page, pages),
         }
     }
@@ -1068,6 +1123,7 @@ impl App {
             Ratio(width, height) => self.select_ratio(width, height),
             InsertText => self.open_dialog(dialogs::InsertText::new(self.selection)),
             InsertPicture => self.open_dialog(dialogs::Overlay::default()),
+            Paint => self.toggle_paint(),
             Cut => {
                 self.run(Copy);
                 self.apply(Op::Fill([255; 4]));
@@ -1103,6 +1159,7 @@ impl App {
             FlipV => self.apply(Op::FlipV),
             FlipH => self.apply(Op::FlipH),
             Turn => self.open_dialog(dialogs::Turn::default()),
+            Lossless(turn) => self.save_changes_then(move |app| app.turn_without_loss(turn)),
             Resize => {
                 let dialog = dialogs::ResizeDialog::new(self);
                 self.open_dialog(dialog);
@@ -1125,6 +1182,8 @@ impl App {
             Types => self.open_dialog(dialogs::Types::default()),
             Plugins => self.open_dialog(dialogs::Plugins),
             Capture => self.open_dialog(dialogs::Capture::new(self.conf.capture.clone())),
+            Scan => self.save_changes_then(App::scan),
+            Ocr => self.recognize_text(),
             Hex => self.open_hex(),
             Status => self.conf.status_bar ^= true,
             Toolbar => self.conf.toolbar ^= true,
@@ -1152,6 +1211,7 @@ impl App {
             FirstPage => self.set_page(0),
             LastPage => self.set_page(self.page_and_count().1 - 1),
             Play if self.slideshow.is_some() => self.toggle_show_pause(),
+            Play if self.player.is_some() => self.player.iter().for_each(media::Player::toggle),
             Play => {
                 self.playing ^= true;
                 self.frame_since = Instant::now();
@@ -1175,8 +1235,10 @@ impl App {
     // the commands that take more than a line
 
     fn open_picker(&mut self) {
-        let mut picker =
-            rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).add_filter(tr("All files"), &["*"]);
+        let all: Vec<String> = img::endings().into_iter().chain(media::endings().map(String::from)).collect();
+        let mut picker = rfd::FileDialog::new()
+            .add_filter(tr("Pictures, video and sound"), &all)
+            .add_filter(tr("All files"), &["*"]);
         if let Some(folder) =
             self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|path| path.as_path()))
         {
@@ -1195,6 +1257,29 @@ impl App {
             self.forget_loaded(&doc.path);
             self.wanted = Some((doc.path.clone(), doc.page));
         }
+    }
+
+    /// Turns the JPG files themselves, the one shown or those picked, without packing them again.
+    fn turn_without_loss(&mut self, turn: img::JpegTurn) {
+        let mut files = self.picked();
+        files.retain(|path| img::is_jpeg(path));
+        let keep_date = self.conf.save_options.keep_date;
+        self.run_in_background(tr("Working …"), move || {
+            let bad =
+                files.iter().filter_map(|file| img::turn_jpeg(file, turn, keep_date).err()).reduce(|_, error| error);
+            Box::new(move |app| {
+                for file in &files {
+                    app.forget_loaded(file);
+                    app.thumbs.forget(file);
+                }
+                if app.doc.as_ref().is_some_and(|doc| files.contains(&doc.path)) {
+                    app.reopen_shown();
+                }
+                if let Some(error) = bad {
+                    app.error(error);
+                }
+            })
+        });
     }
 
     fn refresh_all(&mut self) {
@@ -1244,7 +1329,8 @@ impl App {
     }
 
     fn open_batch(&mut self) {
-        let files = if self.in_thumbs { self.thumbs.picked_or_all() } else { self.picked() };
+        let mut files = if self.in_thumbs { self.thumbs.picked_or_all() } else { self.picked() };
+        files.retain(|path| !media::is_media(path));
         self.open_dialog(dialogs::BatchDialog::new(files, self.conf.batch.clone()));
     }
 
@@ -1373,6 +1459,9 @@ impl App {
     fn toggle_show_pause(&mut self) {
         if let Some(slideshow) = &mut self.slideshow {
             slideshow.paused ^= true;
+            if let Some(player) = &self.player {
+                player.pause(slideshow.paused);
+            }
         }
     }
 
@@ -1439,7 +1528,9 @@ impl App {
             self.set_fullscreen(false);
         } else if self.selection.is_some() {
             self.selection = None;
-        } else if self.in_thumbs && self.doc.is_some() {
+        } else if self.paint.is_some() {
+            self.paint = None;
+        } else if self.in_thumbs && self.path().is_some() {
             self.in_thumbs = false;
         } else {
             self.run(Command::Exit);
@@ -1469,7 +1560,10 @@ impl App {
                 format!("{}{star} – {}", doc.path.file_name().unwrap_or_default().to_string_lossy(), sys::NAME)
             }
             _ if self.in_thumbs => format!("{} – {}", self.thumbs.folder.display(), sys::NAME),
-            _ => sys::NAME.to_string(),
+            _ => match &self.player {
+                Some(player) => format!("{} – {}", ui::file_name(&player.path), sys::NAME),
+                None => sys::NAME.to_string(),
+            },
         };
         if title != self.last_title {
             self.ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
@@ -1579,6 +1673,7 @@ impl App {
         self.load_step();
         self.keys();
         self.dropped();
+        self.media_step();
         self.show_step();
         self.animate();
         self.update_step();

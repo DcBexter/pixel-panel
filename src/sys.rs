@@ -14,9 +14,9 @@ pub enum WallpaperMode {
     Previous,
 }
 
-/// The endings the program offers itself for.
+/// The endings the program offers itself for. Most people have another program for reading PDF files.
 pub fn file_types() -> Vec<String> {
-    crate::img::endings()
+    crate::img::endings().into_iter().filter(|ending| ending != "pdf").collect()
 }
 
 pub use os::*;

@@ -13,7 +13,7 @@ Zwölf Sprachen, erweiterbar mit Plugins, kostenlos und ohne Anmeldung</p>
 
 <p align="center"><img src="packaging/bildschirm.png" alt="Ein Bild in Pixel Panel" width="800"></p>
 
-Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen, alles auch über die Tastatur.
+Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen. Papier kommt vom Scanner dazu.
 
 ## Herunterladen
 
@@ -33,14 +33,18 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 | T | Miniaturen |
 | Maus ziehen, dann Strg+Y | Zuschneiden |
 | L / R | Nach links / rechts drehen |
+| Strg+Umschalt+L / R | JPG-Datei verlustfrei drehen |
 | Strg+R | Größe ändern |
 | Umschalt+G | Farben ändern |
+| F12 | Zeichnen: Pinsel, Linie, Pfeil, Rechteck, Ellipse, Füllen, Radierer |
+| F9 | Text im Bild erkennen |
+| G | Video oder Ton anhalten / abspielen |
 | B | Viele Bilder umwandeln oder umbenennen |
 | W | Diashow |
 | S | Speichern unter |
 | F1 | Alle Tastenkürzel |
 
-**Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, DDS, EXR, HDR, QOI, PNM und Farbfeld, mit dem mitgelieferten Plugin auch SVG.
+**Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, DDS, EXR, HDR, QOI, PNM und Farbfeld, mit dem mitgelieferten Plugin auch SVG. Nur zum Ansehen: PDF, Videos (MP4, MOV, MKV, WebM, AVI …) und Ton (MP3, M4A, FLAC, WAV …).
 
 **Kommandozeile:** `pixel-panel *.png /resize_long=1600 /convert=klein\*.jpg` wandelt ohne Fenster um. Alle Optionen zeigt `pixel-panel --help`.
 
@@ -48,7 +52,10 @@ Bilder ansehen, zuschneiden, verbessern, umwandeln und viele auf einmal umbenenn
 
 - **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
 - **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
-- **Noch nicht dabei:** Scannen, Texterkennung, Video und Ton, PDF, verlustfreies Drehen von JPGs, Malwerkzeuge.
+- **Video und Ton** spielt das System ab. Fehlt Windows dafür eine Erweiterung, zeigt das Programm einen Knopf zur passenden Seite im Microsoft Store. Bei vielen Handyvideos sind das die „HEVC-Videoerweiterungen“ (knapp 1 €). Linux braucht `libmpv`.
+- **Scannen** steht unter **Datei → Scannen**, mehrere Seiten lassen sich als eine TIFF-Datei speichern. Linux braucht `scanimage` (SANE) und nimmt den ersten Scanner, eine Seite auf einmal.
+- **Texterkennung** liest das ganze Bild oder die Auswahl, in Windows in den Sprachen, die dort eingerichtet sind. Linux braucht `tesseract` mit der eigenen Sprache, für Deutsch zum Beispiel `tesseract-ocr-deu`.
+- **JPG verlustfrei drehen** ändert nur die Angabe in der Datei, wie herum das Foto gehört. Die Bilddaten bleiben unberührt. Sehr alte Programme beachten diese Angabe nicht.
 - **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, in Fedora mit `sudo dnf remove pixel-panel`, in openSUSE mit `sudo zypper remove pixel-panel`. Ohne Installation: `pixel-panel --unregister` nimmt die Dateitypen zurück, danach die Programmdatei löschen.
 - **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.

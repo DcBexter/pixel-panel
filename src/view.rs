@@ -189,11 +189,11 @@ impl App {
         self.zoom_to(next_zoom(self.view.zoom, up, self.conf.zoom_step), around);
     }
 
-    fn to_screen(&self, point: Pos2) -> Pos2 {
+    pub fn to_screen(&self, point: Pos2) -> Pos2 {
         self.view.area.center() + (point - self.view.center) * self.view.zoom / self.ctx.pixels_per_point()
     }
 
-    fn to_image(&self, point: Pos2) -> Pos2 {
+    pub fn to_image(&self, point: Pos2) -> Pos2 {
         self.view.center + (point - self.view.area.center()) * self.ctx.pixels_per_point() / self.view.zoom
     }
 
@@ -205,6 +205,10 @@ impl App {
             Color32::from_rgb(self.conf.background[0], self.conf.background[1], self.conf.background[2])
         };
         ui.painter().rect_filled(area, 0.0, back);
+        if self.player.is_some() {
+            self.media_canvas(ui, area);
+            return;
+        }
         let response = ui.allocate_rect(area, Sense::click_and_drag());
         self.view.area = area;
         let Some(img) = self.image().cloned() else {
@@ -254,9 +258,10 @@ impl App {
             );
         }
         self.draw_selection(&painter);
+        self.draw_paint(&painter);
     }
 
-    fn empty(&mut self, ui: &egui::Ui, area: Rect, back: Color32) {
+    fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
         let text = match self.failed() {
             Some(error) => error.to_string(),
             None if self.loading() => return,
@@ -271,7 +276,16 @@ impl App {
             let place = Rect::from_center_size(area.center() - vec2(0.0, 20.0), Vec2::splat(96.0));
             ui.painter().image(self.logo(), place, whole, Color32::WHITE);
         }
+        let below = text_center.y + galley.size().y / 2.0 + 16.0;
         ui.painter().galley(text_center - galley.size() / 2.0, galley, gray);
+        if let Some(extension) = self.extension {
+            let place = Rect::from_center_size(pos2(area.center().x, below + 14.0), vec2(240.0, 28.0));
+            if ui.put(place, egui::Button::new(crate::lang::tr(extension.button)).min_size(place.size())).clicked()
+                && let Err(error) = open::that_detached(extension.address)
+            {
+                self.error(error.to_string());
+            }
+        }
     }
 
     pub fn loading(&self) -> bool {
@@ -359,6 +373,12 @@ impl App {
         self.wheel(ui, response, pos, size);
 
         let free = self.dialog.is_none();
+        if free && !self.fullscreen && self.paint_pointer(ui, response) {
+            if response.dragged_by(PointerButton::Secondary) || response.dragged_by(PointerButton::Middle) {
+                self.view.center -= response.drag_delta() * ui.pixels_per_point() / self.view.zoom;
+            }
+            return;
+        }
         if self.fullscreen || !free {
             // no selection here: clicks browse, and every button moves the picture
             self.browse_pointer(ui, response, free);
@@ -431,6 +451,20 @@ impl App {
             self.wheel_browse(lines);
         } else if delta != Vec2::ZERO {
             self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
+        }
+    }
+
+    /// Over a video the wheel can only browse.
+    pub fn media_wheel(&mut self, ui: &egui::Ui, response: &egui::Response) {
+        if response.contains_pointer() {
+            let (lines, ctrl) = wheel_lines(ui.input(|input| input.events.clone()));
+            if self.conf.wheel_browses && !ctrl {
+                self.wheel_browse(lines);
+            }
+            if ui.input(|input| input.pointer.delta() != Vec2::ZERO) {
+                self.pointer_moved = Instant::now();
+            }
+            self.hide_cursor_when_still(ui);
         }
     }
 

@@ -36,7 +36,7 @@ Priority: optional
 Homepage: https://github.com/DcBexter/pixel-panel
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= $glibc), libgcc-s1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libegl1, libvulkan1
-Recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, libglib2.0-bin, cups-client, pkexec | policykit-1
+Recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, libglib2.0-bin, cups-client, pkexec | policykit-1, libmpv2 | libmpv1, sane-utils, tesseract-ocr
 Description: Fast picture viewer, editor and converter
 CONTROL
 dpkg-deb --root-owner-group --build "$root" "dist/Pixel-Panel-Linux-amd64.deb"
@@ -55,6 +55,7 @@ Requires: libwayland-client.so.0()(64bit), libwayland-cursor.so.0()(64bit), libw
 Requires: libxkbcommon.so.0()(64bit), libxkbcommon-x11.so.0()(64bit), libX11.so.6()(64bit), libX11-xcb.so.1()(64bit)
 Requires: libXcursor.so.1()(64bit), libXi.so.6()(64bit), libEGL.so.1()(64bit), libvulkan.so.1()(64bit)
 Recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, /usr/bin/gdbus, cups-client, polkit
+Recommends: libmpv.so.2()(64bit), /usr/bin/scanimage, /usr/bin/tesseract
 %description
 Fast picture viewer, editor and converter
 %install

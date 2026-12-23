@@ -145,17 +145,18 @@ fn changes_do_not_get_lost() {
     assert_eq!(rig.app().position, 1);
 }
 
+fn mouse(rig: &mut Rig, pos: egui::Pos2, pressed: Option<bool>) {
+    rig.h.event(egui::Event::PointerMoved(pos));
+    if let Some(pressed) = pressed {
+        rig.h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE });
+    }
+    rig.h.step();
+}
+
 #[test]
 fn selecting_with_the_mouse() {
     let mut rig = Rig::new(1);
     let mid = rig.app().view.area.center();
-    let mouse = |rig: &mut Rig, pos: egui::Pos2, pressed: Option<bool>| {
-        rig.h.event(egui::Event::PointerMoved(pos));
-        if let Some(pressed) = pressed {
-            rig.h.event(egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: NONE });
-        }
-        rig.h.step();
-    };
     // at 100 % the picture is 100 x 80 around the middle
     mouse(&mut rig, mid - vec2(30.0, 20.0), Some(true));
     mouse(&mut rig, mid, None);
@@ -227,6 +228,80 @@ fn pages_and_animation() {
     rig.wait(|app| app.frame == 2);
     rig.key(NONE, Key::G);
     assert!(!rig.app().playing);
+}
+
+#[test]
+fn drawing_with_the_mouse() {
+    let mut rig = Rig::new(1);
+    rig.key(NONE, Key::F12);
+    rig.h.run_steps(2);
+    assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+    let mid = rig.app().view.area.center();
+    mouse(&mut rig, mid - vec2(20.0, 0.0), Some(true));
+    mouse(&mut rig, mid + vec2(20.0, 0.0), None);
+    mouse(&mut rig, mid + vec2(20.0, 0.0), Some(false));
+    let color = rig.app().paint.as_ref().unwrap().color;
+    let pixel = |rig: &mut Rig, x, y| rig.app().image().unwrap()[(x, y)].0;
+    assert_eq!((pixel(&mut rig, 50, 40), pixel(&mut rig, 50, 60)), (color, [50, 60, 60, 255]));
+    assert!(rig.app().selection.is_none() && rig.app().dirty && rig.app().undo.len() == 1);
+    // the colour of the picture into the hand
+    rig.app().paint.as_mut().unwrap().tool = paint::Tool::Pick;
+    mouse(&mut rig, mid + vec2(10.5, 20.5), Some(true));
+    mouse(&mut rig, mid + vec2(10.5, 20.5), Some(false));
+    assert_eq!((rig.app().paint.as_ref().unwrap().color, rig.app().undo.len()), ([60, 60, 60, 255], 1));
+    rig.key(CTRL, Key::Z);
+    assert_eq!(pixel(&mut rig, 50, 40), [50, 40, 60, 255]);
+    rig.key(NONE, Key::Escape);
+    assert!(rig.app().paint.is_none() && rig.app().doc.is_some());
+}
+
+#[test]
+fn a_jpg_file_is_turned_from_the_keys() {
+    let mut rig = Rig::new(1);
+    let path = rig.file("photo.jpg");
+    let picture = RgbaImage::from_pixel(64, 32, image::Rgba([90, 90, 90, 255]));
+    img::save(&[(Arc::new(picture), 0)], &path, &Default::default(), None).unwrap();
+    assert!(!rig.app().allowed(Command::Lossless(img::JpegTurn::Left)), "a PNG");
+    rig.app().open(&path);
+    rig.wait(|app| app.path().is_some_and(|shown| shown.ends_with("photo.jpg")));
+    rig.key(CTRL | Modifiers::SHIFT, Key::R);
+    rig.wait(|app| !app.loading());
+    assert_eq!((rig.size(), rig.app().dirty), ((32, 64), false));
+}
+
+/// A server plays nothing. There the message takes the place of the sound, and everything else is the same.
+#[test]
+fn a_sound_between_pictures() {
+    let mut rig = Rig::new(2);
+    let (sound, moved) = (rig.file("p1a.wav"), rig.file("p3.wav"));
+    let mut wav =
+        b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0".to_vec();
+    wav.resize(wav.len() + 8000, 128);
+    std::fs::write(&sound, wav).unwrap();
+    rig.key(NONE, Key::F5);
+    rig.wait(|app| app.files.len() == 3);
+    rig.key(NONE, Key::Space);
+    assert!(rig.app().doc.is_none() && (rig.app().player.is_some() || rig.app().failed().is_some()));
+    if rig.app().player.is_some() {
+        rig.h.run_steps(2);
+        assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+        assert_eq!(rig.app().path(), Some(&*sound));
+        // closed for as long as another name takes
+        rig.app().release(std::slice::from_ref(&sound));
+        assert!(rig.app().player.is_none());
+        std::fs::rename(&sound, &moved).unwrap();
+        rig.app().files_changed(&[], &[(sound, moved.clone())]);
+        rig.app().show_again();
+        rig.wait(|app| app.player.is_some() || app.failed().is_some());
+        // gone, so the next one is shown
+        rig.app().release(std::slice::from_ref(&moved));
+        rig.app().files_changed(&[moved], &[]);
+        rig.app().show_again();
+    } else {
+        rig.key(NONE, Key::Space);
+    }
+    rig.wait(|app| app.doc.is_some());
+    assert_eq!((rig.size(), rig.app().player.is_none()), ((110, 80), true));
 }
 
 #[test]
