@@ -3261,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "pixel-panel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -3270,6 +3270,7 @@ dependencies = [
  "egui-phosphor",
  "egui_kittest",
  "fast_image_resize",
+ "gif",
  "image",
  "jpeg-encoder",
  "kamadak-exif",

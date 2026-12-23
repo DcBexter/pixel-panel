@@ -38,17 +38,19 @@ pub enum Advance {
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Show {
+pub struct SlideshowOptions {
     pub advance: Advance,
     pub seconds: f32,
-    pub again: bool,
-    pub text: bool,
+    #[serde(alias = "again")]
+    pub repeat: bool,
+    #[serde(alias = "text")]
+    pub show_text: bool,
     pub fullscreen: bool,
 }
 
-impl Default for Show {
+impl Default for SlideshowOptions {
     fn default() -> Self {
-        Self { advance: Advance::Timer, seconds: 5.0, again: false, text: true, fullscreen: true }
+        Self { advance: Advance::Timer, seconds: 5.0, repeat: false, show_text: true, fullscreen: true }
     }
 }
 
@@ -56,39 +58,52 @@ impl Default for Show {
 #[serde(default)]
 pub struct Conf {
     /// empty: the system's language
-    pub lang: String,
+    #[serde(alias = "lang")]
+    pub language_code: String,
     pub look: Look,
     pub fit: Fit,
     pub zoom_lock: bool,
     pub smooth: bool,
     pub checkers: bool,
-    pub back: [u8; 3],
+    #[serde(alias = "back")]
+    pub background: [u8; 3],
     pub wheel_browses: bool,
     pub centered: bool,
     pub loop_folder: bool,
     pub sort: Sort,
-    pub sort_down: bool,
+    #[serde(alias = "sort_down")]
+    pub sort_descending: bool,
     pub rotate_exif: bool,
-    pub undo: usize,
+    #[serde(alias = "undo")]
+    pub undo_steps: usize,
     pub ask_delete: bool,
     pub toolbar: bool,
-    pub status: bool,
-    pub menu: bool,
+    #[serde(alias = "status")]
+    pub status_bar: bool,
+    #[serde(alias = "menu")]
+    pub menu_bar: bool,
     pub icon_size: f32,
     pub thumb_size: f32,
     /// percent for each step; 0 uses the table
     pub zoom_step: f32,
-    pub full_text: String,
-    pub show_text: String,
-    pub show: Show,
-    pub save: crate::img::SaveOpt,
+    #[serde(alias = "full_text")]
+    pub fullscreen_text: String,
+    #[serde(alias = "show_text")]
+    pub slideshow_text: String,
+    #[serde(alias = "show")]
+    pub slideshow: SlideshowOptions,
+    #[serde(alias = "save")]
+    pub save_options: crate::img::SaveOptions,
     pub resize: crate::ops::Resize,
     pub batch: crate::batch::Batch,
-    pub capture: crate::dialogs::CaptureOpt,
-    pub recent: Vec<PathBuf>,
-    pub folders: Vec<PathBuf>,
+    pub capture: crate::dialogs::CaptureOptions,
+    #[serde(alias = "recent")]
+    pub recent_files: Vec<PathBuf>,
+    #[serde(alias = "folders")]
+    pub recent_folders: Vec<PathBuf>,
     pub plugins_off: Vec<String>,
-    pub window: Option<[f32; 4]>,
+    #[serde(alias = "window")]
+    pub window_rect: Option<[f32; 4]>,
     pub maximized: bool,
     pub update_off: bool,
     pub update_last: i64,
@@ -98,38 +113,38 @@ pub struct Conf {
 impl Default for Conf {
     fn default() -> Self {
         Self {
-            lang: String::new(),
+            language_code: String::new(),
             look: Look::System,
             fit: Fit::OnlyBig,
             zoom_lock: false,
             smooth: true,
             checkers: false,
-            back: [0; 3],
+            background: [0; 3],
             wheel_browses: true,
             centered: true,
             loop_folder: false,
             sort: Sort::Name,
-            sort_down: false,
+            sort_descending: false,
             rotate_exif: true,
-            undo: 5,
+            undo_steps: 5,
             ask_delete: true,
             toolbar: true,
-            status: true,
-            menu: true,
+            status_bar: true,
+            menu_bar: true,
             icon_size: 24.0,
             thumb_size: 140.0,
             zoom_step: 0.0,
-            full_text: "$D$F  $X  |  $W x $H  |  $S  |  $T".into(),
-            show_text: "$D$F  $X".into(),
-            show: Show::default(),
-            save: Default::default(),
+            fullscreen_text: "$D$F  $X  |  $W x $H  |  $S  |  $T".into(),
+            slideshow_text: "$D$F  $X".into(),
+            slideshow: SlideshowOptions::default(),
+            save_options: Default::default(),
             resize: Default::default(),
             batch: Default::default(),
             capture: Default::default(),
-            recent: Vec::new(),
-            folders: Vec::new(),
+            recent_files: Vec::new(),
+            recent_folders: Vec::new(),
             plugins_off: Vec::new(),
-            window: None,
+            window_rect: None,
             maximized: false,
             update_off: false,
             update_last: 0,
@@ -139,27 +154,30 @@ impl Default for Conf {
 }
 
 pub fn exe_dir() -> PathBuf {
-    std::env::current_exe().ok().and_then(|e| e.parent().map(PathBuf::from)).unwrap_or_default()
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
 }
 
 /// Where the settings are.
-pub fn dir() -> PathBuf {
+pub fn settings_dir() -> PathBuf {
     let here = exe_dir();
     if here.join("settings.json").exists() {
         return here;
     }
-    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).filter(|p| p.is_absolute());
+    let env = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute());
     if cfg!(windows) {
         env("APPDATA").unwrap_or(here).join("Pixel Panel")
     } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).unwrap_or(here).join("pixel-panel")
+        env("XDG_CONFIG_HOME")
+            .or_else(|| env("HOME").map(|home| home.join(".config")))
+            .unwrap_or(here)
+            .join("pixel-panel")
     }
 }
 
 /// The folders that can hold plugins or languages: beside the program, of the package, of the person.
 pub fn data_dirs(name: &str) -> Vec<PathBuf> {
     let here = exe_dir();
-    let mut dirs = vec![here.join(name), dir().join(name)];
+    let mut dirs = vec![here.join(name), settings_dir().join(name)];
     if !cfg!(windows) {
         dirs.push(here.join("../lib/pixel-panel").join(name));
     }
@@ -168,22 +186,30 @@ pub fn data_dirs(name: &str) -> Vec<PathBuf> {
 }
 
 pub fn load() -> Conf {
-    let mut c: Conf = match std::fs::read(dir().join("settings.json")) {
-        Ok(t) => serde_json::from_slice(&t).unwrap_or_default(),
+    let file = settings_dir().join("settings.json");
+    let mut conf: Conf = match std::fs::read(&file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            // the next change writes the file again, so the damaged one is kept beside it
+            let kept = file.with_extension("damaged.json");
+            let _ = std::fs::copy(&file, &kept);
+            eprintln!("{}: {error} ({})", file.display(), kept.display());
+            Conf::default()
+        }),
         Err(_) => Conf::default(),
     };
-    c.undo = c.undo.min(20);
-    if c.lang.is_empty() {
+    conf.undo_steps = conf.undo_steps.min(20);
+    if conf.language_code.is_empty() {
         // the language chosen in the setup counts until another one is chosen in the program
         let setup = std::fs::read_to_string(exe_dir().join("setup.ini")).unwrap_or_default();
-        c.lang = setup.lines().find_map(|l| l.strip_prefix("Language=")).unwrap_or_default().trim().to_string();
+        conf.language_code =
+            setup.lines().find_map(|line| line.strip_prefix("Language=")).unwrap_or_default().trim().to_string();
     }
-    c
+    conf
 }
 
 impl Conf {
     pub fn language(&self) -> String {
-        if self.lang.is_empty() { crate::lang::system() } else { self.lang.clone() }
+        if self.language_code.is_empty() { crate::lang::system_language() } else { self.language_code.clone() }
     }
 
     pub fn store(&self) {
@@ -191,27 +217,27 @@ impl Conf {
         if cfg!(test) {
             return;
         }
-        let dir = dir();
+        let dir = settings_dir();
         let (file, part) = (dir.join("settings.json"), dir.join("settings.json.part"));
         let write = || {
             std::fs::create_dir_all(&dir)?;
             std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
             std::fs::rename(&part, &file)
         };
-        if let Err(e) = write() {
-            eprintln!("{}: {e}", file.display());
+        if let Err(error) = write() {
+            eprintln!("{}: {error}", file.display());
         }
     }
 
     pub fn remember(&mut self, file: &std::path::Path) {
-        let put = |list: &mut Vec<PathBuf>, p: PathBuf| {
-            list.retain(|x| *x != p);
-            list.insert(0, p);
+        let put = |list: &mut Vec<PathBuf>, path: PathBuf| {
+            list.retain(|entry| *entry != path);
+            list.insert(0, path);
             list.truncate(15);
         };
-        put(&mut self.recent, file.to_path_buf());
-        if let Some(d) = file.parent() {
-            put(&mut self.folders, d.to_path_buf());
+        put(&mut self.recent_files, file.to_path_buf());
+        if let Some(folder) = file.parent() {
+            put(&mut self.recent_folders, folder.to_path_buf());
         }
     }
 }
@@ -222,9 +248,15 @@ mod tests {
 
     #[test]
     fn old_and_new_settings_can_be_read() {
-        let c: Conf = serde_json::from_str(r#"{"undo": 3, "gone": 1, "show": {"seconds": 2.0}}"#).unwrap();
-        assert_eq!((c.undo, c.show.seconds, c.show.again), (3, 2.0, false));
+        let settings: Conf = serde_json::from_str(r#"{"undo": 3, "gone": 1, "show": {"seconds": 2.0}}"#).unwrap();
+        assert_eq!((settings.undo_steps, settings.slideshow.seconds, settings.slideshow.repeat), (3, 2.0, false));
         let back: Conf = serde_json::from_slice(&serde_json::to_vec(&Conf::default()).unwrap()).unwrap();
         assert_eq!(back.fit, Fit::OnlyBig);
+        // the names of version 0.1.0
+        let old =
+            r#"{"undo": 4, "show_text": "$N", "show": {"again": true}, "save": {"png": 2}, "resize": {"w": 7.0}}"#;
+        let settings: Conf = serde_json::from_str(old).unwrap();
+        assert_eq!((settings.undo_steps, settings.slideshow_text.as_str(), settings.slideshow.repeat), (4, "$N", true));
+        assert_eq!((settings.save_options.png_level, settings.resize.width), (2, 7.0));
     }
 }

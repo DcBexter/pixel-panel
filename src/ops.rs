@@ -13,15 +13,18 @@ pub type Rect = [u32; 4];
 #[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Colors {
-    pub bright: i32,
+    #[serde(alias = "bright")]
+    pub brightness: i32,
     pub contrast: i32,
     pub gamma: f32,
-    pub sat: i32,
-    pub rgb: [i32; 3],
+    #[serde(alias = "sat")]
+    pub saturation: i32,
+    #[serde(alias = "rgb")]
+    pub channels: [i32; 3],
 }
 
 impl Colors {
-    pub const NONE: Self = Self { bright: 0, contrast: 0, gamma: 1.0, sat: 0, rgb: [0; 3] };
+    pub const NONE: Self = Self { brightness: 0, contrast: 0, gamma: 1.0, saturation: 0, channels: [0; 3] };
 }
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -56,12 +59,15 @@ pub enum Side {
 #[serde(default)]
 pub struct Resize {
     /// pixels or percent; 0 follows from the other one
-    pub w: f32,
-    pub h: f32,
+    #[serde(alias = "w")]
+    pub width: f32,
+    #[serde(alias = "h")]
+    pub height: f32,
     pub percent: bool,
     /// Long and Short take `w` as the length of that side
     pub side: Side,
-    pub keep: bool,
+    #[serde(alias = "keep")]
+    pub keep_ratio: bool,
     pub no_larger: bool,
     pub filter: Filter,
     pub sharpen: bool,
@@ -71,11 +77,11 @@ impl Default for Resize {
     fn default() -> Self {
         let filter = Filter::Lanczos;
         Self {
-            w: 1920.0,
-            h: 0.0,
+            width: 1920.0,
+            height: 0.0,
             percent: false,
             side: Side::Both,
-            keep: true,
+            keep_ratio: true,
             no_larger: false,
             filter,
             sharpen: false,
@@ -84,43 +90,47 @@ impl Default for Resize {
 }
 
 impl Resize {
-    pub fn target(&self, w: u32, h: u32) -> (u32, u32) {
-        let (fw, fh) = (w as f32, h as f32);
-        let (kw, kh) = self.factors(fw, fh);
-        if self.no_larger && (kw > 1.0 || kh > 1.0) {
-            return (w, h);
+    pub fn target(&self, width: u32, height: u32) -> (u32, u32) {
+        let (float_width, float_height) = (width as f32, height as f32);
+        let (width_factor, height_factor) = self.factors(float_width, float_height);
+        if self.no_larger && (width_factor > 1.0 || height_factor > 1.0) {
+            return (width, height);
         }
-        let px = |s: f32, k: f32| ((s * k).round() as u32).clamp(1, 60_000);
-        (px(fw, kw), px(fh, kh))
+        let scaled_side = |side: f32, factor: f32| ((side * factor).round() as u32).clamp(1, 60_000);
+        (scaled_side(float_width, width_factor), scaled_side(float_height, height_factor))
     }
 
     /// The factors for width and height, from the size of the picture.
-    fn factors(&self, fw: f32, fh: f32) -> (f32, f32) {
+    fn factors(&self, float_width: f32, float_height: f32) -> (f32, f32) {
         match self.side {
             Side::Long => {
-                let k = self.w / fw.max(fh);
-                (k, k)
+                let factor = self.width / float_width.max(float_height);
+                (factor, factor)
             }
             Side::Short => {
-                let k = self.w / fw.min(fh);
-                (k, k)
+                let factor = self.width / float_width.min(float_height);
+                (factor, factor)
             }
             Side::Both => {
-                let (kw, kh) = if self.percent { (self.w / 100.0, self.h / 100.0) } else { (self.w / fw, self.h / fh) };
-                self.fit(kw, kh)
+                let (width_factor, height_factor) = if self.percent {
+                    (self.width / 100.0, self.height / 100.0)
+                } else {
+                    (self.width / float_width, self.height / float_height)
+                };
+                self.fit(width_factor, height_factor)
             }
         }
     }
 
     /// Both sides are free: a zero one follows from the other, and the proportions may be kept.
-    fn fit(&self, kw: f32, kh: f32) -> (f32, f32) {
-        match (kw > 0.0, kh > 0.0) {
+    fn fit(&self, width_factor: f32, height_factor: f32) -> (f32, f32) {
+        match (width_factor > 0.0, height_factor > 0.0) {
             (false, false) => (1.0, 1.0),
-            (true, false) => (kw, if self.keep { kw } else { 1.0 }),
-            (false, true) => (if self.keep { kh } else { 1.0 }, kh),
+            (true, false) => (width_factor, if self.keep_ratio { width_factor } else { 1.0 }),
+            (false, true) => (if self.keep_ratio { height_factor } else { 1.0 }, height_factor),
             // both given and the proportions kept: it fits into them
-            _ if self.keep => (kw.min(kh), kw.min(kh)),
-            _ => (kw, kh),
+            _ if self.keep_ratio => (width_factor.min(height_factor), width_factor.min(height_factor)),
+            _ => (width_factor, height_factor),
         }
     }
 }
@@ -134,9 +144,11 @@ pub struct Text {
     pub text: String,
     pub size: f32,
     pub color: [u8; 4],
-    pub back: Option<[u8; 4]>,
+    #[serde(alias = "back")]
+    pub background: Option<[u8; 4]>,
     pub corner: Corner,
-    pub at: [i32; 2],
+    #[serde(alias = "at")]
+    pub offset: [i32; 2],
     /// a font file; empty uses the one of the program
     pub font: PathBuf,
 }
@@ -147,9 +159,9 @@ impl Default for Text {
             text: String::new(),
             size: 48.0,
             color: [255; 4],
-            back: None,
+            background: None,
             corner: 0,
-            at: [20, 20],
+            offset: [20, 20],
             font: PathBuf::new(),
         }
     }
@@ -264,23 +276,23 @@ impl Op {
     }
 
     /// The same for a copy `k` times as large; used for previews.
-    pub fn scaled(&self, k: f32) -> Op {
-        let px = |n: i32| (n as f32 * k).round() as i32;
+    pub fn scaled(&self, factor: f32) -> Op {
+        let scale_value = |value: i32| (value as f32 * factor).round() as i32;
         let mut op = self.clone();
         match &mut op {
             Op::Effect(
                 Effect::Median | Effect::Explosion | Effect::Pixelize | Effect::RainDrops | Effect::Button3d,
-                n,
+                amount,
             ) => {
-                *n = px(*n).max(1);
+                *amount = scale_value(*amount).max(1);
             }
-            Op::Canvas { add, .. } => *add = add.map(px),
-            Op::Frame(rings) => rings.iter_mut().for_each(|r| r.0 = (r.0 as f32 * k).ceil() as u32),
-            Op::Text(t) => {
-                t.size *= k;
-                t.at = t.at.map(px);
+            Op::Canvas { add, .. } => *add = add.map(scale_value),
+            Op::Frame(rings) => rings.iter_mut().for_each(|ring| ring.0 = (ring.0 as f32 * factor).ceil() as u32),
+            Op::Text(text) => {
+                text.size *= factor;
+                text.offset = text.offset.map(scale_value);
             }
-            Op::Overlay { at, .. } => *at = at.map(px),
+            Op::Overlay { at, .. } => *at = at.map(scale_value),
             _ => {}
         }
         op
@@ -288,242 +300,303 @@ impl Op {
 
     /// Changes the picture, or the part given where the size stays.
     pub fn run(&self, img: &mut RgbaImage, part: Option<Rect>) -> Result<(), String> {
-        if let Some([x, y, w, h]) = part.filter(|_| self.in_place()) {
-            let mut cut = imageops::crop_imm(img, x, y, w, h).to_image();
+        if let Some([x, y, width, height]) = part.filter(|_| self.in_place()) {
+            let mut cut = imageops::crop_imm(img, x, y, width, height).to_image();
             self.run(&mut cut, None)?;
             imageops::replace(img, &cut, x as i64, y as i64);
             return Ok(());
         }
         match self {
-            Op::Colors(c) => colors(img, c),
-            Op::Gray => each(img, |p| {
-                let l = (gray(p) + 0.5) as u8;
-                [l, l, l, p[3]]
+            Op::Colors(colors) => adjust_colors(img, colors),
+            Op::Gray => for_each_pixel(img, |pixel| {
+                let gray_level = (gray_value(pixel) + 0.5) as u8;
+                [gray_level, gray_level, gray_level, pixel[3]]
             }),
-            Op::Negative(None) => each(img, |p| [255 - p[0], 255 - p[1], 255 - p[2], p[3]]),
-            Op::Negative(Some(c)) => each(img, |mut p| {
-                p[*c as usize % 3] ^= 255;
-                p
+            Op::Negative(None) => {
+                for_each_pixel(img, |pixel| [255 - pixel[0], 255 - pixel[1], 255 - pixel[2], pixel[3]])
+            }
+            Op::Negative(Some(channel)) => for_each_pixel(img, |mut pixel| {
+                pixel[*channel as usize % 3] ^= 255;
+                pixel
             }),
-            Op::Swap(s) => each(img, |p| [p[s[0] as usize], p[s[1] as usize], p[s[2] as usize], p[3]]),
-            Op::Channel(c) => each(img, |p| {
-                let v = p[*c as usize];
-                [v, v, v, 255]
+            Op::Swap(order) => for_each_pixel(img, |pixel| {
+                [pixel[order[0] as usize], pixel[order[1] as usize], pixel[order[2] as usize], pixel[3]]
             }),
-            Op::Depth { colors, dither, gray } => depth(img, *colors, *dither, *gray),
-            Op::Auto => auto(img),
-            Op::Effect(e, n) => effect(img, *e, *n),
-            Op::Plugin(name, n) => *img = crate::plugin::effect(name, *n, img)?,
+            Op::Channel(channel) => for_each_pixel(img, |pixel| {
+                let value = pixel[*channel as usize];
+                [value, value, value, 255]
+            }),
+            Op::Depth { colors, dither, gray } => reduce_colors(img, *colors, *dither, *gray),
+            Op::Auto => auto_colors(img),
+            Op::Effect(effect, strength) => run_effect(img, *effect, *strength),
+            Op::Plugin(name, strength) => *img = crate::plugin::run_effect(name, *strength, img)?,
             Op::Right => *img = imageops::rotate90(img),
             Op::Left => *img = imageops::rotate270(img),
             Op::Half => imageops::rotate180_in_place(img),
             Op::FlipH => imageops::flip_horizontal_in_place(img),
             Op::FlipV => imageops::flip_vertical_in_place(img),
-            Op::Turn { degrees, back } => *img = turn(img, *degrees, *back),
-            Op::Resize(r) => {
-                let (w, h) = r.target(img.width(), img.height());
-                if (w, h) != img.dimensions() {
-                    room(w, h)?;
-                    *img = resize(img, w, h, r.filter);
-                    if r.sharpen {
-                        effect(img, Effect::Sharpen, 15);
+            Op::Turn { degrees, back } => *img = rotate_by_degrees(img, *degrees, *back),
+            Op::Resize(settings) => {
+                let (width, height) = settings.target(img.width(), img.height());
+                if (width, height) != img.dimensions() {
+                    check_size(width, height)?;
+                    *img = resize(img, width, height, settings.filter);
+                    if settings.sharpen {
+                        run_effect(img, Effect::Sharpen, 15);
                     }
                 }
             }
-            Op::Crop([x, y, w, h]) => {
+            Op::Crop([x, y, width, height]) => {
                 let (x, y) = (*x.min(&(img.width() - 1)), *y.min(&(img.height() - 1)));
-                *img = imageops::crop_imm(img, x, y, (*w).max(1), (*h).max(1)).to_image();
+                *img = imageops::crop_imm(img, x, y, (*width).max(1), (*height).max(1)).to_image();
             }
             Op::CropAt { size, at, corner } => {
-                let [x, y] = place(img.dimensions(), (size[0], size[1]), *corner, *at);
+                let [x, y] = place_in_corner(img.dimensions(), (size[0], size[1]), *corner, *at);
                 let (x0, y0) = (x.clamp(0, img.width() as i32 - 1), y.clamp(0, img.height() as i32 - 1));
                 let (x1, y1) = (x + size[0] as i32, y + size[1] as i32);
                 *img = imageops::crop_imm(img, x0 as u32, y0 as u32, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
                     .to_image();
             }
             Op::Trim(near) => {
-                if let Some([x, y, w, h]) = border(img, *near) {
-                    *img = imageops::crop_imm(img, x, y, w, h).to_image();
+                if let Some([x, y, width, height]) = find_border(img, *near) {
+                    *img = imageops::crop_imm(img, x, y, width, height).to_image();
                 }
             }
-            Op::Canvas { add: [l, t, r, b], back } => {
-                let size = |s: u32, a: i32, b: i32| (s as i64 + a as i64 + b as i64).clamp(1, 60_000) as u32;
-                let (w, h) = (size(img.width(), *l, *r), size(img.height(), *t, *b));
-                room(w, h)?;
-                let mut new = RgbaImage::from_pixel(w, h, Rgba(*back));
-                imageops::replace(&mut new, img, *l as i64, *t as i64);
+            Op::Canvas { add: [left, top, right, bottom], back } => {
+                let size = |side: u32, before: i32, after: i32| {
+                    (side as i64 + before as i64 + after as i64).clamp(1, 60_000) as u32
+                };
+                let (width, height) = (size(img.width(), *left, *right), size(img.height(), *top, *bottom));
+                check_size(width, height)?;
+                let mut new = RgbaImage::from_pixel(width, height, Rgba(*back));
+                imageops::replace(&mut new, img, *left as i64, *top as i64);
                 *img = new;
             }
             Op::Frame(rings) => {
-                for (n, back) in rings.iter().rev().filter(|r| r.0 > 0) {
-                    let n = *n as i32;
-                    Op::Canvas { add: [n; 4], back: *back }.run(img, None)?;
+                for (ring_width, back) in rings.iter().rev().filter(|ring| ring.0 > 0) {
+                    let amount = *ring_width as i32;
+                    Op::Canvas { add: [amount; 4], back: *back }.run(img, None)?;
                 }
             }
-            Op::Text(t) => write_text(img, t)?,
+            Op::Text(text) => write_text(img, text)?,
             Op::Overlay { file, corner, at, percent } => {
-                let mut top = (*crate::img::load(file, 0, true)?.frames[0].0).clone();
-                each(&mut top, |[r, g, b, a]| [r, g, b, (a as u32 * *percent as u32 / 100) as u8]);
-                let [x, y] = place(img.dimensions(), top.dimensions(), *corner, *at);
-                imageops::overlay(img, &top, x as i64, y as i64);
+                let mut overlay_image = (*crate::img::load(file, 0, true)?.frames[0].0).clone();
+                for_each_pixel(&mut overlay_image, |[r, g, b, a]| [r, g, b, (a as u32 * *percent as u32 / 100) as u8]);
+                let [x, y] = place_in_corner(img.dimensions(), overlay_image.dimensions(), *corner, *at);
+                imageops::overlay(img, &overlay_image, x as i64, y as i64);
             }
-            Op::Replace { from, to, near } => {
-                each(
-                    img,
-                    |p| {
-                        if (0..3).all(|i| p[i].abs_diff(from[i]) <= *near) { [to[0], to[1], to[2], p[3]] } else { p }
-                    },
-                )
-            }
-            Op::Fill(c) => each(img, |_| *c),
+            Op::Replace { from, to, near } => for_each_pixel(img, |pixel| {
+                if (0..3).all(|i| pixel[i].abs_diff(from[i]) <= *near) {
+                    [to[0], to[1], to[2], pixel[3]]
+                } else {
+                    pixel
+                }
+            }),
+            Op::Fill(color) => for_each_pixel(img, |_| *color),
         }
         Ok(())
     }
 }
 
 /// Where something of a size begins when it is put into a corner, moved by `at` to the inside.
-fn place(all: (u32, u32), small: (u32, u32), corner: Corner, at: [i32; 2]) -> [i32; 2] {
-    let (fx, fy) = (all.0 as i32 - small.0 as i32, all.1 as i32 - small.1 as i32);
+fn place_in_corner(outer: (u32, u32), small: (u32, u32), corner: Corner, at: [i32; 2]) -> [i32; 2] {
+    let (free_x, free_y) = (outer.0 as i32 - small.0 as i32, outer.1 as i32 - small.1 as i32);
     match corner {
-        1 => [fx - at[0], at[1]],
-        2 => [at[0], fy - at[1]],
-        3 => [fx - at[0], fy - at[1]],
-        4 => [fx / 2 + at[0], fy / 2 + at[1]],
+        1 => [free_x - at[0], at[1]],
+        2 => [at[0], free_y - at[1]],
+        3 => [free_x - at[0], free_y - at[1]],
+        4 => [free_x / 2 + at[0], free_y / 2 + at[1]],
         _ => at,
     }
 }
 
-fn each(img: &mut RgbaImage, f: impl Fn([u8; 4]) -> [u8; 4] + Sync) {
+fn for_each_pixel(img: &mut RgbaImage, transform: impl Fn([u8; 4]) -> [u8; 4] + Sync) {
     img.par_chunks_mut(1 << 16).for_each(|part| {
-        for p in part.as_chunks_mut::<4>().0 {
-            *p = f(*p);
+        for pixel in part.as_chunks_mut::<4>().0 {
+            *pixel = transform(*pixel);
         }
     });
 }
 
 /// The brightness for greyscale and the effects.
-fn gray(p: [u8; 4]) -> f64 {
-    0.59 * p[1] as f64 + 0.3 * p[0] as f64 + 0.11 * p[2] as f64
+fn gray_value(pixel: [u8; 4]) -> f64 {
+    0.59 * pixel[1] as f64 + 0.3 * pixel[0] as f64 + 0.11 * pixel[2] as f64
 }
 
-pub fn luma(p: [u8; 4]) -> u8 {
-    ((77 * p[0] as u32 + 151 * p[1] as u32 + 28 * p[2] as u32) >> 8) as u8
+pub fn luma(pixel: [u8; 4]) -> u8 {
+    ((77 * pixel[0] as u32 + 151 * pixel[1] as u32 + 28 * pixel[2] as u32) >> 8) as u8
 }
 
 /// Brightness, contrast and gamma of one value, in this order.
-fn tone(x: i32, c: &Colors) -> u8 {
+fn tone_value(x: i32, colors: &Colors) -> u8 {
     let mut x = x;
-    let v = c.bright.clamp(-255, 255);
-    x = if v >= 0 { x + (255 - x) * v / 255 } else { x * (v + 255) / 255 };
-    let k = c.contrast.clamp(-127, 127) as f32;
-    if k != 0.0 {
+    let brightness = colors.brightness.clamp(-255, 255);
+    x = if brightness >= 0 { x + (255 - x) * brightness / 255 } else { x * (brightness + 255) / 255 };
+    let contrast = colors.contrast.clamp(-127, 127) as f32;
+    if contrast != 0.0 {
         // a curve for the dark half, mirrored for the bright one
         let low = if x > 127 { 255 - x } else { x } as f32;
-        let y = if k < 0.0 {
-            127.0 * (low.max(1.0) / 127.0).powf((k + 127.0) / 127.0)
+        let curved = if contrast < 0.0 {
+            127.0 * (low.max(1.0) / 127.0).powf((contrast + 127.0) / 127.0)
         } else {
-            127.0 * (low / 127.0).powf(127.0 / (127.0 - k).max(1.0))
+            127.0 * (low / 127.0).powf(127.0 / (127.0 - contrast).max(1.0))
         };
-        let y = y.clamp(0.0, 255.0) as i32;
-        x = if x > 127 { 255 - y } else { y };
+        let curved = curved.clamp(0.0, 255.0) as i32;
+        x = if x > 127 { 255 - curved } else { curved };
     }
-    let g = c.gamma.clamp(0.01, 6.99);
-    if g != 1.0 {
-        x = (255.0 * (x as f32 / 255.0).powf(1.0 / g) + 0.5) as i32;
+    let gamma = colors.gamma.clamp(0.01, 6.99);
+    if gamma != 1.0 {
+        x = (255.0 * (x as f32 / 255.0).powf(1.0 / gamma) + 0.5) as i32;
     }
     x.clamp(0, 255) as u8
 }
 
-fn colors(img: &mut RgbaImage, c: &Colors) {
-    let table: Vec<u8> = (0..256).map(|x| tone(x, c)).collect();
-    let s = c.sat.clamp(-255, 255);
-    each(img, |p| {
-        let mut q = [table[p[0] as usize], table[p[1] as usize], table[p[2] as usize], p[3]];
-        let l = luma(q) as i32;
-        for (q, add) in q.iter_mut().zip(c.rgb) {
-            let v = if s == 0 { *q as i32 } else { (((s + 256) * *q as i32 - l * s + 127) / 256).clamp(0, 255) };
-            *q = (v + add).clamp(0, 255) as u8;
+fn adjust_colors(img: &mut RgbaImage, colors: &Colors) {
+    let table: Vec<u8> = (0..256).map(|x| tone_value(x, colors)).collect();
+    let saturation = colors.saturation.clamp(-255, 255);
+    for_each_pixel(img, |pixel| {
+        let mut result = [table[pixel[0] as usize], table[pixel[1] as usize], table[pixel[2] as usize], pixel[3]];
+        let luma_value = luma(result) as i32;
+        for (channel, add) in result.iter_mut().zip(colors.channels) {
+            let value = if saturation == 0 {
+                *channel as i32
+            } else {
+                (((saturation + 256) * *channel as i32 - luma_value * saturation + 127) / 256).clamp(0, 255)
+            };
+            *channel = (value + add).clamp(0, 255) as u8;
         }
-        q
+        result
     });
 }
 
-fn depth(img: &mut RgbaImage, n: u16, dither: bool, gray: bool) {
-    let n = n.clamp(2, 256) as usize;
+/// Up to 256 colours, and quickly the nearest of them for any other colour.
+pub struct Palette {
+    pub colors: Vec<[u8; 3]>,
+    /// All colours are split into 32 × 32 × 32 cells. For each cell the places of those that can be the nearest
+    /// for a colour in it, usually a handful.
+    candidates: Vec<Vec<u8>>,
+}
+
+impl Palette {
+    pub fn new(colors: Vec<[u8; 3]>) -> Self {
+        let candidates = (0..32 * 32 * 32).into_par_iter().map(|cell| Self::candidates_of(cell, &colors)).collect();
+        Self { colors, candidates }
+    }
+
+    fn candidates_of(cell: i32, colors: &[[u8; 3]]) -> Vec<u8> {
+        let low = [cell >> 10, cell >> 5 & 31, cell & 31].map(|cell_index| cell_index * 8);
+        // the smallest and the largest squared distance from a colour to the cell
+        let range = |color: &[u8; 3]| {
+            let (mut least, mut most) = (0, 0);
+            for (&value, low) in color.iter().zip(low) {
+                let (below, above) = (low - value as i32, value as i32 - (low + 7));
+                least += below.max(above).max(0).pow(2);
+                most += below.abs().max(above.abs()).pow(2);
+            }
+            (least, most)
+        };
+        let limit = colors.iter().map(|color| range(color).1).min().unwrap_or(0);
+        (0..colors.len()).filter(|&place| range(&colors[place]).0 <= limit).map(|place| place as u8).collect()
+    }
+
+    /// The colours that suit the picture best.
+    pub fn of_picture(img: &RgbaImage, count: usize) -> Self {
+        // half a million pixels spread over the picture tell as much as all of them
+        const ENOUGH: usize = 500_000;
+        let pixels = img.as_chunks::<4>().0;
+        // an odd distance does not meet the same few columns in each row
+        let step = (pixels.len() / ENOUGH) | 1;
+        let sample: Vec<u8> = pixels.iter().step_by(step).flatten().copied().collect();
+        let speed = (sample.len() / 4 / 100_000).clamp(1, 30) as i32;
+        let quantizer = color_quant::NeuQuant::new(speed, count, &sample);
+        Self::new(quantizer.color_map_rgb().as_chunks::<3>().0.to_vec())
+    }
+
+    /// The place of the nearest colour.
+    pub fn nearest(&self, color: [u8; 3]) -> u8 {
+        let [r, g, b] = color.map(|value| value as usize / 8);
+        let distance = |&place: &u8| -> u32 {
+            let other = self.colors[place as usize];
+            (0..3).map(|i| (other[i].abs_diff(color[i]) as u32).pow(2)).sum()
+        };
+        self.candidates[r << 10 | g << 5 | b].iter().copied().min_by_key(distance).unwrap_or(0)
+    }
+}
+
+fn reduce_colors(img: &mut RgbaImage, count: u16, dither: bool, gray: bool) {
+    let count = count.clamp(2, 256) as usize;
     if gray {
-        each(img, |p| {
-            let l = luma(p);
-            [l, l, l, p[3]]
+        for_each_pixel(img, |pixel| {
+            let level = luma(pixel);
+            [level, level, level, pixel[3]]
         });
     }
-    let map: Vec<[i32; 3]> = if gray || n == 2 {
-        (0..n).map(|i| [(i * 255 / (n - 1)) as i32; 3]).collect()
+    let palette = if gray || count == 2 {
+        Palette::new((0..count).map(|index| [(index * 255 / (count - 1)) as u8; 3]).collect())
     } else {
-        let sample = 1 + (img.len() / 4 / 200_000) as i32;
-        let net = color_quant::NeuQuant::new(sample.min(30), n, img);
-        net.color_map_rgb().as_chunks::<3>().0.iter().map(|c| c.map(i32::from)).collect()
+        Palette::of_picture(img, count)
     };
-    let nearest = |c: [i32; 3]| *map.iter().min_by_key(|m| (0..3).map(|i| (m[i] - c[i]).pow(2)).sum::<i32>()).unwrap();
-    let w = img.width() as usize;
     if !dither {
-        // a photo has far fewer different colours than pixels when the lowest bits are left out
-        let table: Vec<[i32; 3]> = (0..1 << 15)
-            .into_par_iter()
-            .map(|i| nearest([i >> 10 << 3 | 4, (i >> 5 & 31) << 3 | 4, (i & 31) << 3 | 4]))
-            .collect();
-        each(img, |p| {
-            let c = table[(p[0] as usize >> 3) << 10 | (p[1] as usize >> 3) << 5 | p[2] as usize >> 3];
-            [c[0] as u8, c[1] as u8, c[2] as u8, p[3]]
+        for_each_pixel(img, |[r, g, b, a]| {
+            let [r, g, b] = palette.colors[palette.nearest([r, g, b]) as usize];
+            [r, g, b, a]
         });
         return;
     }
     // Floyd-Steinberg: the error of each pixel goes on to its neighbours
-    let (mut now, mut below) = (vec![[0i32; 3]; w + 2], vec![[0i32; 3]; w + 2]);
-    for row in img.chunks_exact_mut(w * 4) {
-        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let want: [i32; 3] = std::array::from_fn(|i| (p[i] as i32 + now[x + 1][i] / 16).clamp(0, 255));
-            let got = nearest(want);
+    let width = img.width() as usize;
+    let (mut this_row, mut next_row) = (vec![[0i32; 3]; width + 2], vec![[0i32; 3]; width + 2]);
+    for row in img.chunks_exact_mut(width * 4) {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let want: [u8; 3] =
+                std::array::from_fn(|i| (pixel[i] as i32 + this_row[x + 1][i] / 16).clamp(0, 255) as u8);
+            let got = palette.colors[palette.nearest(want) as usize];
+            pixel[..3].copy_from_slice(&got);
             for i in 0..3 {
-                let e = want[i] - got[i];
-                now[x + 2][i] += e * 7;
-                below[x][i] += e * 3;
-                below[x + 1][i] += e * 5;
-                below[x + 2][i] += e;
-                p[i] = got[i] as u8;
+                let error = want[i] as i32 - got[i] as i32;
+                this_row[x + 2][i] += error * 7;
+                next_row[x][i] += error * 3;
+                next_row[x + 1][i] += error * 5;
+                next_row[x + 2][i] += error;
             }
         }
-        std::mem::swap(&mut now, &mut below);
-        below.fill([0; 3]);
+        std::mem::swap(&mut this_row, &mut next_row);
+        next_row.fill([0; 3]);
     }
 }
 
 pub fn histogram(img: &RgbaImage) -> [[u32; 256]; 4] {
     let empty = || Box::new([[0u32; 256]; 4]);
     *img.par_chunks(1 << 20)
-        .fold(empty, |mut h, part| {
-            for p in part.as_chunks::<4>().0 {
-                for (i, v) in [p[0], p[1], p[2], luma(*p)].into_iter().enumerate() {
-                    h[i][v as usize] += 1;
+        .fold(empty, |mut counts, part| {
+            for pixel in part.as_chunks::<4>().0 {
+                for (i, value) in [pixel[0], pixel[1], pixel[2], luma(*pixel)].into_iter().enumerate() {
+                    counts[i][value as usize] += 1;
                 }
             }
-            h
+            counts
         })
-        .reduce(empty, |mut a, b| {
-            a.iter_mut().flatten().zip(b.iter().flatten()).for_each(|(a, b)| *a += b);
-            a
+        .reduce(empty, |mut total, other| {
+            total
+                .iter_mut()
+                .flatten()
+                .zip(other.iter().flatten())
+                .for_each(|(total_count, other_count)| *total_count += other_count);
+            total
         })
 }
 
 /// Hue, saturation and intensity (the mean of the channels), all from 0 to 1.
-fn hsi(c: [f64; 3]) -> [f64; 3] {
-    let c = c.map(|v| v.clamp(0.0, 1.0));
-    let mean = c.iter().sum::<f64>() / 3.0;
-    let (low, high) = (c.iter().copied().fold(1.0, f64::min), c.iter().copied().fold(0.0, f64::max));
+fn rgb_to_hsi(color: [f64; 3]) -> [f64; 3] {
+    let color = color.map(|value| value.clamp(0.0, 1.0));
+    let mean = color.iter().sum::<f64>() / 3.0;
+    let (low, high) = (color.iter().copied().fold(1.0, f64::min), color.iter().copied().fold(0.0, f64::max));
     if low == high {
         return [0.0, 0.0, mean];
     }
-    let sat = if high < 1.0 && low > 0.0 { ((mean - low) / mean).max((high - mean) / (1.0 - mean)) } else { 1.0 };
-    let [r, g, b] = c.map(|v| (v - low) / (high - low));
+    let saturation =
+        if high < 1.0 && low > 0.0 { ((mean - low) / mean).max((high - mean) / (1.0 - mean)) } else { 1.0 };
+    let [r, g, b] = color.map(|value| (value - low) / (high - low));
     let hue = if r == 1.0 {
         g - b
     } else if g == 1.0 {
@@ -531,30 +604,34 @@ fn hsi(c: [f64; 3]) -> [f64; 3] {
     } else {
         4.0 + r - g
     };
-    [(hue / 6.0).rem_euclid(1.0), sat, mean]
+    [(hue / 6.0).rem_euclid(1.0), saturation, mean]
 }
 
-fn from_hsi([hue, sat, mean]: [f64; 3]) -> [f64; 3] {
+fn hsi_to_rgb([hue, saturation, mean]: [f64; 3]) -> [f64; 3] {
     let mean = mean.clamp(0.0, 1.0);
-    let wave = |n: f64| ((hue * 6.0 + n).rem_euclid(6.0) - 3.0).abs();
+    let wave = |shift: f64| ((hue * 6.0 + shift).rem_euclid(6.0) - 3.0).abs();
     // the full colour of this hue, made darker or brighter until it has the intensity
-    let full = [wave(0.0) - 1.0, 2.0 - wave(1.0), 2.0 - wave(-1.0)].map(|v| v.clamp(0.0, 1.0));
-    let own = full.iter().sum::<f64>() / 3.0;
-    full.map(|v| {
-        let v = if mean <= own { v * mean / own } else { 1.0 - (1.0 - v) * (1.0 - mean) / (1.0 - own) };
-        mean + (v - mean) * sat.clamp(0.0, 1.0)
+    let full = [wave(0.0) - 1.0, 2.0 - wave(1.0), 2.0 - wave(-1.0)].map(|value| value.clamp(0.0, 1.0));
+    let full_mean = full.iter().sum::<f64>() / 3.0;
+    full.map(|value| {
+        let shaded = if mean <= full_mean {
+            value * mean / full_mean
+        } else {
+            1.0 - (1.0 - value) * (1.0 - mean) / (1.0 - full_mean)
+        };
+        mean + (shaded - mean) * saturation.clamp(0.0, 1.0)
     })
 }
 
 /// Moves values so that `dark` becomes `black` and `light` becomes `white`.
 fn stretch(x: f64, dark: f64, light: f64, black: f64, white: f64) -> f64 {
-    let (mut x, mut from) = (x, 0.0);
+    let (mut x, mut dark_point) = (x, 0.0);
     if black < light {
         x = if x > black { (x - black) * (white - black) / (light - black) + black } else { x };
-        from = (dark - black) * (white - black) / (light - black) + black;
+        dark_point = (dark - black) * (white - black) / (light - black) + black;
     }
-    if x < white && white != from {
-        x = white - (white - x) * (white - black) / (white - from);
+    if x < white && white != dark_point {
+        x = white - (white - x) * (white - black) / (white - dark_point);
     }
     x.clamp(0.0, 1.0)
 }
@@ -562,17 +639,21 @@ fn stretch(x: f64, dark: f64, light: f64, black: f64, white: f64) -> f64 {
 /// Brightness bins of the picture: per value how many pixels there are and the sum of their channels.
 fn brightness_bins(img: &RgbaImage) -> Vec<[u64; 4]> {
     img.par_chunks(1 << 20)
-        .fold(zero_bins, |mut h, part| {
-            for p in part.as_chunks::<4>().0 {
-                let bin = &mut h[(p[0] as usize + p[1] as usize + p[2] as usize) / 3];
+        .fold(zero_bins, |mut bins, part| {
+            for pixel in part.as_chunks::<4>().0 {
+                let bin = &mut bins[(pixel[0] as usize + pixel[1] as usize + pixel[2] as usize) / 3];
                 bin[3] += 1;
-                (0..3).for_each(|i| bin[i] += p[i] as u64);
+                (0..3).for_each(|i| bin[i] += pixel[i] as u64);
             }
-            h
+            bins
         })
-        .reduce(zero_bins, |mut a, b| {
-            a.iter_mut().flatten().zip(b.iter().flatten()).for_each(|(a, b)| *a += b);
-            a
+        .reduce(zero_bins, |mut total, other| {
+            total
+                .iter_mut()
+                .flatten()
+                .zip(other.iter().flatten())
+                .for_each(|(total_value, other_value)| *total_value += other_value);
+            total
         })
 }
 
@@ -581,36 +662,36 @@ fn zero_bins() -> Vec<[u64; 4]> {
 }
 
 /// The outermost brightness values that at least `least` pixels have.
-fn bin_ends(h: &[[u64; 4]], least: f64) -> (usize, usize) {
-    let has = |i: &usize| h[*i][3] as f64 >= least;
-    let (a, b) = ((0..256).find(has).unwrap_or(255), (0..256).rev().find(has).unwrap_or(0));
-    let (a, b) = (a.min(b) as i32, a.max(b) as i32);
-    let (a, b) = if a == b { (a - 1, b + 1) } else { (a, b) };
-    (a.clamp(0, 254) as usize, b.clamp(1, 255) as usize)
+fn bin_ends(bins: &[[u64; 4]], least: f64) -> (usize, usize) {
+    let has = |index: &usize| bins[*index][3] as f64 >= least;
+    let (first, last) = ((0..256).find(has).unwrap_or(255), (0..256).rev().find(has).unwrap_or(0));
+    let (first, last) = (first.min(last) as i32, first.max(last) as i32);
+    let (first, last) = if first == last { (first - 1, last + 1) } else { (first, last) };
+    (first.clamp(0, 254) as usize, last.clamp(1, 255) as usize)
 }
 
 /// Rare values at the ends do not count; the more rare ones there are, the lower the limit.
-fn tone_range(h: &[[u64; 4]], pixels: u64) -> (usize, usize) {
+fn tone_range(bins: &[[u64; 4]], pixels: u64) -> (usize, usize) {
     let mean = pixels as f64 / 256.0 * 0.066666;
-    let (a, b) = bin_ends(h, 1.0);
-    let rare: Vec<f64> = h[a..b].iter().map(|b| b[3] as f64).filter(|n| *n < mean).collect();
+    let (first, last) = bin_ends(bins, 1.0);
+    let rare: Vec<f64> = bins[first..last].iter().map(|bin| bin[3] as f64).filter(|count| *count < mean).collect();
     let ratio = if rare.is_empty() { 0.0 } else { rare.iter().sum::<f64>() / rare.len() as f64 / mean };
-    let part = ((rare.len() as f64 / (b - a) as f64).powi(5) * 3.0).min(1.0);
-    bin_ends(h, (mean - (mean - ratio) * part).max(mean * 0.1))
+    let share = ((rare.len() as f64 / (last - first) as f64).powi(5) * 3.0).min(1.0);
+    bin_ends(bins, (mean - (mean - ratio) * share).max(mean * 0.1))
 }
 
-/// The average colours of the values `..=a` and `b..`, each brought to the brightness of its end.
-fn end_levels(h: &[[u64; 4]], a: usize, b: usize) -> ([f64; 3], [f64; 3]) {
-    let color = |bins: &[[u64; 4]]| {
-        let n = bins.iter().map(|b| b[3]).sum::<u64>().max(1) as f64;
-        std::array::from_fn(|i| bins.iter().map(|b| b[i]).sum::<u64>() as f64 / n / 255.0)
+/// The average colours of the values up to `low_end` and from `high_end` on, each brought to the brightness of its end.
+fn end_levels(bins: &[[u64; 4]], low_end: usize, high_end: usize) -> ([f64; 3], [f64; 3]) {
+    let color = |part: &[[u64; 4]]| {
+        let count = part.iter().map(|bin| bin[3]).sum::<u64>().max(1) as f64;
+        std::array::from_fn(|i| part.iter().map(|bin| bin[i]).sum::<u64>() as f64 / count / 255.0)
     };
-    let level = |c: [f64; 3], to: f64| {
-        let [hue, sat, _] = hsi(c);
-        from_hsi([hue, sat, to])
+    let level = |level_color: [f64; 3], to: f64| {
+        let [hue, saturation, _] = rgb_to_hsi(level_color);
+        hsi_to_rgb([hue, saturation, to])
     };
-    let (low, high) = (a as f64 / 255.0, b as f64 / 255.0);
-    (level(color(&h[..=a]), low), level(color(&h[b..]), high))
+    let (low, high) = (low_end as f64 / 255.0, high_end as f64 / 255.0);
+    (level(color(&bins[..=low_end]), low), level(color(&bins[high_end..]), high))
 }
 
 /// Black and white points: the ends without the tint they share, and what remains of the tints.
@@ -618,91 +699,100 @@ fn tint_points(dark: [f64; 3], light: [f64; 3]) -> ([f64; 3], [f64; 3]) {
     let least = dark[0].min(dark[1]).min(dark[2]);
     let most = light[0].max(light[1]).max(light[2]);
     // what remains of the tints: nothing where both ends have the same hue
-    let (mut black, mut white) = (dark.map(|v| v - least), light.map(|v| if most > 0.0 { v / most } else { 0.0 }));
-    let (hb, hw) = (hsi(black), hsi(white));
-    let apart = (hb[0] - hw[0]).abs();
+    let (mut black, mut white) =
+        (dark.map(|value| value - least), light.map(|value| if most > 0.0 { value / most } else { 0.0 }));
+    let (black_hsi, white_hsi) = (rgb_to_hsi(black), rgb_to_hsi(white));
+    let apart = (black_hsi[0] - white_hsi[0]).abs();
     let keep = (apart.min(1.0 - apart) * 6.0).min(1.0).powi(3);
     if keep < 1.0 {
-        black = from_hsi([hb[0], hb[1], hb[2] * keep]);
-        white = from_hsi([hw[0], hw[1], 1.0 - (1.0 - hw[2]) * keep]);
+        black = hsi_to_rgb([black_hsi[0], black_hsi[1], black_hsi[2] * keep]);
+        white = hsi_to_rgb([white_hsi[0], white_hsi[1], 1.0 - (1.0 - white_hsi[2]) * keep]);
     }
     (black, white)
 }
 
-fn channel_mean(c: [f64; 3]) -> f64 {
-    c.iter().sum::<f64>() / 3.0
+fn channel_mean(color: [f64; 3]) -> f64 {
+    color.iter().sum::<f64>() / 3.0
 }
 
 /// Gamma for the dark half: it becomes brighter or darker until its middle is at a third.
-fn dark_gamma(h: &[[u64; 4]], low: f64, high: f64, black: [f64; 3], white: [f64; 3]) -> f64 {
-    let (bl, wh) = (channel_mean(black), channel_mean(white));
+fn dark_gamma(bins: &[[u64; 4]], low: f64, high: f64, black: [f64; 3], white: [f64; 3]) -> f64 {
+    let (black_mean, white_mean) = (channel_mean(black), channel_mean(white));
     let mut half = [0u64; 128];
-    for (i, bin) in h.iter().enumerate() {
-        let v = (stretch(i as f64 / 255.0, low, high, bl, wh) * 255.0) as usize;
-        if v < 128 {
-            half[v] += bin[3];
+    for (i, bin) in bins.iter().enumerate() {
+        let value = (stretch(i as f64 / 255.0, low, high, black_mean, white_mean) * 255.0) as usize;
+        if value < 128 {
+            half[value] += bin[3];
         }
     }
-    let (all, mut n) = (half.iter().sum::<u64>(), 0);
-    let middle = half.iter().position(|v| {
-        n += v;
-        n * 2 > all
+    let (all, mut running) = (half.iter().sum::<u64>(), 0);
+    let middle = half.iter().position(|value| {
+        running += value;
+        running * 2 > all
     });
     let middle = middle.unwrap_or(0) as f64 / 255.0;
     if middle < 0.333 { (0.333f64.ln() / middle.ln()).clamp(2.0 / 3.0, 1.5) } else { 1.0 }
 }
 
 /// Stretches one pixel between the ends of the picture, then brightens or darkens it by `gamma`.
-fn level_pixel(p: [u8; 4], dark: [f64; 3], light: [f64; 3], black: [f64; 3], white: [f64; 3], gamma: f64) -> [u8; 4] {
-    let c: [f64; 3] = std::array::from_fn(|i| stretch(p[i] as f64 / 255.0, dark[i], light[i], black[i], white[i]));
-    let old = channel_mean(c);
-    let new = if old > 0.5 { old } else { (old * 2.0).powf(gamma) * 0.5 };
-    let c = c.map(|v| {
-        if old <= 0.0 || old >= 1.0 {
-            v
-        } else if new <= old {
-            v * new / old
+fn level_pixel(
+    pixel: [u8; 4],
+    dark: [f64; 3],
+    light: [f64; 3],
+    black: [f64; 3],
+    white: [f64; 3],
+    gamma: f64,
+) -> [u8; 4] {
+    let stretched: [f64; 3] =
+        std::array::from_fn(|i| stretch(pixel[i] as f64 / 255.0, dark[i], light[i], black[i], white[i]));
+    let old_mean = channel_mean(stretched);
+    let new_mean = if old_mean > 0.5 { old_mean } else { (old_mean * 2.0).powf(gamma) * 0.5 };
+    let stretched = stretched.map(|value| {
+        if old_mean <= 0.0 || old_mean >= 1.0 {
+            value
+        } else if new_mean <= old_mean {
+            value * new_mean / old_mean
         } else {
-            (1.0 - (1.0 - v) * (1.0 - new) / (1.0 - old) + v * new / old) * 0.5
+            (1.0 - (1.0 - value) * (1.0 - new_mean) / (1.0 - old_mean) + value * new_mean / old_mean) * 0.5
         }
     });
-    let [r, g, b] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
-    [r, g, b, p[3]]
+    let [r, g, b] = stretched.map(|value| (value.clamp(0.0, 1.0) * 255.0) as u8);
+    [r, g, b, pixel[3]]
 }
 
 /// Automatic colours: black and white point with their tints, then the dark half, then the saturation.
-fn auto(img: &mut RgbaImage) {
-    let h = brightness_bins(img);
-    let (a, b) = tone_range(&h, img.width() as u64 * img.height() as u64);
-    let (dark, light) = end_levels(&h, a, b);
+fn auto_colors(img: &mut RgbaImage) {
+    let bins = brightness_bins(img);
+    let (low_end, high_end) = tone_range(&bins, img.width() as u64 * img.height() as u64);
+    let (dark, light) = end_levels(&bins, low_end, high_end);
     let (black, white) = tint_points(dark, light);
-    let (low, high) = (a as f64 / 255.0, b as f64 / 255.0);
-    let gamma = dark_gamma(&h, low, high, black, white);
-    each(img, |p| level_pixel(p, dark, light, black, white, gamma));
+    let (low, high) = (low_end as f64 / 255.0, high_end as f64 / 255.0);
+    let gamma = dark_gamma(&bins, low, high, black, white);
+    for_each_pixel(img, |pixel| level_pixel(pixel, dark, light, black, white, gamma));
     // pale pictures get more colour
     if let Some(gamma) = pale_gamma(img) {
-        each(img, |p| saturate_pixel(p, gamma));
+        for_each_pixel(img, |pixel| saturate_pixel(pixel, gamma));
     }
 }
 
 /// Gamma for the saturation of a pale picture; None when it has enough colour already.
 fn pale_gamma(img: &RgbaImage) -> Option<f64> {
-    let share = |p: &[u8; 4]| {
-        let [_, sat, mean] = hsi([p[0], p[1], p[2]].map(|v| v as f64 / 255.0));
-        (sat * mean.min(1.0 - mean) * 2.0 * 255.0) as usize
+    let share = |pixel: &[u8; 4]| {
+        let [_, saturation, mean] = rgb_to_hsi([pixel[0], pixel[1], pixel[2]].map(|value| value as f64 / 255.0));
+        (saturation * mean.min(1.0 - mean) * 2.0 * 255.0) as usize
     };
     let strong = img
         .par_chunks(1 << 20)
-        .fold(zero_bins, |mut h, part| {
-            part.as_chunks::<4>().0.iter().for_each(|p| h[share(p)][0] += 1);
-            h
+        .fold(zero_bins, |mut counts, part| {
+            part.as_chunks::<4>().0.iter().for_each(|pixel| counts[share(pixel)][0] += 1);
+            counts
         })
-        .reduce(zero_bins, |mut a, b| {
-            a.iter_mut().zip(b).for_each(|(a, b)| a[0] += b[0]);
-            a
+        .reduce(zero_bins, |mut total, other| {
+            total.iter_mut().zip(other).for_each(|(total_bin, other_bin)| total_bin[0] += other_bin[0]);
+            total
         });
-    let least = strong[1..].iter().map(|b| b[0]).sum::<u64>() as f64 / 2550.0;
-    let top = strong.iter().rposition(|b| b[0] as f64 >= least).unwrap_or(0) as f64 / 255.0;
+    let least = strong[1..].iter().map(|bin| bin[0]).sum::<u64>() as f64 / 2550.0;
+    let top = strong.iter().rposition(|bin| bin[0] as f64 >= least).unwrap_or(0) as f64 / 255.0;
     if top <= 0.0 || top >= 0.333 {
         return None;
     }
@@ -710,11 +800,11 @@ fn pale_gamma(img: &RgbaImage) -> Option<f64> {
 }
 
 /// Raises the saturation of one pixel along the curve of `gamma`.
-fn saturate_pixel(p: [u8; 4], gamma: f64) -> [u8; 4] {
-    let [hue, sat, mean] = hsi([p[0], p[1], p[2]].map(|v| v as f64 / 255.0));
-    let sat = sat + (1.0 - (0.5 - sat).abs() * 2.0) * (sat.powf(gamma) - sat);
-    let [r, g, b] = from_hsi([hue, sat, mean]).map(|v| (v * 255.0) as u8);
-    [r, g, b, p[3]]
+fn saturate_pixel(pixel: [u8; 4], gamma: f64) -> [u8; 4] {
+    let [hue, saturation, mean] = rgb_to_hsi([pixel[0], pixel[1], pixel[2]].map(|value| value as f64 / 255.0));
+    let saturation = saturation + (1.0 - (0.5 - saturation).abs() * 2.0) * (saturation.powf(gamma) - saturation);
+    let [r, g, b] = hsi_to_rgb([hue, saturation, mean]).map(|value| (value * 255.0) as u8);
+    [r, g, b, pixel[3]]
 }
 
 pub fn count_colors(img: &RgbaImage) -> usize {
@@ -722,230 +812,236 @@ pub fn count_colors(img: &RgbaImage) -> usize {
     // one bit for each of the 16.7 million colours
     let bits: Vec<AtomicU64> = (0..1 << 18).map(|_| AtomicU64::new(0)).collect();
     img.par_chunks(1 << 18).for_each(|part| {
-        for p in part.as_chunks::<4>().0 {
-            let c = (p[0] as usize) << 16 | (p[1] as usize) << 8 | p[2] as usize;
-            let (cell, bit) = (&bits[c >> 6], 1 << (c & 63));
+        for pixel in part.as_chunks::<4>().0 {
+            let color_index = (pixel[0] as usize) << 16 | (pixel[1] as usize) << 8 | pixel[2] as usize;
+            let (cell, bit) = (&bits[color_index >> 6], 1 << (color_index & 63));
             if cell.load(Relaxed) & bit == 0 {
                 cell.fetch_or(bit, Relaxed);
             }
         }
     });
-    bits.iter().map(|b| b.load(Relaxed).count_ones() as usize).sum()
+    bits.iter().map(|word| word.load(Relaxed).count_ones() as usize).sum()
 }
 
 /// Every pixel with its place.
-fn each_at(img: &mut RgbaImage, f: impl Fn(i32, i32, [u8; 4]) -> [u8; 4] + Sync) {
-    let w = img.width() as usize * 4;
-    img.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *p = f(x as i32, y as i32, *p);
+fn for_each_pixel_at(img: &mut RgbaImage, transform: impl Fn(i32, i32, [u8; 4]) -> [u8; 4] + Sync) {
+    let row_bytes = img.width() as usize * 4;
+    img.par_chunks_mut(row_bytes).enumerate().for_each(|(y, row)| {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = transform(x as i32, y as i32, *pixel);
         }
     });
 }
 
-/// New pixels made from the old picture: `f(x, y)`.
-fn map(img: &mut RgbaImage, f: impl Fn(i32, i32, &RgbaImage) -> [u8; 4] + Sync) {
-    let (w, h) = img.dimensions();
-    let mut new = RgbaImage::new(w, h);
-    new.par_chunks_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
-        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *p = f(x as i32, y as i32, img);
+/// New pixels made from the old picture: `transform(x, y)`.
+fn map_pixels(img: &mut RgbaImage, transform: impl Fn(i32, i32, &RgbaImage) -> [u8; 4] + Sync) {
+    let (width, height) = img.dimensions();
+    let mut new = RgbaImage::new(width, height);
+    new.par_chunks_mut(width as usize * 4).enumerate().for_each(|(y, row)| {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *pixel = transform(x as i32, y as i32, img);
         }
     });
     *img = new;
 }
 
 /// A pixel, or the nearest one at the edge.
-fn at(img: &RgbaImage, x: i32, y: i32) -> [u8; 4] {
+fn pixel_at(img: &RgbaImage, x: i32, y: i32) -> [u8; 4] {
     img.get_pixel(x.clamp(0, img.width() as i32 - 1) as u32, y.clamp(0, img.height() as i32 - 1) as u32).0
 }
 
 /// Always the same random number for the same place, so that a preview looks like the result.
 fn noise(x: i32, y: i32) -> u32 {
-    let mut n = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
-    n = (n ^ n >> 15).wrapping_mul(0xC2B2_AE3D);
-    n ^ n >> 13
+    let mut hash = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77);
+    hash = (hash ^ hash >> 15).wrapping_mul(0xC2B2_AE3D);
+    hash ^ hash >> 13
 }
 
-fn effect(img: &mut RgbaImage, e: Effect, n: i32) {
-    match e {
-        Effect::Sharpen => sharpen(img, n),
-        Effect::Blur => blur(img, n),
-        Effect::Emboss => emboss(img, n),
-        Effect::Edges => edges(img, n),
-        Effect::Median => median(img, n),
-        Effect::OilPaint => oil_paint(img, n),
-        Effect::Explosion => explosion(img, n),
-        Effect::Pixelize => pixelize(img, n),
+fn run_effect(img: &mut RgbaImage, effect: Effect, strength: i32) {
+    match effect {
+        Effect::Sharpen => sharpen(img, strength),
+        Effect::Blur => blur(img, strength),
+        Effect::Emboss => emboss(img, strength),
+        Effect::Edges => edges(img, strength),
+        Effect::Median => median(img, strength),
+        Effect::OilPaint => oil_paint(img, strength),
+        Effect::Explosion => explosion(img, strength),
+        Effect::Pixelize => pixelize(img, strength),
         Effect::Sepia => sepia(img),
-        Effect::RainDrops => drops(img, n),
-        Effect::Button3d => button_3d(img, n),
-        Effect::RedEye => red_eye(img, n),
+        Effect::RainDrops => rain_drops(img, strength),
+        Effect::Button3d => button_3d(img, strength),
+        Effect::RedEye => red_eye(img, strength),
     }
 }
 
-fn byte(v: i32) -> u8 {
-    v.clamp(0, 255) as u8
+fn to_byte(value: i32) -> u8 {
+    value.clamp(0, 255) as u8
 }
 
-fn sharpen(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let k = n.clamp(1, 99);
-    map(img, |x, y, src| {
-        let p = at(src, x, y);
+fn sharpen(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let clamped = strength.clamp(1, 99);
+    map_pixels(img, |x, y, source| {
+        let pixel = pixel_at(source, x, y);
         // the outermost pixels stay
-        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
-            return p;
+        if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
+            return pixel;
         }
-        let sum = around(src, x, y);
-        let v = |i: usize| byte(p[i] as i32 + ((8 * p[i] as i32 - sum[i]) * k).div_euclid(200));
-        [v(0), v(1), v(2), p[3]]
+        let sum = around(source, x, y);
+        let sharpened =
+            |i: usize| to_byte(pixel[i] as i32 + ((8 * pixel[i] as i32 - sum[i]) * clamped).div_euclid(200));
+        [sharpened(0), sharpened(1), sharpened(2), pixel[3]]
     });
 }
 
-fn blur(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let k = n.clamp(1, 99) as f64 / 100.0;
-    map(img, |x, y, src| {
-        let p = at(src, x, y);
-        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
-            return p;
+fn blur(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let factor = strength.clamp(1, 99) as f64 / 100.0;
+    map_pixels(img, |x, y, source| {
+        let pixel = pixel_at(source, x, y);
+        if x == 0 || y == 0 || x == width - 1 || y == height - 1 {
+            return pixel;
         }
-        let sum = around(src, x, y);
-        let v = |i: usize| (sum[i] as f64 / 8.0 * k + p[i] as f64 * (1.0 - k)) as u8;
-        [v(0), v(1), v(2), p[3]]
+        let sum = around(source, x, y);
+        let blended = |i: usize| (sum[i] as f64 / 8.0 * factor + pixel[i] as f64 * (1.0 - factor)) as u8;
+        [blended(0), blended(1), blended(2), pixel[3]]
     });
 }
 
 /// Both emboss and edges compare with the neighbours to the right and above.
-fn emboss(img: &mut RgbaImage, n: i32) {
-    map(img, |x, y, src| {
-        let (p, q) = (at(src, x, y), at(src, x + 1, y - 1));
-        let v = |i: usize| ((128.0 - (p[i] as f64 - q[i] as f64) * n as f64 * 0.01) as i32).abs();
-        let v = byte((v(0) + v(1) + v(2)) / 3);
-        [v, v, v, p[3]]
+fn emboss(img: &mut RgbaImage, strength: i32) {
+    map_pixels(img, |x, y, source| {
+        let (pixel, neighbor) = (pixel_at(source, x, y), pixel_at(source, x + 1, y - 1));
+        let shade = |i: usize| ((128.0 - (pixel[i] as f64 - neighbor[i] as f64) * strength as f64 * 0.01) as i32).abs();
+        let value = to_byte((shade(0) + shade(1) + shade(2)) / 3);
+        [value, value, value, pixel[3]]
     });
 }
 
-fn edges(img: &mut RgbaImage, n: i32) {
-    map(img, |x, y, src| {
-        let (p, q, r) = (at(src, x, y), at(src, x + 1, y), at(src, x, y - 1));
-        let v = |i: usize| {
-            let (a, b) = (p[i] as i32 - q[i] as i32, p[i] as i32 - r[i] as i32);
-            byte((((a * a + b * b) << n.clamp(0, 5)) as f64).sqrt() as i32)
+fn edges(img: &mut RgbaImage, strength: i32) {
+    map_pixels(img, |x, y, source| {
+        let (pixel, right_neighbor, above_neighbor) =
+            (pixel_at(source, x, y), pixel_at(source, x + 1, y), pixel_at(source, x, y - 1));
+        let edge = |i: usize| {
+            let (right_diff, above_diff) =
+                (pixel[i] as i32 - right_neighbor[i] as i32, pixel[i] as i32 - above_neighbor[i] as i32);
+            to_byte((((right_diff * right_diff + above_diff * above_diff) << strength.clamp(0, 5)) as f64).sqrt() as i32)
         };
-        [v(0), v(1), v(2), p[3]]
+        [edge(0), edge(1), edge(2), pixel[3]]
     });
 }
 
-fn median(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let r = (n / 2).clamp(1, 4);
-    map(img, |x, y, src| {
+fn median(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let radius = (strength / 2).clamp(1, 4);
+    map_pixels(img, |x, y, source| {
         let mut lists = [[0u8; 81]; 3];
         let mut len = 0;
-        for y in (y - r).max(0)..=(y + r).min(h - 1) {
-            for x in (x - r).max(0)..=(x + r).min(w - 1) {
-                let q = at(src, x, y);
-                (0..3).for_each(|i| lists[i][len] = q[i]);
+        for y in (y - radius).max(0)..=(y + radius).min(height - 1) {
+            for x in (x - radius).max(0)..=(x + radius).min(width - 1) {
+                let neighbor = pixel_at(source, x, y);
+                (0..3).for_each(|i| lists[i][len] = neighbor[i]);
                 len += 1;
             }
         }
-        let v = lists.map(|mut l| {
-            let (low, m, _) = l[..len].select_nth_unstable(len / 2);
+        let medians = lists.map(|mut list| {
+            let (smaller, middle, _) = list[..len].select_nth_unstable(len / 2);
             // without a middle one, the mean of the two around it
-            if len % 2 == 1 { *m } else { ((*m as u32 + *low.iter().max().unwrap() as u32) / 2) as u8 }
+            if len % 2 == 1 { *middle } else { ((*middle as u32 + *smaller.iter().max().unwrap() as u32) / 2) as u8 }
         });
-        [v[0], v[1], v[2], at(src, x, y)[3]]
+        [medians[0], medians[1], medians[2], pixel_at(source, x, y)[3]]
     });
 }
 
-fn oil_paint(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let (r, levels) = ((n / 50).clamp(1, 5), n.clamp(10, 255));
-    map(img, |x, y, src| {
+fn oil_paint(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let (radius, levels) = ((strength / 50).clamp(1, 5), strength.clamp(10, 255));
+    map_pixels(img, |x, y, source| {
         // the most common brightness around, and the mean colour of it
         let mut bins = [[0u32; 4]; 256];
-        for y in (y - r).max(0)..=(y + r).min(h - 1) {
-            for x in (x - r).max(0)..=(x + r).min(w - 1) {
-                let q = at(src, x, y);
-                let gray = gray(q) as u8;
-                let b = &mut bins[(gray as i32 * levels / 255) as usize];
-                (0..3).for_each(|i| b[i] += q[i] as u32);
-                b[3] += 1;
+        for y in (y - radius).max(0)..=(y + radius).min(height - 1) {
+            for x in (x - radius).max(0)..=(x + radius).min(width - 1) {
+                let sample = pixel_at(source, x, y);
+                let gray = gray_value(sample) as u8;
+                let slot = &mut bins[(gray as i32 * levels / 255) as usize];
+                (0..3).for_each(|i| slot[i] += sample[i] as u32);
+                slot[3] += 1;
             }
         }
-        let b = bins[..=levels as usize].iter().rev().max_by_key(|b| b[3]).unwrap();
-        [(b[0] / b[3]) as u8, (b[1] / b[3]) as u8, (b[2] / b[3]) as u8, at(src, x, y)[3]]
+        let best = bins[..=levels as usize].iter().rev().max_by_key(|bin| bin[3]).unwrap();
+        [(best[0] / best[3]) as u8, (best[1] / best[3]) as u8, (best[2] / best[3]) as u8, pixel_at(source, x, y)[3]]
     });
 }
 
-fn explosion(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let k = n.max(2).min(w.min(h) / 4);
-    for y in 0..h {
-        for x in 0..w {
-            let r = noise(x, y);
-            let go = |v: i32, r: u32, end: i32| (v + (r % (2 * k as u32 + 1)) as i32 - k).clamp(0, end - 1) as u32;
-            let (a, b) = ((x as u32, y as u32), (go(x, r, w), go(y, r >> 16, h)));
-            let (p, q) = (*img.get_pixel(a.0, a.1), *img.get_pixel(b.0, b.1));
-            img.put_pixel(a.0, a.1, q);
-            img.put_pixel(b.0, b.1, p);
+fn explosion(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let reach = strength.max(2).min(width.min(height) / 4);
+    for y in 0..height {
+        for x in 0..width {
+            let random = noise(x, y);
+            let moved = |value: i32, random: u32, end: i32| {
+                (value + (random % (2 * reach as u32 + 1)) as i32 - reach).clamp(0, end - 1) as u32
+            };
+            let (from, target) = ((x as u32, y as u32), (moved(x, random, width), moved(y, random >> 16, height)));
+            let (from_pixel, target_pixel) = (*img.get_pixel(from.0, from.1), *img.get_pixel(target.0, target.1));
+            img.put_pixel(from.0, from.1, target_pixel);
+            img.put_pixel(target.0, target.1, from_pixel);
         }
     }
 }
 
-fn pixelize(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let n = n.max(2);
+fn pixelize(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let block = strength.max(2);
     // the squares begin at the bottom left and get the colour of their middle
-    let middle = |v: i32, end: i32| v / n * n + n.min(end - 1 - v / n * n) / 2;
-    map(img, |x, y, src| at(src, middle(x, w), h - 1 - middle(h - 1 - y, h)));
+    let middle = |position: i32, end: i32| position / block * block + block.min(end - 1 - position / block * block) / 2;
+    map_pixels(img, |x, y, source| pixel_at(source, middle(x, width), height - 1 - middle(height - 1 - y, height)));
 }
 
 fn sepia(img: &mut RgbaImage) {
-    each(img, |p| {
-        let l = (gray(p) + 0.5) as i32;
-        [byte(l + 53), byte((l + 20).max(30)), byte((l - 33).max(30)), p[3]]
+    for_each_pixel(img, |pixel| {
+        let gray_level = (gray_value(pixel) + 0.5) as i32;
+        [to_byte(gray_level + 53), to_byte((gray_level + 20).max(30)), to_byte((gray_level - 33).max(30)), pixel[3]]
     });
 }
 
-fn button_3d(img: &mut RgbaImage, n: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let n = n.clamp(1, (w.min(h) / 2).max(1));
-    each_at(img, |x, y, p| match button_light(x, y, w, h, n) {
-        Some((light, a)) => {
-            let v = |i: usize| ((light * a + (255 - a) * p[i] as i32) >> 8) as u8;
-            [v(0), v(1), v(2), p[3]]
+fn button_3d(img: &mut RgbaImage, strength: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let strength = strength.clamp(1, (width.min(height) / 2).max(1));
+    for_each_pixel_at(img, |x, y, pixel| match button_light(x, y, width, height, strength) {
+        Some((light, light_strength)) => {
+            let blended = |i: usize| ((light * light_strength + (255 - light_strength) * pixel[i] as i32) >> 8) as u8;
+            [blended(0), blended(1), blended(2), pixel[3]]
         }
-        None => p,
+        None => pixel,
     });
 }
 
 /// Brightness and strength of the light on the edge of a button at this place; None inside it.
-fn button_light(x: i32, y: i32, w: i32, h: i32, n: i32) -> Option<(i32, i32)> {
-    let up = h - 1 - y;
-    if x < n && x <= up && up < h - x {
+/// Brightness and strength of the light on the edge of a button at this place; None inside it.
+fn button_light(x: i32, y: i32, width: i32, height: i32, strength: i32) -> Option<(i32, i32)> {
+    let up = height - 1 - y;
+    if x < strength && x <= up && up < height - x {
         Some((255, 65))
-    } else if up < n && up <= x && x <= w - up {
+    } else if up < strength && up <= x && x <= width - up {
         Some((0, 120))
-    } else if x >= w - n && up >= w - x && up < h - w + x {
+    } else if x >= width - strength && up >= width - x && up < height - width + x {
         Some((0, 65))
-    } else if up >= h - n {
+    } else if up >= height - strength {
         Some((255, 120))
     } else {
         None
     }
 }
 
-fn red_eye(img: &mut RgbaImage, n: i32) {
-    each(img, |p| {
-        let [r, g, b] = [p[0], p[1], p[2]].map(i32::from);
-        if r + n > g.max(b) + 48 {
-            let v = byte((11 * r + 16 * g + 5 * b) >> 5);
-            [v, v, v, p[3]]
+fn red_eye(img: &mut RgbaImage, strength: i32) {
+    for_each_pixel(img, |pixel| {
+        let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+        if r + strength > g.max(b) + 48 {
+            let value = to_byte((11 * r + 16 * g + 5 * b) >> 5);
+            [value, value, value, pixel[3]]
         } else {
-            p
+            pixel
         }
     });
 }
@@ -954,8 +1050,8 @@ fn red_eye(img: &mut RgbaImage, n: i32) {
 fn around(img: &RgbaImage, x: i32, y: i32) -> [i32; 3] {
     let mut sum = [0; 3];
     for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
-        let q = at(img, x + dx, y + dy);
-        (0..3).for_each(|i| sum[i] += q[i] as i32);
+        let neighbor = pixel_at(img, x + dx, y + dy);
+        (0..3).for_each(|i| sum[i] += neighbor[i] as i32);
     }
     sum
 }
@@ -976,124 +1072,144 @@ const SHINE: &[Ring] = &[
 ];
 
 /// 51 drops of changing size, up to `size` wide, that do not touch; inside them the picture bends.
-fn drops(img: &mut RgbaImage, size: i32) {
-    let (w, h) = (img.width() as i32, img.height() as i32);
-    let src = img.clone();
+fn rain_drops(img: &mut RgbaImage, size: i32) {
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let source = img.clone();
     let mut done: Vec<(i32, i32, i32)> = Vec::new();
-    for i in 0..51 {
-        let Some((cx, cy, wide)) = drop_spot(i, size, (w, h), &done) else { return };
-        let r = wide / 2;
-        done.push((cx, cy, r));
-        bend_inside(img, &src, (cx, cy, r), (w, h));
-        soften_edge(img, (cx, cy, r), wide / 25 + 1, (w, h));
+    for index in 0..51 {
+        let Some((cx, cy, wide)) = drop_spot(index, size, (width, height), &done) else { return };
+        let radius = wide / 2;
+        done.push((cx, cy, radius));
+        bend_inside(img, &source, (cx, cy, radius), (width, height));
+        soften_edge(img, (cx, cy, radius), wide / 25 + 1, (width, height));
     }
 }
 
-/// The place and the width of drop `i`, not touching the drops before; None when there is no room.
-fn drop_spot(i: i32, size: i32, (w, h): (i32, i32), done: &[(i32, i32, i32)]) -> Option<(i32, i32, i32)> {
-    let part = |k: i32, all: i32| ((noise(i, k) >> 8) as f64 / (1 << 24) as f64 * all as f64) as i32;
-    let wide = part(0, (size - 5).max(1)) + 5;
-    let r = wide / 2;
-    let free = |&(x, y): &(i32, i32)| done.iter().all(|d| (d.0 - x).pow(2) + (d.1 - y).pow(2) > (d.2 + r + 1).pow(2));
-    let (cx, cy) = (1..2000).map(|k| (part(2 * k, w), part(2 * k + 1, h))).find(free)?;
+/// The place and the width of drop `index`, not touching the drops before; None when there is no room.
+fn drop_spot(index: i32, size: i32, (width, height): (i32, i32), done: &[(i32, i32, i32)]) -> Option<(i32, i32, i32)> {
+    let random_below =
+        |slot: i32, limit: i32| ((noise(index, slot) >> 8) as f64 / (1 << 24) as f64 * limit as f64) as i32;
+    let wide = random_below(0, (size - 5).max(1)) + 5;
+    let radius = wide / 2;
+    let free = |&(x, y): &(i32, i32)| {
+        done.iter().all(|placed| (placed.0 - x).pow(2) + (placed.1 - y).pow(2) > (placed.2 + radius + 1).pow(2))
+    };
+    let (cx, cy) = (1..2000)
+        .map(|attempt| (random_below(2 * attempt, width), random_below(2 * attempt + 1, height)))
+        .find(free)?;
     Some((cx, cy, wide))
 }
 
 /// Moves the pixels inside a drop towards its middle and lights them.
-fn bend_inside(img: &mut RgbaImage, src: &RgbaImage, (cx, cy, r): (i32, i32, i32), (w, h): (i32, i32)) {
-    let scale = (r as f64 * 0.4 + 1.0).ln() / r as f64;
-    for (dx, dy) in (-r..=r).flat_map(|y| (-r..=r).map(move |x| (x, y))) {
-        let (x, y, d) = (cx + dx, cy + dy, ((dx * dx + dy * dy) as f64).sqrt());
-        let far = ((d * scale).exp() - 1.0) / 0.4 / d.max(1.0);
+/// Moves the pixels inside a drop towards its middle and lights them.
+fn bend_inside(
+    img: &mut RgbaImage,
+    source: &RgbaImage,
+    (cx, cy, radius): (i32, i32, i32),
+    (width, height): (i32, i32),
+) {
+    let scale = (radius as f64 * 0.4 + 1.0).ln() / radius as f64;
+    for (dx, dy) in (-radius..=radius).flat_map(|y| (-radius..=radius).map(move |x| (x, y))) {
+        let (x, y, distance) = (cx + dx, cy + dy, ((dx * dx + dy * dy) as f64).sqrt());
+        let far = ((distance * scale).exp() - 1.0) / 0.4 / distance.max(1.0);
         let (sx, sy) = (cx + (dx as f64 * far) as i32, cy + (dy as f64 * far) as i32);
-        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < w && y < h;
-        if d > r as f64 || !inside(x, y) || !inside(sx, sy) {
+        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < width && y < height;
+        if distance > radius as f64 || !inside(x, y) || !inside(sx, sy) {
             continue;
         }
         let angle = (-dy as f64).atan2(dx as f64);
-        let ring = SHINE.iter().find(|s| d < r as f64 * s.0).map_or(&[][..], |s| s.1);
-        let light = ring.iter().find(|s| s.0 < angle && angle <= s.1).map_or(0, |s| s.2);
-        let p = at(src, sx, sy);
-        let v = |i: usize| (p[i] as i32 + light).clamp(0, 255) as u8;
-        img.put_pixel(x as u32, y as u32, Rgba([v(0), v(1), v(2), p[3]]));
+        let ring = SHINE.iter().find(|shine| distance < radius as f64 * shine.0).map_or(&[][..], |shine| shine.1);
+        let light = ring.iter().find(|part| part.0 < angle && angle <= part.1).map_or(0, |part| part.2);
+        let pixel = pixel_at(source, sx, sy);
+        let shifted = |i: usize| (pixel[i] as i32 + light).clamp(0, 255) as u8;
+        img.put_pixel(x as u32, y as u32, Rgba([shifted(0), shifted(1), shifted(2), pixel[3]]));
     }
 }
 
-/// Smooths the edge of a drop, a little beyond it as well: each pixel becomes the mean of the box of radius `m` around it.
-fn soften_edge(img: &mut RgbaImage, (cx, cy, r): (i32, i32, i32), m: i32, (w, h): (i32, i32)) {
-    let out = r as f64 * 1.1;
-    let part = imageops::crop_imm(
+/// Smooths the edge of a drop, a little beyond it as well: each pixel becomes the mean of the box of radius `margin` around it.
+fn soften_edge(img: &mut RgbaImage, (cx, cy, radius): (i32, i32, i32), margin: i32, (width, height): (i32, i32)) {
+    let outer = radius as f64 * 1.1;
+    let patch = imageops::crop_imm(
         img,
-        0.max(cx - r - 2 * m) as u32,
-        0.max(cy - r - 2 * m) as u32,
-        (2 * r + 4 * m + 1) as u32,
-        (2 * r + 4 * m + 1) as u32,
+        0.max(cx - radius - 2 * margin) as u32,
+        0.max(cy - radius - 2 * margin) as u32,
+        (2 * radius + 4 * margin + 1) as u32,
+        (2 * radius + 4 * margin + 1) as u32,
     )
     .to_image();
-    let (x0, y0) = (0.max(cx - r - 2 * m), 0.max(cy - r - 2 * m));
-    for (dx, dy) in (-r - m..=r + m).flat_map(|y| (-r - m..=r + m).map(move |x| (x, y))) {
+    let (x0, y0) = (0.max(cx - radius - 2 * margin), 0.max(cy - radius - 2 * margin));
+    for (dx, dy) in
+        (-radius - margin..=radius + margin).flat_map(|y| (-radius - margin..=radius + margin).map(move |x| (x, y)))
+    {
         let (x, y) = (cx + dx, cy + dy);
-        if ((dx * dx + dy * dy) as f64).sqrt() > out || x < 0 || y < 0 || x >= w || y >= h {
+        if ((dx * dx + dy * dy) as f64).sqrt() > outer || x < 0 || y < 0 || x >= width || y >= height {
             continue;
         }
-        let mean = box_mean(&part, (x, y), m, (x0, y0));
-        let p = img.get_pixel_mut(x as u32, y as u32);
-        (0..3).for_each(|i| p[i] = mean[i]);
+        let mean = box_mean(&patch, (x, y), margin, (x0, y0));
+        let pixel = img.get_pixel_mut(x as u32, y as u32);
+        (0..3).for_each(|i| pixel[i] = mean[i]);
     }
 }
 
-/// Mean colour of the box of radius `m` around a place; `(x0, y0)` is where the part begins.
-fn box_mean(part: &RgbaImage, (x, y): (i32, i32), m: i32, (x0, y0): (i32, i32)) -> [u8; 3] {
-    let (mut sum, mut n) = ([0u32; 3], 0);
-    for y in y - m..=y + m {
-        for x in x - m..=x + m {
-            if let Some(p) = part.get_pixel_checked((x - x0).max(-1) as u32, (y - y0).max(-1) as u32) {
-                (0..3).for_each(|i| sum[i] += p[i] as u32);
-                n += 1;
+/// Mean colour of the box of radius `margin` around a place; `(x0, y0)` is where the part begins.
+fn box_mean(patch: &RgbaImage, (x, y): (i32, i32), margin: i32, (x0, y0): (i32, i32)) -> [u8; 3] {
+    let (mut sum, mut count) = ([0u32; 3], 0);
+    for y in y - margin..=y + margin {
+        for x in x - margin..=x + margin {
+            if let Some(pixel) = patch.get_pixel_checked((x - x0).max(-1) as u32, (y - y0).max(-1) as u32) {
+                (0..3).for_each(|i| sum[i] += pixel[i] as u32);
+                count += 1;
             }
         }
     }
-    sum.map(|s| (s / n) as u8)
+    sum.map(|total| (total / count) as u8)
 }
 
 /// Turns to the right by any angle. The picture gets larger so that nothing is cut off.
-fn turn(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> RgbaImage {
+fn rotate_by_degrees(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> RgbaImage {
     let (sin, cos) = degrees.to_radians().sin_cos();
-    let (w, h) = (img.width() as f32, img.height() as f32);
-    let size = |a: f32| (a - 0.01).ceil().clamp(1.0, 60_000.0) as u32;
-    let (nw, nh) = (size(w * cos.abs() + h * sin.abs()), size(w * sin.abs() + h * cos.abs()));
-    let mut new = RgbaImage::new(nw, nh);
+    let (width, height) = (img.width() as f32, img.height() as f32);
+    let size = |value: f32| (value - 0.01).ceil().clamp(1.0, 60_000.0) as u32;
+    let (new_width, new_height) =
+        (size(width * cos.abs() + height * sin.abs()), size(width * sin.abs() + height * cos.abs()));
+    let mut rotated = RgbaImage::new(new_width, new_height);
     let get = |x: f32, y: f32| {
-        if x < 0.0 || y < 0.0 || x >= w || y >= h { back } else { img.get_pixel(x as u32, y as u32).0 }.map(f32::from)
+        if x < 0.0 || y < 0.0 || x >= width || y >= height { back } else { img.get_pixel(x as u32, y as u32).0 }
+            .map(f32::from)
     };
-    new.par_chunks_mut(nw as usize * 4).enumerate().for_each(|(y, row)| {
-        let dy = y as f32 + 0.5 - nh as f32 / 2.0;
-        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let dx = x as f32 + 0.5 - nw as f32 / 2.0;
-            let (sx, sy) = (dx * cos + dy * sin + w / 2.0 - 0.5, dy * cos - dx * sin + h / 2.0 - 0.5);
-            let (fx, fy) = (sx - sx.floor(), sy - sy.floor());
+    rotated.par_chunks_mut(new_width as usize * 4).enumerate().for_each(|(y, row)| {
+        let dy = y as f32 + 0.5 - new_height as f32 / 2.0;
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let dx = x as f32 + 0.5 - new_width as f32 / 2.0;
+            let (sx, sy) = (dx * cos + dy * sin + width / 2.0 - 0.5, dy * cos - dx * sin + height / 2.0 - 0.5);
+            let (fraction_x, fraction_y) = (sx - sx.floor(), sy - sy.floor());
             let (x0, y0) = (sx.floor(), sy.floor());
-            let (a, b, c, d) = (get(x0, y0), get(x0 + 1.0, y0), get(x0, y0 + 1.0), get(x0 + 1.0, y0 + 1.0));
-            *p = std::array::from_fn(|i| {
-                let (top, low) = (a[i] + (b[i] - a[i]) * fx, c[i] + (d[i] - c[i]) * fx);
-                (top + (low - top) * fy + 0.5) as u8
+            let (top_left, top_right, bottom_left, bottom_right) =
+                (get(x0, y0), get(x0 + 1.0, y0), get(x0, y0 + 1.0), get(x0 + 1.0, y0 + 1.0));
+            *pixel = std::array::from_fn(|i| {
+                let (top, bottom) = (
+                    top_left[i] + (top_right[i] - top_left[i]) * fraction_x,
+                    bottom_left[i] + (bottom_right[i] - bottom_left[i]) * fraction_x,
+                );
+                (top + (bottom - top) * fraction_y + 0.5) as u8
             });
         }
     });
-    new
+    rotated
 }
 
 /// What is inside a border that has the colour of the first pixel.
-pub fn border(img: &RgbaImage, near: u8) -> Option<Rect> {
+/// What is inside a border that has the colour of the first pixel.
+pub fn find_border(img: &RgbaImage, near: u8) -> Option<Rect> {
     let first = img.get_pixel_checked(0, 0)?.0;
-    let same = |p: &Rgba<u8>| (0..4).all(|i| p.0[i].abs_diff(first[i]) <= near);
-    let (w, h) = img.dimensions();
-    let row = |y: u32| (0..w).all(|x| same(img.get_pixel(x, y)));
-    let top = (0..h).find(|&y| !row(y))?;
-    let bottom = (0..h).rev().find(|&y| !row(y))?;
+    let same = |pixel: &Rgba<u8>| (0..4).all(|i| pixel.0[i].abs_diff(first[i]) <= near);
+    let (width, height) = img.dimensions();
+    let row = |y: u32| (0..width).all(|x| same(img.get_pixel(x, y)));
+    let top = (0..height).find(|&y| !row(y))?;
+    let bottom = (0..height).rev().find(|&y| !row(y))?;
     let column = |x: u32| (top..=bottom).all(|y| same(img.get_pixel(x, y)));
-    let left = (0..w).find(|&x| !column(x))?;
-    let right = (0..w).rev().find(|&x| !column(x))?;
+    let left = (0..width).find(|&x| !column(x))?;
+    let right = (0..width).rev().find(|&x| !column(x))?;
     Some([left, top, right - left + 1, bottom - top + 1])
 }
 
@@ -1118,23 +1234,23 @@ fn b_spline(x: f64) -> f64 {
     }
 }
 
-pub fn resize(img: &RgbaImage, w: u32, h: u32, filter: Filter) -> RgbaImage {
-    let all = [0.0, 0.0, img.width() as f64, img.height() as f64];
-    resize_part(img, all, w, h, filter, !crate::img::opaque(img))
+pub fn resize(img: &RgbaImage, width: u32, height: u32, filter: Filter) -> RgbaImage {
+    let whole = [0.0, 0.0, img.width() as f64, img.height() as f64];
+    resize_part(img, whole, width, height, filter, !crate::img::is_opaque(img))
 }
 
 /// Resizes a part, which may begin and end between pixels.
 pub fn resize_part(
     img: &RgbaImage,
-    [x, y, sw, sh]: [f64; 4],
-    w: u32,
-    h: u32,
+    [x, y, part_width, part_height]: [f64; 4],
+    width: u32,
+    height: u32,
     filter: Filter,
     alpha: bool,
 ) -> RgbaImage {
     use fir::{FilterType, ResizeAlg};
-    let own = |name, f, n| {
-        ResizeAlg::Convolution(fir::Filter::new(name, f, n).map_or(FilterType::Bilinear, FilterType::Custom))
+    let own = |name, kernel, support| {
+        ResizeAlg::Convolution(fir::Filter::new(name, kernel, support).map_or(FilterType::Bilinear, FilterType::Custom))
     };
     let alg = match filter {
         Filter::Nearest => ResizeAlg::Nearest,
@@ -1145,74 +1261,82 @@ pub fn resize_part(
         Filter::BSpline => own("b-spline", b_spline, 2.0),
         Filter::Lanczos => ResizeAlg::Convolution(FilterType::Lanczos3),
     };
-    let opt = fir::ResizeOptions::new().resize_alg(alg).crop(x, y, sw, sh).use_alpha(alpha);
-    let mut new = RgbaImage::new(w, h);
-    let from = fir::images::ImageRef::new(img.width(), img.height(), img, fir::PixelType::U8x4).expect("whole rows");
-    let mut to = fir::images::Image::from_slice_u8(w, h, &mut new, fir::PixelType::U8x4).expect("whole rows");
-    if let Err(e) = fir::Resizer::new().resize(&from, &mut to, &opt) {
-        eprintln!("resize {x} {y} {sw} {sh}: {e}");
+    let opt = fir::ResizeOptions::new().resize_alg(alg).crop(x, y, part_width, part_height).use_alpha(alpha);
+    let mut resized = RgbaImage::new(width, height);
+    let source = fir::images::ImageRef::new(img.width(), img.height(), img, fir::PixelType::U8x4).expect("whole rows");
+    let mut target =
+        fir::images::Image::from_slice_u8(width, height, &mut resized, fir::PixelType::U8x4).expect("whole rows");
+    if let Err(error) = fir::Resizer::new().resize(&source, &mut target, &opt) {
+        eprintln!("resize {x} {y} {part_width} {part_height}: {error}");
     }
-    new
+    resized
 }
 
 /// Fits it into a square, never larger than it was.
 pub fn shrink(img: &RgbaImage, side: u32) -> RgbaImage {
-    let r = Resize { w: side as f32, side: Side::Long, no_larger: true, ..Default::default() };
-    let (w, h) = r.target(img.width(), img.height());
-    if (w, h) == img.dimensions() { img.clone() } else { resize(img, w, h, Filter::Triangle) }
+    let settings = Resize { width: side as f32, side: Side::Long, no_larger: true, ..Default::default() };
+    let (width, height) = settings.target(img.width(), img.height());
+    if (width, height) == img.dimensions() { img.clone() } else { resize(img, width, height, Filter::Triangle) }
 }
 
-fn room(w: u32, h: u32) -> Result<(), String> {
-    crate::img::room(w, h).map_err(|e| e.to_string())
+fn check_size(width: u32, height: u32) -> Result<(), String> {
+    crate::img::check_size(width, height).map_err(|error| error.to_string())
 }
 
 /// Pictures beside each other or, `down`, one below the other; all get the height or width of the largest.
 pub fn panorama(list: &[RgbaImage], down: bool) -> Option<RgbaImage> {
-    let most = list.iter().map(|i| shared_side(i, down)).max()?;
-    let along: f64 =
-        list.iter().map(|i| stacked_side(i, down) as f64 * most as f64 / shared_side(i, down) as f64).sum();
-    room(most, along as u32).ok()?;
-    let list: Vec<RgbaImage> = list.par_iter().map(|i| scale_to_side(i, most, down)).collect();
-    let along: u32 = list.iter().map(|i| stacked_side(i, down)).sum();
-    let mut new = if down { RgbaImage::new(most, along) } else { RgbaImage::new(along, most) };
-    let mut at = 0;
-    for i in &list {
-        let (x, y) = if down { (0, at) } else { (at, 0) };
-        imageops::replace(&mut new, i, x, y);
-        at += stacked_side(i, down) as i64;
+    let most = list.iter().map(|picture| shared_side(picture, down)).max()?;
+    let along: f64 = list
+        .iter()
+        .map(|picture| stacked_side(picture, down) as f64 * most as f64 / shared_side(picture, down) as f64)
+        .sum();
+    check_size(most, along as u32).ok()?;
+    let list: Vec<RgbaImage> = list.par_iter().map(|picture| scale_to_side(picture, most, down)).collect();
+    let along: u32 = list.iter().map(|picture| stacked_side(picture, down)).sum();
+    let mut joined = if down { RgbaImage::new(most, along) } else { RgbaImage::new(along, most) };
+    let mut offset = 0;
+    for picture in &list {
+        let (x, y) = if down { (0, offset) } else { (offset, 0) };
+        imageops::replace(&mut joined, picture, x, y);
+        offset += stacked_side(picture, down) as i64;
     }
-    Some(new)
+    Some(joined)
 }
 
 /// The side that the pictures share: the width when they go one below the other, else the height.
-fn shared_side(i: &RgbaImage, down: bool) -> u32 {
-    if down { i.width() } else { i.height() }
+fn shared_side(picture: &RgbaImage, down: bool) -> u32 {
+    if down { picture.width() } else { picture.height() }
 }
 
 /// The side that adds up: the height when they go one below the other, else the width.
-fn stacked_side(i: &RgbaImage, down: bool) -> u32 {
-    if down { i.height() } else { i.width() }
+fn stacked_side(picture: &RgbaImage, down: bool) -> u32 {
+    if down { picture.height() } else { picture.width() }
 }
 
 /// The picture resized so that its shared side is `most`; it is kept when it has that already.
-fn scale_to_side(i: &RgbaImage, most: u32, down: bool) -> RgbaImage {
-    let k = most as f64 / shared_side(i, down) as f64;
-    if k == 1.0 {
-        i.clone()
+fn scale_to_side(picture: &RgbaImage, most: u32, down: bool) -> RgbaImage {
+    let factor = most as f64 / shared_side(picture, down) as f64;
+    if factor == 1.0 {
+        picture.clone()
     } else {
-        resize(i, (i.width() as f64 * k).round() as u32, (i.height() as f64 * k).round() as u32, Filter::Lanczos)
+        resize(
+            picture,
+            (picture.width() as f64 * factor).round() as u32,
+            (picture.height() as f64 * factor).round() as u32,
+            Filter::Lanczos,
+        )
     }
 }
 
 /// Writes the text with its font: the font file, or the one of the program when none is given.
-fn write_text(img: &mut RgbaImage, t: &Text) -> Result<(), String> {
-    let font = load_font(&t.font)?;
-    let (glyphs, size) = layout_glyphs(&font, t.size.clamp(2.0, 5000.0), &t.text);
-    let [x0, y0] = place(img.dimensions(), size, t.corner, t.at);
-    if let Some(back) = t.back {
-        fill_back(img, [x0, y0], size, back, (t.size / 6.0) as i32);
+fn write_text(img: &mut RgbaImage, text: &Text) -> Result<(), String> {
+    let font = load_font(&text.font)?;
+    let (glyphs, size) = layout_glyphs(&font, text.size.clamp(2.0, 5000.0), &text.text);
+    let [x0, y0] = place_in_corner(img.dimensions(), size, text.corner, text.offset);
+    if let Some(back) = text.background {
+        fill_back(img, [x0, y0], size, back, (text.size / 6.0) as i32);
     }
-    draw_glyphs(img, &font, glyphs, [x0, y0], t.color);
+    draw_glyphs(img, &font, glyphs, [x0, y0], text.color);
     Ok(())
 }
 
@@ -1221,23 +1345,25 @@ fn load_font(path: &Path) -> Result<FontArc, String> {
         let fonts = eframe::egui::FontDefinitions::default();
         FontArc::try_from_vec(fonts.font_data["Ubuntu-Light"].font.as_ref().as_ref().to_vec())
     } else {
-        FontArc::try_from_vec(std::fs::read(path).map_err(|e| e.to_string())?)
+        FontArc::try_from_vec(std::fs::read(path).map_err(|error| error.to_string())?)
     };
-    font.map_err(|e| e.to_string())
+    font.map_err(|error| error.to_string())
 }
 
 /// The glyphs of the lines of the text, and the size of the box they make.
-fn layout_glyphs(font: &FontArc, px: f32, content: &str) -> (Vec<Glyph>, (u32, u32)) {
-    let f = font.as_scaled(PxScale::from(px));
+fn layout_glyphs(font: &FontArc, size_px: f32, content: &str) -> (Vec<Glyph>, (u32, u32)) {
+    let scaled = font.as_scaled(PxScale::from(size_px));
     let (mut glyphs, mut width): (Vec<Glyph>, f32) = (Vec::new(), 0.0);
-    let line = f.height() + f.line_gap();
-    for (n, text) in content.lines().enumerate() {
+    let line = scaled.height() + scaled.line_gap();
+    for (line_number, text) in content.lines().enumerate() {
         let (mut x, mut last) = (0.0, None);
-        for c in text.chars() {
-            let id = f.glyph_id(c);
-            x += last.map_or(0.0, |l| f.kern(l, id));
-            glyphs.push(id.with_scale_and_position(f.scale(), point(x, f.ascent() + n as f32 * line)));
-            x += f.h_advance(id);
+        for character in text.chars() {
+            let id = scaled.glyph_id(character);
+            x += last.map_or(0.0, |previous| scaled.kern(previous, id));
+            glyphs.push(
+                id.with_scale_and_position(scaled.scale(), point(x, scaled.ascent() + line_number as f32 * line)),
+            );
+            x += scaled.h_advance(id);
             last = Some(id);
         }
         width = width.max(x);
@@ -1246,9 +1372,9 @@ fn layout_glyphs(font: &FontArc, px: f32, content: &str) -> (Vec<Glyph>, (u32, u
 }
 
 /// The background behind the text: its box with a margin of `pad` all around.
-fn fill_back(img: &mut RgbaImage, [x0, y0]: [i32; 2], (w, h): (u32, u32), back: [u8; 4], pad: i32) {
-    for y in -pad..h as i32 + pad {
-        for x in -pad..w as i32 + pad {
+fn fill_back(img: &mut RgbaImage, [x0, y0]: [i32; 2], (width, height): (u32, u32), back: [u8; 4], pad: i32) {
+    for y in -pad..height as i32 + pad {
+        for x in -pad..width as i32 + pad {
             blend_at(img, x0 + x, y0 + y, back, 1.0);
         }
     }
@@ -1256,24 +1382,24 @@ fn fill_back(img: &mut RgbaImage, [x0, y0]: [i32; 2], (w, h): (u32, u32), back: 
 
 /// Draws the outline of each glyph, moved to the origin of the text.
 fn draw_glyphs(img: &mut RgbaImage, font: &FontArc, glyphs: Vec<Glyph>, [x0, y0]: [i32; 2], color: [u8; 4]) {
-    for g in glyphs {
-        if let Some(o) = font.outline_glyph(g) {
-            let b = o.px_bounds();
-            o.draw(|x, y, cover| {
-                blend_at(img, x0 + b.min.x as i32 + x as i32, y0 + b.min.y as i32 + y as i32, color, cover)
+    for glyph in glyphs {
+        if let Some(outline) = font.outline_glyph(glyph) {
+            let bounds = outline.px_bounds();
+            outline.draw(|x, y, cover| {
+                blend_at(img, x0 + bounds.min.x as i32 + x as i32, y0 + bounds.min.y as i32 + y as i32, color, cover)
             });
         }
     }
 }
 
 /// Blends a colour, covering `cover` of the pixel, into the picture when the place is inside it.
-fn blend_at(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 4], cover: f32) {
+fn blend_at(img: &mut RgbaImage, x: i32, y: i32, color: [u8; 4], cover: f32) {
     if x >= 0
         && y >= 0
-        && let Some(p) = img.get_pixel_mut_checked(x as u32, y as u32)
+        && let Some(pixel) = img.get_pixel_mut_checked(x as u32, y as u32)
     {
-        let a = (c[3] as f32 * cover.clamp(0.0, 1.0)).round() as u8;
-        image::Pixel::blend(p, &Rgba([c[0], c[1], c[2], a]));
+        let alpha = (color[3] as f32 * cover.clamp(0.0, 1.0)).round() as u8;
+        image::Pixel::blend(pixel, &Rgba([color[0], color[1], color[2], alpha]));
     }
 }
 
@@ -1281,106 +1407,123 @@ fn blend_at(img: &mut RgbaImage, x: i32, y: i32, c: [u8; 4], cover: f32) {
 mod tests {
     use super::*;
 
-    fn sample(w: u32, h: u32) -> RgbaImage {
-        RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 7) as u8, (y * 5) as u8, (x * y) as u8, 255]))
+    fn sample(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, height, |x, y| Rgba([(x * 7) as u8, (y * 5) as u8, (x * y) as u8, 255]))
     }
 
-    fn c(f: impl Fn(&mut Colors)) -> Colors {
-        let mut c = Colors::NONE;
-        f(&mut c);
-        c
+    fn c(change: impl Fn(&mut Colors)) -> Colors {
+        let mut colors = Colors::NONE;
+        change(&mut colors);
+        colors
     }
 
     /// Values worked out by hand.
     #[test]
-    fn colours_by_hand() {
-        assert_eq!([0, 100, 255].map(|x| tone(x, &c(|c| c.bright = 51))), [51, 131, 255]);
-        assert_eq!([0, 100, 255].map(|x| tone(x, &c(|c| c.bright = -51))), [0, 80, 204]);
-        assert_eq!([0, 64, 127, 191, 255].map(|x| tone(x, &c(|c| c.contrast = 127))), [0, 0, 127, 255, 255]);
-        assert_eq!(tone(64, &c(|c| c.contrast = 60)), 34);
-        assert_eq!(tone(64, &c(|c| c.contrast = -60)), 88);
-        assert_eq!(tone(191, &c(|c| c.contrast = 60)), 255 - 34);
-        assert_eq!([0, 64, 255].map(|x| tone(x, &c(|c| c.gamma = 2.0))), [0, 128, 255]);
-        assert!((0..256).all(|x| tone(x, &Colors::NONE) == x as u8));
+    fn the_palette_finds_the_nearest_color() {
+        let byte = |seed: u32| (seed.wrapping_mul(2_654_435_761) >> 24) as u8;
+        let palette =
+            Palette::new((0..200).map(|index| [byte(index), byte(index + 1000), byte(index + 2000)]).collect());
+        let distance =
+            |left: [u8; 3], right: [u8; 3]| (0..3).map(|i| (left[i].abs_diff(right[i]) as u32).pow(2)).sum::<u32>();
+        for number in 0..5000 {
+            let color = [byte(number * 3), byte(number * 5 + 1), byte(number * 7 + 2)];
+            let found = distance(palette.colors[palette.nearest(color) as usize], color);
+            assert_eq!(Some(found), palette.colors.iter().map(|other| distance(*other, color)).min());
+        }
+    }
+
+    #[test]
+    fn colors_by_hand() {
+        assert_eq!([0, 100, 255].map(|x| tone_value(x, &c(|colors| colors.brightness = 51))), [51, 131, 255]);
+        assert_eq!([0, 100, 255].map(|x| tone_value(x, &c(|colors| colors.brightness = -51))), [0, 80, 204]);
+        assert_eq!(
+            [0, 64, 127, 191, 255].map(|x| tone_value(x, &c(|colors| colors.contrast = 127))),
+            [0, 0, 127, 255, 255]
+        );
+        assert_eq!(tone_value(64, &c(|colors| colors.contrast = 60)), 34);
+        assert_eq!(tone_value(64, &c(|colors| colors.contrast = -60)), 88);
+        assert_eq!(tone_value(191, &c(|colors| colors.contrast = 60)), 255 - 34);
+        assert_eq!([0, 64, 255].map(|x| tone_value(x, &c(|colors| colors.gamma = 2.0))), [0, 128, 255]);
+        assert!((0..256).all(|x| tone_value(x, &Colors::NONE) == x as u8));
         assert_eq!(luma([255, 0, 0, 0]), 76);
-        let mut i = RgbaImage::from_pixel(1, 1, Rgba([200, 100, 50, 9]));
-        colors(&mut i, &c(|c| c.sat = -255));
-        let l = luma([200, 100, 50, 9]);
-        assert!((0..3).all(|k| i[(0, 0)][k].abs_diff(l) <= 1) && i[(0, 0)][3] == 9);
-        colors(&mut i, &c(|c| c.rgb = [10, -300, 0]));
-        assert_eq!(i[(0, 0)][1], 0);
+        let mut img = RgbaImage::from_pixel(1, 1, Rgba([200, 100, 50, 9]));
+        adjust_colors(&mut img, &c(|colors| colors.saturation = -255));
+        let gray = luma([200, 100, 50, 9]);
+        assert!((0..3).all(|channel| img[(0, 0)][channel].abs_diff(gray) <= 1) && img[(0, 0)][3] == 9);
+        adjust_colors(&mut img, &c(|colors| colors.channels = [10, -300, 0]));
+        assert_eq!(img[(0, 0)][1], 0);
     }
 
     #[test]
     fn target_sizes() {
-        let r = |w, h, f: &dyn Fn(&mut Resize)| {
-            let mut r = Resize { w, h, ..Default::default() };
-            f(&mut r);
-            r.target(4000, 3000)
+        let target_size = |width, height, tweak: &dyn Fn(&mut Resize)| {
+            let mut settings = Resize { width, height, ..Default::default() };
+            tweak(&mut settings);
+            settings.target(4000, 3000)
         };
-        assert_eq!(r(800.0, 0.0, &|_| ()), (800, 600));
-        assert_eq!(r(0.0, 600.0, &|_| ()), (800, 600));
-        assert_eq!(r(800.0, 300.0, &|_| ()), (400, 300));
-        assert_eq!(r(800.0, 300.0, &|r| r.keep = false), (800, 300));
-        assert_eq!(r(50.0, 0.0, &|r| r.percent = true), (2000, 1500));
-        assert_eq!(r(1000.0, 0.0, &|r| r.side = Side::Long), (1000, 750));
-        assert_eq!(r(1500.0, 0.0, &|r| r.side = Side::Short), (2000, 1500));
-        assert_eq!(r(8000.0, 0.0, &|r| r.no_larger = true), (4000, 3000));
-        assert_eq!(r(0.0, 0.0, &|_| ()), (4000, 3000));
+        assert_eq!(target_size(800.0, 0.0, &|_| ()), (800, 600));
+        assert_eq!(target_size(0.0, 600.0, &|_| ()), (800, 600));
+        assert_eq!(target_size(800.0, 300.0, &|_| ()), (400, 300));
+        assert_eq!(target_size(800.0, 300.0, &|settings| settings.keep_ratio = false), (800, 300));
+        assert_eq!(target_size(50.0, 0.0, &|settings| settings.percent = true), (2000, 1500));
+        assert_eq!(target_size(1000.0, 0.0, &|settings| settings.side = Side::Long), (1000, 750));
+        assert_eq!(target_size(1500.0, 0.0, &|settings| settings.side = Side::Short), (2000, 1500));
+        assert_eq!(target_size(8000.0, 0.0, &|settings| settings.no_larger = true), (4000, 3000));
+        assert_eq!(target_size(0.0, 0.0, &|_| ()), (4000, 3000));
     }
 
     #[test]
     fn what_does_not_fit_into_memory_is_told() {
-        let mut a = sample(20, 20);
-        let huge = Resize { w: 60_000.0, h: 60_000.0, ..Default::default() };
-        assert!(Op::Resize(huge).run(&mut a, None).is_err());
-        assert!(Op::Canvas { add: [0, 0, 59_000, 59_000], back: [0; 4] }.run(&mut a, None).is_err());
-        assert_eq!(a.dimensions(), (20, 20));
+        let mut img = sample(20, 20);
+        let huge = Resize { width: 60_000.0, height: 60_000.0, ..Default::default() };
+        assert!(Op::Resize(huge).run(&mut img, None).is_err());
+        assert!(Op::Canvas { add: [0, 0, 59_000, 59_000], back: [0; 4] }.run(&mut img, None).is_err());
+        assert_eq!(img.dimensions(), (20, 20));
         assert!(panorama(&[RgbaImage::new(1, 9000), RgbaImage::new(60_000, 1)], true).is_none());
     }
 
     #[test]
     fn four_turns_and_two_flips_change_nothing() {
-        let a = sample(13, 7);
+        let original = sample(13, 7);
         let run = |ops: &[Op]| {
-            let mut i = a.clone();
-            ops.iter().for_each(|o| o.run(&mut i, None).unwrap());
-            i
+            let mut img = original.clone();
+            ops.iter().for_each(|op| op.run(&mut img, None).unwrap());
+            img
         };
-        assert_eq!(run(&[Op::Right, Op::Right, Op::Half]), a);
-        assert_eq!(run(&[Op::Left, Op::Right]), a);
-        assert_eq!(run(&[Op::FlipH, Op::FlipV, Op::Half]), a);
+        assert_eq!(run(&[Op::Right, Op::Right, Op::Half]), original);
+        assert_eq!(run(&[Op::Left, Op::Right]), original);
+        assert_eq!(run(&[Op::FlipH, Op::FlipV, Op::Half]), original);
         assert_eq!(run(&[Op::Turn { degrees: 90.0, back: [0; 4] }]), run(&[Op::Right]));
-        assert_eq!(run(&[Op::Swap([2, 1, 0]), Op::Swap([2, 1, 0]), Op::Negative(None), Op::Negative(None)]), a);
+        assert_eq!(run(&[Op::Swap([2, 1, 0]), Op::Swap([2, 1, 0]), Op::Negative(None), Op::Negative(None)]), original);
         assert_eq!(run(&[Op::Frame(vec![(3, [9; 4]), (2, [1, 2, 3, 255])]), Op::Trim(0)]).dimensions(), (17, 11));
     }
 
     #[test]
     fn every_effect_works_on_small_and_large() {
         for size in [(1, 1), (2, 3), (64, 40)] {
-            for (e, name, low, high, usual) in EFFECTS {
-                for n in [low, high, usual] {
-                    let mut i = sample(size.0, size.1);
-                    Op::Effect(*e, *n).run(&mut i, None).unwrap();
-                    assert_eq!(i.dimensions(), size, "{name}");
+            for (effect, name, low, high, usual) in EFFECTS {
+                for strength in [low, high, usual] {
+                    let mut img = sample(size.0, size.1);
+                    Op::Effect(*effect, *strength).run(&mut img, None).unwrap();
+                    assert_eq!(img.dimensions(), size, "{name}");
                 }
             }
         }
-        let mut i = sample(40, 40);
-        Op::Fill([1, 2, 3, 4]).run(&mut i, Some([10, 10, 5, 5])).unwrap();
-        assert_eq!((i[(10, 10)].0, i[(9, 9)]), ([1, 2, 3, 4], sample(40, 40)[(9, 9)]));
+        let mut img = sample(40, 40);
+        Op::Fill([1, 2, 3, 4]).run(&mut img, Some([10, 10, 5, 5])).unwrap();
+        assert_eq!((img[(10, 10)].0, img[(9, 9)]), ([1, 2, 3, 4], sample(40, 40)[(9, 9)]));
     }
 
     /// Values worked out by hand.
     #[test]
     fn effects_by_hand() {
-        let run = |e, n, rows: &[[u8; 3]]| {
-            let mut i = RgbaImage::from_fn(3, 3, |x, y| {
-                let v = rows[y as usize][x as usize];
-                Rgba([v, v, v, 7])
+        let run = |effect, strength, rows: &[[u8; 3]]| {
+            let mut img = RgbaImage::from_fn(3, 3, |x, y| {
+                let value = rows[y as usize][x as usize];
+                Rgba([value, value, value, 7])
             });
-            Op::Effect(e, n).run(&mut i, None).unwrap();
-            i
+            Op::Effect(effect, strength).run(&mut img, None).unwrap();
+            img
         };
         let dot = [[0, 0, 0], [0, 80, 0], [0, 0, 0]];
         assert_eq!(run(Effect::Blur, 50, &dot)[(1, 1)].0, [40, 40, 40, 7]);
@@ -1390,46 +1533,50 @@ mod tests {
         assert_eq!(run(Effect::Sepia, 1, &dot)[(1, 1)].0, [133, 100, 47, 7]);
         assert_eq!(run(Effect::Pixelize, 2, &[[1, 2, 3], [4, 5, 6], [7, 8, 9]])[(0, 2)][0], 5);
         assert_eq!(run(Effect::Button3d, 1, &[[100; 3]; 3])[(0, 1)][0], ((255 * 65 + 190 * 100) >> 8) as u8);
-        let mut i =
+        let mut img =
             RgbaImage::from_fn(2, 1, |x, _| if x == 0 { Rgba([200, 40, 40, 7]) } else { Rgba([80, 60, 40, 7]) });
-        Op::Effect(Effect::RedEye, 20).run(&mut i, None).unwrap();
-        assert_eq!((i[(0, 0)].0, i[(1, 0)].0), ([95, 95, 95, 7], [80, 60, 40, 7]));
+        Op::Effect(Effect::RedEye, 20).run(&mut img, None).unwrap();
+        assert_eq!((img[(0, 0)].0, img[(1, 0)].0), ([95, 95, 95, 7], [80, 60, 40, 7]));
         // a flat grey and a grey ramp from 50 to 200
-        let mut i = RgbaImage::from_pixel(9, 9, Rgba([90, 90, 90, 7]));
-        Op::Auto.run(&mut i, None).unwrap();
-        assert_eq!(i[(0, 0)].0, [127, 127, 127, 7]);
-        let mut i = RgbaImage::from_fn(151, 4, |x, _| {
-            let v = 50 + x as u8;
-            Rgba([v, v, v, 255])
+        let mut img = RgbaImage::from_pixel(9, 9, Rgba([90, 90, 90, 7]));
+        Op::Auto.run(&mut img, None).unwrap();
+        assert_eq!(img[(0, 0)].0, [127, 127, 127, 7]);
+        let mut img = RgbaImage::from_fn(151, 4, |x, _| {
+            let value = 50 + x as u8;
+            Rgba([value, value, value, 255])
         });
-        Op::Auto.run(&mut i, None).unwrap();
-        assert_eq!([0, 12, 60, 150].map(|x| i[(x, 0)][0]), [0, 29, 106, 255]);
-        for c in [[0.2, 0.5, 0.9], [1.0, 0.0, 0.3], [0.4, 0.4, 0.1]] {
-            assert!(from_hsi(hsi(c)).iter().zip(c).all(|(a, b)| (a - b).abs() < 1e-9));
+        Op::Auto.run(&mut img, None).unwrap();
+        assert_eq!([0, 12, 60, 150].map(|x| img[(x, 0)][0]), [0, 29, 106, 255]);
+        for color in [[0.2, 0.5, 0.9], [1.0, 0.0, 0.3], [0.4, 0.4, 0.1]] {
+            assert!(
+                hsi_to_rgb(rgb_to_hsi(color)).iter().zip(color).all(|(got, expected)| (got - expected).abs() < 1e-9)
+            );
         }
     }
 
     #[test]
-    fn fewer_colours() {
+    fn fewer_colors() {
         for (colors, dither, gray) in [(2, true, true), (16, false, false), (256, true, false), (256, false, true)] {
-            let mut i = sample(60, 60);
-            Op::Depth { colors, dither, gray }.run(&mut i, None).unwrap();
-            let n = count_colors(&i);
-            assert!(n > 1 && n <= colors as usize, "{n} of {colors}");
+            let mut img = sample(60, 60);
+            Op::Depth { colors, dither, gray }.run(&mut img, None).unwrap();
+            let count = count_colors(&img);
+            assert!(count > 1 && count <= colors as usize, "{count} of {colors}");
         }
     }
 
     #[test]
     fn corners_and_text() {
-        assert_eq!(place((100, 80), (10, 20), 3, [5, 5]), [85, 55]);
-        assert_eq!(place((100, 80), (10, 20), 4, [0, 0]), [45, 30]);
-        let mut i = sample(100, 80);
-        Op::CropAt { size: [30, 20], at: [0, 0], corner: 3 }.run(&mut i, None).unwrap();
-        assert_eq!((i.dimensions(), i[(0, 0)]), ((30, 20), sample(100, 80)[(70, 60)]));
-        let mut i = RgbaImage::from_pixel(200, 60, Rgba([0, 0, 0, 255]));
-        Op::Text(Text { text: "Äж g".into(), size: 30.0, at: [0, 0], ..Default::default() }).run(&mut i, None).unwrap();
-        assert!(i.pixels().filter(|p| p[0] > 200).count() > 50);
-        let p = panorama(&[sample(10, 10), sample(10, 20)], false).unwrap();
-        assert_eq!(p.dimensions(), (30, 20));
+        assert_eq!(place_in_corner((100, 80), (10, 20), 3, [5, 5]), [85, 55]);
+        assert_eq!(place_in_corner((100, 80), (10, 20), 4, [0, 0]), [45, 30]);
+        let mut img = sample(100, 80);
+        Op::CropAt { size: [30, 20], at: [0, 0], corner: 3 }.run(&mut img, None).unwrap();
+        assert_eq!((img.dimensions(), img[(0, 0)]), ((30, 20), sample(100, 80)[(70, 60)]));
+        let mut img = RgbaImage::from_pixel(200, 60, Rgba([0, 0, 0, 255]));
+        Op::Text(Text { text: "Äж g".into(), size: 30.0, offset: [0, 0], ..Default::default() })
+            .run(&mut img, None)
+            .unwrap();
+        assert!(img.pixels().filter(|pixel| pixel[0] > 200).count() > 50);
+        let joined = panorama(&[sample(10, 10), sample(10, 20)], false).unwrap();
+        assert_eq!(joined.dimensions(), (30, 20));
     }
 }
