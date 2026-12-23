@@ -53,7 +53,9 @@ fn unpacked(data: &[u8]) -> Option<Vec<u8>> {
 fn pictures() -> usvg::ImageHrefResolver<'static> {
     let inside = usvg::ImageHrefResolver::default_data_resolver();
     usvg::ImageHrefResolver {
-        resolve_data: Box::new(move |mime, data, options, resolvers| inside(mime, Arc::new(unpacked(&data)?), options, resolvers)),
+        resolve_data: Box::new(move |mime, data, options, resolvers| {
+            inside(mime, Arc::new(unpacked(&data)?), options, resolvers)
+        }),
         resolve_string: Box::new(|_, _, _| None),
     }
 }
@@ -69,8 +71,12 @@ fn draw(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let size = tree.size().to_int_size().scale_by(scale)?;
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
-    let pixels =
-        pixmap.pixels().iter().map(|pixel| pixel.demultiply()).flat_map(|color| [color.red(), color.green(), color.blue(), color.alpha()]).collect();
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|pixel| pixel.demultiply())
+        .flat_map(|color| [color.red(), color.green(), color.blue(), color.alpha()])
+        .collect();
     Some((size.width(), size.height(), pixels))
 }
 

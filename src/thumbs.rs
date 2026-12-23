@@ -182,7 +182,8 @@ impl Thumbs {
     fn workers(&mut self, ctx: &egui::Context) -> &Workers {
         self.workers.get_or_insert_with(|| {
             let ((tx, rx), wanted) = (channel(), Arc::<(Mutex<Wanted>, Condvar)>::default());
-            for _ in 0..std::thread::available_parallelism().map_or(2, |parallelism| parallelism.get().clamp(2, 12) - 1) {
+            for _ in 0..std::thread::available_parallelism().map_or(2, |parallelism| parallelism.get().clamp(2, 12) - 1)
+            {
                 let (tx, wanted, ctx) = (tx.clone(), wanted.clone(), ctx.clone());
                 std::thread::spawn(move || run_worker(&wanted, &tx, &ctx));
             }
@@ -209,7 +210,8 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
 fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, ThumbResult)>, ctx: &egui::Context) {
     while let Some((path, side, rotate)) = next_job(wanted) {
-        let result = std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result =
+            std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
         if tx.send((path.clone(), side, result)).is_err() {
             return;
         }
@@ -257,7 +259,8 @@ impl App {
         crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_descending);
         let thumbs = &mut self.thumbs;
         thumbs.picked.clear();
-        thumbs.cursor = thumbs.wanted.take().and_then(|wanted| thumbs.files.iter().position(|file| *file == wanted)).unwrap_or(0);
+        thumbs.cursor =
+            thumbs.wanted.take().and_then(|wanted| thumbs.files.iter().position(|file| *file == wanted)).unwrap_or(0);
         if !thumbs.files.is_empty() {
             thumbs.picked.insert(thumbs.cursor);
         }
@@ -267,7 +270,10 @@ impl App {
     fn thumb_from(ctx: &egui::Context, result: ThumbResult) -> Thumb {
         match result {
             Ok((thumbnail, size)) => {
-                let color_image = egui::ColorImage::from_rgba_unmultiplied([thumbnail.width() as usize, thumbnail.height() as usize], &thumbnail);
+                let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                    [thumbnail.width() as usize, thumbnail.height() as usize],
+                    &thumbnail,
+                );
                 Thumb::Ready(ctx.load_texture("thumb", color_image, egui::TextureOptions::LINEAR), size)
             }
             Err(_) => Thumb::Bad,
@@ -404,7 +410,8 @@ impl App {
             seen = rows.start * columns..(rows.end * columns).min(count);
             let start = ui.max_rect().left_top();
             for index in seen.clone() {
-                let position = start + vec2((index % columns) as f32 * cell.x, (index / columns - rows.start) as f32 * cell.y);
+                let position =
+                    start + vec2((index % columns) as f32 * cell.x, (index / columns - rows.start) as f32 * cell.y);
                 open |= self.cell(ui, index, Rect::from_min_size(position, cell).shrink(3.0), &mut missing);
             }
             ui.allocate_space(vec2(ui.available_width(), rows.len() as f32 * cell.y));
@@ -536,8 +543,11 @@ mod tests {
 
     #[test]
     fn picking() {
-        let mut thumbs =
-            Thumbs { files: (0..10).map(|index| PathBuf::from(index.to_string())).collect(), columns: 4, ..Default::default() };
+        let mut thumbs = Thumbs {
+            files: (0..10).map(|index| PathBuf::from(index.to_string())).collect(),
+            columns: 4,
+            ..Default::default()
+        };
         thumbs.key(Key::ArrowRight, Modifiers::NONE);
         thumbs.key(Key::ArrowDown, Modifiers::SHIFT);
         assert_eq!(thumbs.picked.iter().copied().collect::<Vec<_>>(), [1, 2, 3, 4, 5]);

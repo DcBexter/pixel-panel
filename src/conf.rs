@@ -167,7 +167,10 @@ pub fn settings_dir() -> PathBuf {
     if cfg!(windows) {
         env("APPDATA").unwrap_or(here).join("Pixel Panel")
     } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|home| home.join(".config"))).unwrap_or(here).join("pixel-panel")
+        env("XDG_CONFIG_HOME")
+            .or_else(|| env("HOME").map(|home| home.join(".config")))
+            .unwrap_or(here)
+            .join("pixel-panel")
     }
 }
 

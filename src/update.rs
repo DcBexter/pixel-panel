@@ -59,7 +59,8 @@ fn is_due(last: i64, now: i64) -> bool {
 
 fn is_newer(version: &str, than: &str) -> bool {
     let parts = |text: &str| -> Option<Vec<u32>> {
-        let numbers: Vec<u32> = text.trim_start_matches('v').split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
+        let numbers: Vec<u32> =
+            text.trim_start_matches('v').split('.').map(|part| part.parse().ok()).collect::<Option<_>>()?;
         (numbers.len() == 3).then_some(numbers)
     };
     matches!((parts(version), parts(than)), (Some(a), Some(b)) if a > b)
@@ -104,7 +105,8 @@ fn download(url: &str, minutes: u64) -> Result<Vec<u8>, String> {
 
 fn github_api(what: &str) -> Result<Value, String> {
     let url = format!("{}/{what}", REPO.replace("https://github.com/", "https://api.github.com/repos/"));
-    serde_json::from_slice(&download(&url, 1)?).map_err(|error| format!("{} {error}", tr("Unexpected answer from GitHub:")))
+    serde_json::from_slice(&download(&url, 1)?)
+        .map_err(|error| format!("{} {error}", tr("Unexpected answer from GitHub:")))
 }
 
 /// The newer version, when there is one.

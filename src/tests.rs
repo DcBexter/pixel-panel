@@ -14,7 +14,8 @@ impl Rig {
         let dir = tempfile::tempdir().unwrap();
         for number in 1..=count {
             let picture = RgbaImage::from_fn(90 + number * 10, 80, |x, y| image::Rgba([x as u8, y as u8, 60, 255]));
-            img::save(&[(Arc::new(picture), 0)], &dir.path().join(format!("p{number}.png")), &Default::default(), None).unwrap();
+            img::save(&[(Arc::new(picture), 0)], &dir.path().join(format!("p{number}.png")), &Default::default(), None)
+                .unwrap();
         }
         let draw = |ui: &mut egui::Ui, app: &mut Option<App>| {
             let app = app.get_or_insert_with(|| {

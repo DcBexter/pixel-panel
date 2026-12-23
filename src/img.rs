@@ -247,7 +247,8 @@ fn to_srgb(img: &mut RgbaImage, icc: &[u8]) {
         return;
     }
     let to = ColorProfile::new_srgb();
-    let Ok(converter) = source.create_transform_8bit(Layout::Rgba, &to, Layout::Rgba, TransformOptions::default()) else {
+    let Ok(converter) = source.create_transform_8bit(Layout::Rgba, &to, Layout::Rgba, TransformOptions::default())
+    else {
         return;
     };
     let row = img.width() as usize * 4;
@@ -387,7 +388,9 @@ pub fn encode(
         }
         "gif" => return gif_file(frames),
         "tif" | "tiff" => return tiff_file(frames, opt),
-        "bmp" | "dib" => bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), width, height, ExtendedColorType::Rgb8),
+        "bmp" | "dib" => {
+            bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), width, height, ExtendedColorType::Rgb8)
+        }
         "ico" => icon_sizes(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
         "tga" | "qoi" => {
             let format = if ending == "tga" { ImageFormat::Tga } else { ImageFormat::Qoi };
@@ -579,7 +582,8 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
 /// All EXIF entries as text: name and value.
 pub fn exif_entries(raw: &[u8]) -> Vec<(String, String)> {
     let Ok(exif_data) = exif::Reader::new().read_raw(raw.to_vec()) else { return Vec::new() };
-    exif_data.fields()
+    exif_data
+        .fields()
         .filter(|field| field.ifd_num == exif::In::PRIMARY && field.tag != exif::Tag::MakerNote)
         .map(|field| {
             let mut value = field.display_value().with_unit(&exif_data).to_string();
@@ -611,9 +615,10 @@ mod tests {
     fn every_format_can_be_saved_and_read() {
         let img = Arc::new(sample(31, 20));
         for (extension, _) in FORMATS {
-            let data =
-                encode(&[(img.clone(), 0)], extension, &SaveOptions { quality: 95, ..Default::default() }, None).unwrap();
-            let doc = decode(&data, Path::new(&format!("x.{extension}")), 0, true).unwrap_or_else(|error| panic!("{extension}: {error}"));
+            let data = encode(&[(img.clone(), 0)], extension, &SaveOptions { quality: 95, ..Default::default() }, None)
+                .unwrap();
+            let doc = decode(&data, Path::new(&format!("x.{extension}")), 0, true)
+                .unwrap_or_else(|error| panic!("{extension}: {error}"));
             let back = &doc.frames[0].0;
             if *extension == "ico" {
                 assert_eq!(back.dimensions(), (24, 24));

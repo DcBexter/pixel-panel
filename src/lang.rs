@@ -23,7 +23,10 @@ type Texts = HashMap<&'static str, &'static str>;
 static TEXTS: RwLock<Option<Texts>> = RwLock::new(None);
 
 fn parse(text: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
-    text.lines().filter(|line| !line.starts_with("# ")).filter_map(|line| line.split_once('=')).filter(|(_, translation)| !translation.is_empty())
+    text.lines()
+        .filter(|line| !line.starts_with("# "))
+        .filter_map(|line| line.split_once('='))
+        .filter(|(_, translation)| !translation.is_empty())
 }
 
 /// The languages to choose from: code and name.
@@ -33,7 +36,9 @@ pub fn available() -> Vec<(String, String)> {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
             let Some(code) = path.file_stem().and_then(|stem| stem.to_str()) else { continue };
-            if path.extension().is_some_and(|extension| extension == "txt") && !list.iter().any(|(listed, _)| listed == code) {
+            if path.extension().is_some_and(|extension| extension == "txt")
+                && !list.iter().any(|(listed, _)| listed == code)
+            {
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 let name = text.lines().find_map(|line| line.strip_prefix("#name=")).unwrap_or(code).to_string();
                 list.push((code.to_string(), name));
@@ -54,7 +59,8 @@ fn system_locale() -> String {
     use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buffer = [0u16; 85];
     // the language Windows is shown in; the format of dates and numbers can be that of another country
-    let length = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, buffer.as_mut_ptr(), buffer.len() as i32, 0) };
+    let length =
+        unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, buffer.as_mut_ptr(), buffer.len() as i32, 0) };
     String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize])
 }
 
@@ -164,7 +170,12 @@ pub mod tests {
                     _ => {}
                 }
             }
-            bad.extend(translations.keys().filter(|key| !keys.iter().any(|known| known == *key)).map(|key| format!("{code}: unused {key}")));
+            bad.extend(
+                translations
+                    .keys()
+                    .filter(|key| !keys.iter().any(|known| known == *key))
+                    .map(|key| format!("{code}: unused {key}")),
+            );
         }
         assert!(bad.is_empty(), "{} problems:\n{}", bad.len(), bad.join("\n"));
     }

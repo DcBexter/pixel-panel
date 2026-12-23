@@ -60,11 +60,12 @@ const CORNERS: &[&str] =
     &[mark("Top left"), mark("Top right"), mark("Bottom left"), mark("Bottom right"), mark("Middle")];
 
 fn corner(ui: &mut Ui, name: &str, selected: &mut u8) {
-    let combo = egui::ComboBox::from_id_salt(name).selected_text(tr(CORNERS[*selected as usize % 5])).show_ui(ui, |ui| {
-        for (index, label) in CORNERS.iter().enumerate() {
-            ui.selectable_value(selected, index as u8, tr(label));
-        }
-    });
+    let combo =
+        egui::ComboBox::from_id_salt(name).selected_text(tr(CORNERS[*selected as usize % 5])).show_ui(ui, |ui| {
+            for (index, label) in CORNERS.iter().enumerate() {
+                ui.selectable_value(selected, index as u8, tr(label));
+            }
+        });
     with_spoken_name(combo.response, name);
 }
 
@@ -254,8 +255,11 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
                 std::fs::copy(&file, &destination).map(|_| ()).map_err(|error| error.to_string())
             } else {
                 // renaming works on the same drive only
-                let other =
-                    || std::fs::copy(&file, &destination).and_then(|_| std::fs::remove_file(&file)).map_err(|error| error.to_string());
+                let other = || {
+                    std::fs::copy(&file, &destination)
+                        .and_then(|_| std::fs::remove_file(&file))
+                        .map_err(|error| error.to_string())
+                };
                 std::fs::rename(&file, &destination).or_else(|_| other())
             };
             match result {
@@ -318,7 +322,11 @@ impl SaveAs {
             "" => "png",
             e => e,
         };
-        Self { format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(1), opt: app.conf.save_options.clone(), then }
+        Self {
+            format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(1),
+            opt: app.conf.save_options.clone(),
+            then,
+        }
     }
 }
 
@@ -330,14 +338,14 @@ impl Dialog for SaveAs {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
             ui.label(tr("Format"));
-            let combo = egui::ComboBox::from_id_salt("format").selected_text(FORMATS[self.format].1).height(400.0).show_ui(
-                ui,
-                |ui| {
+            let combo = egui::ComboBox::from_id_salt("format")
+                .selected_text(FORMATS[self.format].1)
+                .height(400.0)
+                .show_ui(ui, |ui| {
                     for (index, (end, name)) in FORMATS.iter().enumerate() {
                         ui.selectable_value(&mut self.format, index, format!("{name}  (.{end})"));
                     }
-                },
-            );
+                });
             with_spoken_name(combo.response, tr("Format"));
         });
         let end = FORMATS[self.format].0;
@@ -355,8 +363,11 @@ impl Dialog for SaveAs {
                 let mut dialog = rfd::FileDialog::new()
                     .add_filter(FORMATS[self.format].1, &[end])
                     .set_file_name(format!("{stem}.{end}"));
-                if let Some(dir) =
-                    doc.path.parent().filter(|parent| parent.is_dir()).or(app.conf.recent_folders.first().map(PathBuf::as_path))
+                if let Some(dir) = doc.path.parent().filter(|parent| parent.is_dir()).or(app
+                    .conf
+                    .recent_folders
+                    .first()
+                    .map(PathBuf::as_path))
                 {
                     dialog = dialog.set_directory(dir);
                 }
@@ -588,7 +599,8 @@ impl BatchDialog {
         if self.files.list.is_empty() {
             return true;
         }
-        let (files, batch, progress) = (std::mem::take(&mut self.files.list), self.batch.clone(), Arc::new(Progress::default()));
+        let (files, batch, progress) =
+            (std::mem::take(&mut self.files.list), self.batch.clone(), Arc::new(Progress::default()));
         let (count, rotate) = (files.len(), app.conf.rotate_exif);
         app.run_in_background_with_progress(tr("Working …"), Some((progress.clone(), count)), move || {
             batch.run(&files, rotate, &progress);
@@ -761,11 +773,12 @@ fn format_ui(ui: &mut Ui, batch: &mut Batch) {
     ui.horizontal(|ui| {
         ui.label(tr("Format"));
         let selected_name = FORMATS.iter().find(|entry| entry.0 == batch.format).map_or("", |entry| entry.1);
-        let combo = egui::ComboBox::from_id_salt("format").selected_text(selected_name).height(400.0).show_ui(ui, |ui| {
-            for (end, name) in FORMATS {
-                ui.selectable_value(&mut batch.format, end.to_string(), format!("{name}  (.{end})"));
-            }
-        });
+        let combo =
+            egui::ComboBox::from_id_salt("format").selected_text(selected_name).height(400.0).show_ui(ui, |ui| {
+                for (end, name) in FORMATS {
+                    ui.selectable_value(&mut batch.format, end.to_string(), format!("{name}  (.{end})"));
+                }
+            });
         with_spoken_name(combo.response, tr("Format"));
     });
     save_options(ui, &batch.format.clone(), &mut batch.save);
@@ -871,7 +884,10 @@ impl Dialog for Join {
                     let mut all_pages = Vec::new();
                     let result = files
                         .iter()
-                        .try_for_each(|file| cli::load_all_pages(img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages)))
+                        .try_for_each(|file| {
+                            cli::load_all_pages(img::load(file, 0, rotate)?, rotate)
+                                .map(|pages| all_pages.extend(pages))
+                        })
                         .and_then(|()| img::save(&all_pages, &to, &opt, None));
                     Box::new(move |app| match result {
                         Ok(()) => app.save_changes_then(move |app| app.open(&to)),
@@ -988,7 +1004,11 @@ fn search_folder(
         let (path, is_folder) = (entry.path(), entry.file_type().is_ok_and(|file_type| file_type.is_dir()));
         if is_folder && deep {
             folders.push(path);
-        } else if !is_folder && img::is_picture(&path) && file_name(&path).to_lowercase().contains(text) && tx.send(path).is_err() {
+        } else if !is_folder
+            && img::is_picture(&path)
+            && file_name(&path).to_lowercase().contains(text)
+            && tx.send(path).is_err()
+        {
             return false;
         }
     }
@@ -1051,7 +1071,14 @@ impl Info {
         put(tr("File"), file_name(&doc.path));
         put(tr("Folder"), doc.path.parent().map_or(String::new(), |parent| parent.display().to_string()));
         put(tr("Format"), doc.format.clone());
-        put(tr("Size"), format!("{width} × {height}  ({:.2} MP, {:.3})", width as f64 * height as f64 / 1e6, width as f64 / height as f64));
+        put(
+            tr("Size"),
+            format!(
+                "{width} × {height}  ({:.2} MP, {:.3})",
+                width as f64 * height as f64 / 1e6,
+                width as f64 / height as f64
+            ),
+        );
         put(tr("Colours of the file"), format!("{} BPP", doc.bpp));
         let (page, pages) = app.page_and_count();
         if pages > 1 {
@@ -1119,7 +1146,10 @@ pub struct Histogram {
 
 impl Histogram {
     pub fn new(app: &App) -> Self {
-        Self { counts: app.image().map_or([[0; 256]; 4], |picture| ops::histogram(picture)), shown: [true, true, true, false] }
+        Self {
+            counts: app.image().map_or([[0; 256]; 4], |picture| ops::histogram(picture)),
+            shown: [true, true, true, false],
+        }
     }
 }
 
@@ -1143,7 +1173,8 @@ impl Dialog for Histogram {
             Color32::from_gray(200),
         ];
         // single colours like a white background would press everything else flat
-        let mut all_counts: Vec<u32> = (0..4).filter(|&channel| self.shown[channel]).flat_map(|channel| self.counts[channel]).collect();
+        let mut all_counts: Vec<u32> =
+            (0..4).filter(|&channel| self.shown[channel]).flat_map(|channel| self.counts[channel]).collect();
         all_counts.sort_unstable();
         let most = all_counts.get(all_counts.len() * 99 / 100).copied().unwrap_or(1).max(1) as f32;
         for channel in (0..4).filter(|&channel| self.shown[channel]) {
@@ -1159,7 +1190,10 @@ impl Dialog for Histogram {
         }
         let hovered_level = response.hover_pos().map(|pos| ((pos.x - rect.left()) / 2.0).clamp(0.0, 255.0) as usize);
         ui.label(hovered_level.map_or(" ".into(), |level| {
-            format!("{level}:   R {}   G {}   B {}", self.counts[0][level], self.counts[1][level], self.counts[2][level])
+            format!(
+                "{level}:   R {}   G {}   B {}",
+                self.counts[0][level], self.counts[1][level], self.counts[2][level]
+            )
         }));
         ui.horizontal(|ui| {
             for (i, label) in [tr("Red"), tr("Green"), tr("Blue"), tr("Brightness")].into_iter().enumerate() {
@@ -1322,7 +1356,9 @@ impl Dialog for Selection {
 
 fn text_ui(ui: &mut Ui, text_item: &mut Text) {
     with_spoken_name(
-        ui.add(TextEdit::multiline(&mut text_item.text).desired_rows(2).desired_width(f32::INFINITY).hint_text(tr("Text"))),
+        ui.add(
+            TextEdit::multiline(&mut text_item.text).desired_rows(2).desired_width(f32::INFINITY).hint_text(tr("Text")),
+        ),
         tr("Text"),
     );
     ui.horizontal(|ui| {
@@ -1344,7 +1380,11 @@ fn text_ui(ui: &mut Ui, text_item: &mut Text) {
         number_field(ui, tr("Distance from above or below"), &mut text_item.offset[1], -60_000..=60_000);
     });
     ui.horizontal(|ui| {
-        let text = if text_item.font.as_os_str().is_empty() { tr("Font file …").to_string() } else { file_name(&text_item.font) };
+        let text = if text_item.font.as_os_str().is_empty() {
+            tr("Font file …").to_string()
+        } else {
+            file_name(&text_item.font)
+        };
         if ui.button(text).clicked() {
             let dialog = rfd::FileDialog::new().add_filter(tr("Fonts"), &["ttf", "otf", "ttc"]);
             let fonts = Path::new(if cfg!(windows) { r"C:\Windows\Fonts" } else { "/usr/share/fonts" });
@@ -1515,7 +1555,8 @@ impl Sketch {
             if op.scaled(*scale).run(&mut copy, None).is_err() {
                 return;
             }
-            let color_image = egui::ColorImage::from_rgba_unmultiplied([copy.width() as usize, copy.height() as usize], &copy);
+            let color_image =
+                egui::ColorImage::from_rgba_unmultiplied([copy.width() as usize, copy.height() as usize], &copy);
             self.shown = Some((op.clone(), ui.ctx().load_texture("sketch", color_image, egui::TextureOptions::LINEAR)));
         }
         if let Some((_, texture)) = &self.shown {
@@ -1594,7 +1635,12 @@ fn size_fields_ui(ui: &mut Ui, resize: &mut Resize, now: Option<(u32, u32)>) {
 }
 
 /// One number follows the other when the proportions are kept.
-fn keep_proportions(resize: &mut Resize, now: Option<(u32, u32)>, width_response: &egui::Response, height_response: &egui::Response) {
+fn keep_proportions(
+    resize: &mut Resize,
+    now: Option<(u32, u32)>,
+    width_response: &egui::Response,
+    height_response: &egui::Response,
+) {
     if let (true, Some((width, height))) = (resize.keep_ratio, now) {
         let ratio = if resize.percent { 1.0 } else { height as f32 / width as f32 };
         if width_response.changed() {
@@ -1659,7 +1705,8 @@ impl Dialog for ResizeDialog {
                     };
                 }
             }
-            for (preset_width, preset_height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)] {
+            for (preset_width, preset_height) in [(1280.0, 720.0), (1920.0, 1080.0), (2560.0, 1440.0), (3840.0, 2160.0)]
+            {
                 if ui.button(format!("{preset_width} × {preset_height}")).clicked() {
                     self.resize = Resize {
                         percent: false,
@@ -1930,7 +1977,8 @@ impl Dialog for Replace {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.label(tr("Click on a colour in the picture to choose it."));
         // the canvas does not take clicks while a dialog is open, so it is safe to use them here
-        if let (Some([x, y]), Some(picture), true) = (app.view.hover, app.image(), ui.input(|input| input.pointer.primary_clicked()))
+        if let (Some([x, y]), Some(picture), true) =
+            (app.view.hover, app.image(), ui.input(|input| input.pointer.primary_clicked()))
             && let Some(pixel) = picture.get_pixel_checked(x, y)
         {
             self.from = pixel.0;
@@ -2007,7 +2055,10 @@ impl Dialog for Capture {
         }
         ui.horizontal(|ui| {
             ui.label(tr("Wait seconds"));
-            with_spoken_name(ui.add(DragValue::new(&mut options.seconds).range(0.0..=600.0).speed(0.1)), tr("Wait seconds"));
+            with_spoken_name(
+                ui.add(DragValue::new(&mut options.seconds).range(0.0..=600.0).speed(0.1)),
+                tr("Wait seconds"),
+            );
         });
         ui.checkbox(&mut options.hide_window, tr("Hide this window meanwhile"));
         ui.horizontal(|ui| {
@@ -2041,8 +2092,9 @@ fn capture(app: &mut App, options: CaptureOptions) {
         let result = sys::capture_screen(options.target);
         let saved = result.as_ref().ok().filter(|_| !options.folder.as_os_str().is_empty()).map(|picture| {
             let doc = cli::doc_without_file(picture.clone(), "capture");
-            let to =
-                options.folder.join(format!("{}.png", batch::fill_pattern(&options.name, &batch::FileFacts::of_doc(&doc, 0, 1, 1))));
+            let to = options
+                .folder
+                .join(format!("{}.png", batch::fill_pattern(&options.name, &batch::FileFacts::of_doc(&doc, 0, 1, 1))));
             img::save(&doc.frames, &to, &SaveOptions::default(), None).map(|()| to)
         });
         Box::new(move |app| {
@@ -2220,7 +2272,10 @@ impl Dialog for Types {
         let now = ui.input(|input| input.time);
         if self.list.is_empty() || now - self.asked > 2.0 {
             self.asked = now;
-            self.list = sys::file_types().into_iter().map(|file_type| (file_type.clone(), sys::is_default(&file_type))).collect();
+            self.list = sys::file_types()
+                .into_iter()
+                .map(|file_type| (file_type.clone(), sys::is_default(&file_type)))
+                .collect();
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         ui.label(if cfg!(windows) {
@@ -2265,7 +2320,10 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
     let mut on = !app.conf.plugins_off.contains(&key);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui.checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong()).changed() {
+        if ui
+            .checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong())
+            .changed()
+        {
             app.conf.plugins_off.retain(|k| *k != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());
@@ -2308,7 +2366,8 @@ impl Dialog for Plugins {
         for installed in plugin::all() {
             plugin_ui(ui, app, installed);
         }
-        let changed = plugin::all().iter().any(|installed| installed.disabled != app.conf.plugins_off.contains(&installed.key()));
+        let changed =
+            plugin::all().iter().any(|installed| installed.disabled != app.conf.plugins_off.contains(&installed.key()));
         ui.label(if changed {
             tr("Changes count from the next start.")
         } else {

@@ -216,7 +216,11 @@ fn main() {
         .with_drag_and_drop(true);
     if let Ok(picture) = image::load_from_memory(ICON) {
         let picture = picture.into_rgba8();
-        port = port.with_icon(egui::IconData { width: picture.width(), height: picture.height(), rgba: picture.into_raw() });
+        port = port.with_icon(egui::IconData {
+            width: picture.width(),
+            height: picture.height(),
+            rgba: picture.into_raw(),
+        });
     }
     if let Some([x, y, width, height]) = args.window_rect.or(conf.window_rect) {
         port = port.with_position([x, y]).with_inner_size([width, height]);
@@ -259,7 +263,8 @@ fn main() {
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result =
+            std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
         let _ = tx.send((path, page, result.map(Arc::new)));
         if let Some(context) = ctx {
             context.request_repaint();
@@ -271,7 +276,8 @@ fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ct
 pub fn compare_natural(a: &str, b: &str) -> std::cmp::Ordering {
     let (mut a, mut b) = (a, b);
     loop {
-        let digits = |text: &str| text.len() - text.trim_start_matches(|character: char| character.is_ascii_digit()).len();
+        let digits =
+            |text: &str| text.len() - text.trim_start_matches(|character: char| character.is_ascii_digit()).len();
         let (x, y) = (digits(a), digits(b));
         if x > 0 && y > 0 {
             let (number_a, number_b) = (a[..x].trim_start_matches('0'), b[..y].trim_start_matches('0'));
@@ -363,7 +369,10 @@ fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
         app.view.changed();
         app.dirty |= !ops.is_empty();
         use sys::WallpaperMode::*;
-        [(copy, Command::Copy), (print, Command::Print)].into_iter().filter(|entry| entry.0).for_each(|entry| app.run(entry.1));
+        [(copy, Command::Copy), (print, Command::Print)]
+            .into_iter()
+            .filter(|entry| entry.0)
+            .for_each(|entry| app.run(entry.1));
         if let Some(mode) = wall {
             app.run(Command::Wall([Center, Tile, Stretch, Fit, Fill][mode.min(4) as usize]));
         }
@@ -488,7 +497,8 @@ impl App {
     /// Opens the window states named on the command line, one picture each.
     fn show_states(&mut self, names: &str) {
         for name in names.split(',') {
-            let found = ui::MENU_COMMANDS.iter().find(|command| format!("{command:?}").eq_ignore_ascii_case(name)).copied();
+            let found =
+                ui::MENU_COMMANDS.iter().find(|command| format!("{command:?}").eq_ignore_ascii_case(name)).copied();
             if let Some(command) = found {
                 self.view.after_shown = Some(Box::new(move |app| app.run(command)));
                 if self.wanted.is_none() {
@@ -585,7 +595,11 @@ impl App {
         }
         self.browsing_forward = step > 0;
         let to = self.position as isize + step;
-        let to = if self.conf.loop_folder || self.slideshow.is_some() { to.rem_euclid(count) } else { to.clamp(0, count - 1) };
+        let to = if self.conf.loop_folder || self.slideshow.is_some() {
+            to.rem_euclid(count)
+        } else {
+            to.clamp(0, count - 1)
+        };
         if to != self.position as isize {
             self.go_to(to as usize);
         }
@@ -639,7 +653,9 @@ impl App {
 
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
-        if let Some((path, list)) = self.list_rx.as_ref().and_then(|(path, rx)| Some((path.clone(), rx.try_recv().ok()?))) {
+        if let Some((path, list)) =
+            self.list_rx.as_ref().and_then(|(path, rx)| Some((path.clone(), rx.try_recv().ok()?)))
+        {
             self.list_rx = None;
             if !self.files_are_own_list && !list.is_empty() {
                 // the file shown stays in the list even when its name does not say that it is a picture
@@ -872,7 +888,8 @@ impl App {
         }
         if !gone.is_empty() {
             let shown_gone = self.doc.as_ref().is_some_and(|doc| gone.contains(&doc.path));
-            let before = self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
+            let before =
+                self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
             self.files.retain(|file| !gone.contains(file));
             self.position = (self.position - before).min(self.files.len().saturating_sub(1));
             gone.iter().for_each(|path| self.forget_loaded(path));
@@ -921,7 +938,8 @@ impl App {
         if self.conf.slideshow.fullscreen {
             self.set_fullscreen(true);
         }
-        if self.wanted.is_none() && self.doc.as_ref().is_none_or(|doc| self.files.get(self.position) != Some(&doc.path)) {
+        if self.wanted.is_none() && self.doc.as_ref().is_none_or(|doc| self.files.get(self.position) != Some(&doc.path))
+        {
             self.go_to(self.position);
         }
     }
@@ -1012,7 +1030,9 @@ impl App {
 
     pub fn run(&mut self, command: Command) {
         use Command::*;
-        if !self.allowed(command) || (self.job.is_some() && !matches!(command, ZoomIn | ZoomOut | Fullscreen | Minimize)) {
+        if !self.allowed(command)
+            || (self.job.is_some() && !matches!(command, ZoomIn | ZoomOut | Fullscreen | Minimize))
+        {
             return;
         }
         match command {
@@ -1059,9 +1079,9 @@ impl App {
             }
             Trim => self.apply(Op::Trim(8)),
             Copy => self.copy_selection(),
-            CopyPath => {
-                self.ctx.copy_text(self.picked().iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n"))
-            }
+            CopyPath => self
+                .ctx
+                .copy_text(self.picked().iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("\n")),
             Paste => self.ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
             Clear => self.save_changes_then(|app| {
                 app.reset();
@@ -1157,7 +1177,9 @@ impl App {
     fn open_picker(&mut self) {
         let mut picker =
             rfd::FileDialog::new().add_filter(tr("Pictures"), &img::endings()).add_filter(tr("All files"), &["*"]);
-        if let Some(folder) = self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|path| path.as_path())) {
+        if let Some(folder) =
+            self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|path| path.as_path()))
+        {
             picker = picker.set_directory(folder);
         }
         match picker.pick_files() {
@@ -1258,7 +1280,8 @@ impl App {
     fn save_current(&mut self) {
         let path = self.path().map(Path::to_path_buf);
         match path.filter(|path| {
-            img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path)) || matches!(img::ending(path).as_str(), "jpeg" | "tiff")
+            img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
+                || matches!(img::ending(path).as_str(), "jpeg" | "tiff")
         }) {
             Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),
@@ -1274,7 +1297,11 @@ impl App {
             return;
         };
         self.run_in_background(tr("Working …"), move || {
-            let result = if let Command::Wall(mode) = command { sys::set_wallpaper(&picture, mode) } else { sys::print(&picture) };
+            let result = if let Command::Wall(mode) = command {
+                sys::set_wallpaper(&picture, mode)
+            } else {
+                sys::print(&picture)
+            };
             Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
         });
     }
@@ -1289,8 +1316,14 @@ impl App {
         if let Some(picture) = self.image() {
             // as large as possible, in the middle
             let scale = (picture.width() as f32 / width as f32).min(picture.height() as f32 / height as f32);
-            let (selection_width, selection_height) = (((width as f32 * scale) as u32).max(1), ((height as f32 * scale) as u32).max(1));
-            self.selection = Some([(picture.width() - selection_width) / 2, (picture.height() - selection_height) / 2, selection_width, selection_height]);
+            let (selection_width, selection_height) =
+                (((width as f32 * scale) as u32).max(1), ((height as f32 * scale) as u32).max(1));
+            self.selection = Some([
+                (picture.width() - selection_width) / 2,
+                (picture.height() - selection_height) / 2,
+                selection_width,
+                selection_height,
+            ]);
         }
     }
 
@@ -1314,7 +1347,12 @@ impl App {
                 let all = if frames.len() > 1 { Ok(frames) } else { cli::load_all_pages((*doc).clone(), rotate) };
                 let result = all.and_then(|all| {
                     all.into_iter().enumerate().try_for_each(|(index, frame)| {
-                        img::save(&[frame], &dir.join(format!("{name}_{:03}.png", index + 1)), &Default::default(), None)
+                        img::save(
+                            &[frame],
+                            &dir.join(format!("{name}_{:03}.png", index + 1)),
+                            &Default::default(),
+                            None,
+                        )
                     })
                 });
                 Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
@@ -1366,7 +1404,8 @@ impl App {
     /// A picture that was copied in another program.
     fn paste_image(&mut self, pasted: &egui::ColorImage) {
         let bytes: Vec<u8> = pasted.pixels().iter().flat_map(|pixel| pixel.to_srgba_unmultiplied()).collect();
-        if let Some(picture) = RgbaImage::from_raw(pasted.resolution()[0] as u32, pasted.resolution()[1] as u32, bytes) {
+        if let Some(picture) = RgbaImage::from_raw(pasted.resolution()[0] as u32, pasted.resolution()[1] as u32, bytes)
+        {
             self.save_changes_then(move |app| app.show_unsaved_picture(picture, "clipboard"));
         }
     }
@@ -1505,8 +1544,9 @@ impl App {
     }
 
     fn dropped(&mut self) {
-        let files: Vec<PathBuf> =
-            self.ctx.input(|input| input.raw.dropped_files.iter().map(|dropped| dropped.path().to_path_buf()).collect());
+        let files: Vec<PathBuf> = self
+            .ctx
+            .input(|input| input.raw.dropped_files.iter().map(|dropped| dropped.path().to_path_buf()).collect());
         if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&files)) {
             return;
         }
@@ -1548,7 +1588,12 @@ impl App {
         self.screenshot_step();
         let place = self.ctx.input(|input| {
             let viewport = input.viewport();
-            (viewport.outer_rect, viewport.inner_rect, viewport.maximized.unwrap_or(false), viewport.minimized.unwrap_or(false))
+            (
+                viewport.outer_rect,
+                viewport.inner_rect,
+                viewport.maximized.unwrap_or(false),
+                viewport.minimized.unwrap_or(false),
+            )
         });
         if let ((Some(outer), Some(inner), maximized, false), false) = (place, self.fullscreen) {
             self.conf.maximized = maximized;

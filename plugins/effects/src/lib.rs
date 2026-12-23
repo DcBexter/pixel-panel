@@ -71,7 +71,9 @@ fn apply(index: u32, strength: i32, width: usize, height: usize, pixels: &mut [u
             let steps = 2 + (100 - clamped_strength) / 7;
             each(pixels, &mut |_, value| (value as i32 * steps / 256) * 255 / (steps - 1));
         }
-        3 => each(pixels, &mut |_, value| if value as i32 > 255 - clamped_strength * 2 { 255 - value as i32 } else { value as i32 }),
+        3 => each(pixels, &mut |_, value| {
+            if value as i32 > 255 - clamped_strength * 2 { 255 - value as i32 } else { value as i32 }
+        }),
         _ => return false,
     }
     true
@@ -87,7 +89,12 @@ pub unsafe extern "C" fn pp_effect(index: u32, strength: i32, from: *const Pictu
         return 1;
     }
     let leaked_pixels = Box::leak(pixels.into_boxed_slice());
-    *out = Picture { width: from.width, height: from.height, pixels: leaked_pixels.as_mut_ptr(), len: leaked_pixels.len() };
+    *out = Picture {
+        width: from.width,
+        height: from.height,
+        pixels: leaked_pixels.as_mut_ptr(),
+        len: leaked_pixels.len(),
+    };
     0
 }
 

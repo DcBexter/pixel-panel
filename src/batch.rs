@@ -101,15 +101,23 @@ fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
         'X' => format!("{}/{}", facts.index + 1, facts.count),
         'T' => {
             let date_format = in_brackets(rest).unwrap_or(USUAL);
-            let modified = facts.doc.map_or_else(|| std::fs::metadata(facts.path).and_then(|file_metadata| file_metadata.modified()).ok(), |doc| doc.modified);
+            let modified = facts.doc.map_or_else(
+                || std::fs::metadata(facts.path).and_then(|file_metadata| file_metadata.modified()).ok(),
+                |doc| doc.modified,
+            );
             format_date(modified, date_format)
         }
         'U' => format_date(Some(SystemTime::now()), in_brackets(rest).unwrap_or(USUAL)),
         'E' => {
-            let (tag, after) = rest.split_at(rest.len() - rest.trim_start_matches(|character: char| character.is_ascii_digit()).len());
+            let (tag, after) =
+                rest.split_at(rest.len() - rest.trim_start_matches(|character: char| character.is_ascii_digit()).len());
             *rest = after;
             // the one entry people use: when the picture was taken
-            if tag == "36867" { img::date_taken(facts.path).unwrap_or_default().replace(':', "-") } else { String::new() }
+            if tag == "36867" {
+                img::date_taken(facts.path).unwrap_or_default().replace(':', "-")
+            } else {
+                String::new()
+            }
         }
         '$' => "$".into(),
         character => format!("${character}"),
@@ -453,8 +461,13 @@ mod tests {
         (0..count)
             .map(|index| {
                 let path = dir.join(format!("p{index}.png"));
-                img::save(&[(Arc::new(image::RgbaImage::new(40 + index, 20)), 0)], &path, &SaveOptions::default(), None)
-                    .unwrap();
+                img::save(
+                    &[(Arc::new(image::RgbaImage::new(40 + index, 20)), 0)],
+                    &path,
+                    &SaveOptions::default(),
+                    None,
+                )
+                .unwrap();
                 path
             })
             .collect()

@@ -142,8 +142,9 @@ pub const MENU_COMMANDS: &[Command] = &[
 ];
 
 pub fn command(key: Key, modifiers: Modifiers, show: bool) -> Option<Command> {
-    let mods =
-        if modifiers.ctrl || modifiers.command { CTRL } else { 0 } | if modifiers.shift { SHIFT } else { 0 } | if modifiers.alt { ALT } else { 0 };
+    let mods = if modifiers.ctrl || modifiers.command { CTRL } else { 0 }
+        | if modifiers.shift { SHIFT } else { 0 }
+        | if modifiers.alt { ALT } else { 0 };
     if show && mods == 0 && matches!(key, Key::P | Key::Pause) {
         return Some(Command::Play);
     }
@@ -235,7 +236,8 @@ pub fn look(ctx: &egui::Context, look: Look) {
 
 /// The button Enter presses.
 pub fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
-    let button_widget = egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(BLUE).min_size(vec2(96.0, 28.0));
+    let button_widget =
+        egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(BLUE).min_size(vec2(96.0, 28.0));
     // in a row of its own the text stays in the middle
     ui.horizontal(|ui| ui.add(button_widget).clicked()).inner
 }
@@ -313,7 +315,13 @@ impl App {
             let area = ctx.content_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
             painter.rect_filled(area, 0.0, Color32::from_black_alpha(150));
-            painter.text(area.center(), Align2::CENTER_CENTER, tr("Drop to open"), FontId::proportional(24.0), Color32::WHITE);
+            painter.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                tr("Drop to open"),
+                FontId::proportional(24.0),
+                Color32::WHITE,
+            );
         }
     }
 
@@ -329,7 +337,9 @@ impl App {
                 });
                 if let Some((progress, total)) = &job.progress {
                     let done = progress.done.load(std::sync::atomic::Ordering::Relaxed);
-                    ui.add(egui::ProgressBar::new(done as f32 / (*total).max(1) as f32).text(format!("{done} / {total}")));
+                    ui.add(
+                        egui::ProgressBar::new(done as f32 / (*total).max(1) as f32).text(format!("{done} / {total}")),
+                    );
                     stop = button(ui, tr("Cancel"));
                 }
             });
@@ -363,7 +373,8 @@ impl App {
                     ui.set_width(dialog.width().min(max_size.x));
                     egui::ScrollArea::vertical().max_height(max_size.y).show(ui, |ui| stay = dialog.show(self, ui));
                 });
-            let escape_pressed = self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
+            let escape_pressed =
+                self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
             if !stay || !open || escape_pressed {
                 // a dialog may have opened the next one
                 if self.dialog.is_none() {
@@ -751,7 +762,8 @@ impl App {
     fn zoom_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(190.0);
         for percent in ZOOMS {
-            if ui.selectable_label((self.view.zoom * 100.0 - percent).abs() < 0.5, format!("{percent:.0} %")).clicked() {
+            if ui.selectable_label((self.view.zoom * 100.0 - percent).abs() < 0.5, format!("{percent:.0} %")).clicked()
+            {
                 self.zoom_to(percent / 100.0, None);
             }
         }
@@ -795,7 +807,11 @@ impl App {
             }
             parts.push(format!("{:.0} %", self.view.zoom * 100.0));
             if doc.bytes > 0 {
-                parts.push(format!("{} / {}", crate::batch::file_size(doc.bytes), crate::batch::file_size(picture.len() as u64)));
+                parts.push(format!(
+                    "{} / {}",
+                    crate::batch::file_size(doc.bytes),
+                    crate::batch::file_size(picture.len() as u64)
+                ));
                 parts.push(fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &facts));
             }
             if self.dirty {

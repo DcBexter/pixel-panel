@@ -131,7 +131,8 @@ fn open_library(file: PathBuf, off: &[String]) -> Plugin {
         let text = |pointer: *const c_char| {
             if pointer.is_null() { String::new() } else { CStr::from_ptr(pointer).to_string_lossy().into_owned() }
         };
-        let list = |pointer| text(pointer).split(';').filter(|item| !item.is_empty()).map(String::from).collect::<Vec<_>>();
+        let list =
+            |pointer| text(pointer).split(';').filter(|item| !item.is_empty()).map(String::from).collect::<Vec<_>>();
         plugin.name = text(info.name);
         plugin.version = text(info.version);
         plugin.description = text(info.text);
@@ -192,7 +193,9 @@ pub fn load_picture(ending: &str, data: &[u8]) -> Option<Result<RgbaImage, Strin
 }
 
 pub fn run_effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImage, String> {
-    let found = active().find_map(|plugin| Some((plugin, plugin.effects.iter().position(|candidate| candidate == name)?, plugin.effect?)));
+    let found = active().find_map(|plugin| {
+        Some((plugin, plugin.effects.iter().position(|candidate| candidate == name)?, plugin.effect?))
+    });
     let (plugin, index, function) = found.ok_or_else(|| format!("{name}?"))?;
     let from = Picture { width: img.width(), height: img.height(), pixels: img.as_ptr().cast_mut(), len: img.len() };
     // SAFETY: the plugin only reads `from`, which is what `const` in the interface says

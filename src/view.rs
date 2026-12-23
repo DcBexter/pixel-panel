@@ -157,7 +157,9 @@ fn preview_failed(op: &Op, selection: Option<Part>, pixels: &mut image::RgbaImag
     let scale = zoom.min(1.0);
     // the selection inside the part shown
     let inside = selection.map(|[selection_x, selection_y, width, height]| {
-        let selected = Rect::from_min_size(pos2(selection_x as f32, selection_y as f32), vec2(width as f32, height as f32)).intersect(part);
+        let selected =
+            Rect::from_min_size(pos2(selection_x as f32, selection_y as f32), vec2(width as f32, height as f32))
+                .intersect(part);
         let offset = (selected.min - part.min) * scale;
         [
             offset.x as u32,
@@ -244,7 +246,12 @@ impl App {
             // whole pixels, or a picture at 100 % would be blurred
             let whole = |point: Pos2| (point.to_vec2() * pixels_per_point).round() / pixels_per_point;
             on_screen = Rect::from_min_size(whole(on_screen.min).to_pos2(), whole(on_screen.size().to_pos2()));
-            painter.image(texture.handle.id(), on_screen, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            painter.image(
+                texture.handle.id(),
+                on_screen,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
         self.draw_selection(&painter);
     }
@@ -316,9 +323,17 @@ impl App {
         let (x, y) = (part.min.x as f64, part.min.y as f64);
         let (part_width, part_height) = (part.width().max(1.0), part.height().max(1.0));
         let mut pixels = if zoom < 1.0 {
-            let (width, height) = (((part_width * zoom).round() as u32).max(1), ((part_height * zoom).round() as u32).max(1));
+            let (width, height) =
+                (((part_width * zoom).round() as u32).max(1), ((part_height * zoom).round() as u32).max(1));
             let filter = if self.conf.smooth { Filter::Lanczos } else { Filter::Nearest };
-            ops::resize_part(img, [x, y, part_width as f64, part_height as f64], width, height, filter, !crate::img::is_opaque(img))
+            ops::resize_part(
+                img,
+                [x, y, part_width as f64, part_height as f64],
+                width,
+                height,
+                filter,
+                !crate::img::is_opaque(img),
+            )
         } else {
             image::imageops::crop_imm(&**img, x as u32, y as u32, part_width as u32, part_height as u32).to_image()
         };
@@ -336,9 +351,11 @@ impl App {
             self.pointer_moved = Instant::now();
         }
         self.hide_cursor_when_still(ui);
-        self.view.hover = pos.filter(|_| response.contains_pointer()).map(|point| self.to_image(point)).and_then(|point| {
-            (point.x >= 0.0 && point.y >= 0.0 && point.x < size.x && point.y < size.y).then_some([point.x as u32, point.y as u32])
-        });
+        self.view.hover =
+            pos.filter(|_| response.contains_pointer()).map(|point| self.to_image(point)).and_then(|point| {
+                (point.x >= 0.0 && point.y >= 0.0 && point.x < size.x && point.y < size.y)
+                    .then_some([point.x as u32, point.y as u32])
+            });
         self.wheel(ui, response, pos, size);
 
         let free = self.dialog.is_none();
@@ -395,7 +412,8 @@ impl App {
         if !response.contains_pointer() {
             return;
         }
-        let (delta, pinch, events) = ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone()));
+        let (delta, pinch, events) =
+            ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone()));
         let (lines, ctrl) = wheel_lines(events);
         if ctrl {
             if lines != 0.0 {
@@ -456,8 +474,18 @@ impl App {
         if !selection_rect.expand(6.0).contains(point) {
             return Drag::None;
         }
-        let near = [selection_rect.left() - point.x, selection_rect.top() - point.y, selection_rect.right() - point.x, selection_rect.bottom() - point.y].map(|distance| distance.abs() < 6.0);
-        if near.contains(&true) { Drag::Edges(near) } else { Drag::Move(self.to_image(point) - pos2(x as f32, y as f32)) }
+        let near = [
+            selection_rect.left() - point.x,
+            selection_rect.top() - point.y,
+            selection_rect.right() - point.x,
+            selection_rect.bottom() - point.y,
+        ]
+        .map(|distance| distance.abs() < 6.0);
+        if near.contains(&true) {
+            Drag::Edges(near)
+        } else {
+            Drag::Move(self.to_image(point) - pos2(x as f32, y as f32))
+        }
     }
 
     /// A press starts a drag: a new selection, or the part of the selection under the press.
@@ -475,7 +503,8 @@ impl App {
     /// A click into the selection makes it as large as the window.
     fn fit_selection_on_click(&mut self, ui: &egui::Ui, pos: Option<Pos2>) {
         if let (Some([x, y, width, height]), Some(point)) = (self.selection.take(), pos)
-            && Rect::from_min_size(pos2(x as f32, y as f32), vec2(width as f32, height as f32)).contains(self.to_image(point))
+            && Rect::from_min_size(pos2(x as f32, y as f32), vec2(width as f32, height as f32))
+                .contains(self.to_image(point))
         {
             let area = self.view.area.size() * ui.pixels_per_point();
             self.zoom_to(fit_zoom(Fit::Window, vec2(width as f32, height as f32), area), None);
@@ -521,10 +550,15 @@ impl App {
         for (index, on) in edges.into_iter().enumerate() {
             if on {
                 let coordinate = if index % 2 == 0 { target.x } else { target.y };
-                bounds[index] = if index < 2 { coordinate.min(bounds[index + 2] - 1.0) } else { coordinate.max(bounds[index - 2] + 1.0) };
+                bounds[index] = if index < 2 {
+                    coordinate.min(bounds[index + 2] - 1.0)
+                } else {
+                    coordinate.max(bounds[index - 2] + 1.0)
+                };
             }
         }
-        self.selection = Some([bounds[0] as u32, bounds[1] as u32, (bounds[2] - bounds[0]) as u32, (bounds[3] - bounds[1]) as u32]);
+        self.selection =
+            Some([bounds[0] as u32, bounds[1] as u32, (bounds[2] - bounds[0]) as u32, (bounds[3] - bounds[1]) as u32]);
     }
 
     /// A drag ends; a jump of the hand while clicking is no selection.
@@ -546,8 +580,14 @@ impl App {
         for band in [
             Rect::from_min_max(area.min, pos2(area.right(), selection_rect.top())),
             Rect::from_min_max(pos2(area.left(), selection_rect.bottom()), area.max),
-            Rect::from_min_max(pos2(area.left(), selection_rect.top()), pos2(selection_rect.left(), selection_rect.bottom())),
-            Rect::from_min_max(pos2(selection_rect.right(), selection_rect.top()), pos2(area.right(), selection_rect.bottom())),
+            Rect::from_min_max(
+                pos2(area.left(), selection_rect.top()),
+                pos2(selection_rect.left(), selection_rect.bottom()),
+            ),
+            Rect::from_min_max(
+                pos2(selection_rect.right(), selection_rect.top()),
+                pos2(area.right(), selection_rect.bottom()),
+            ),
         ] {
             if band.is_positive() {
                 painter.rect_filled(band, 0.0, shade);
@@ -557,7 +597,10 @@ impl App {
         // thirds help to cut photos well
         let line = Stroke::new(0.5, Color32::from_white_alpha(70));
         for i in 1..3 {
-            let (grid_x, grid_y) = (selection_rect.left() + selection_rect.width() * i as f32 / 3.0, selection_rect.top() + selection_rect.height() * i as f32 / 3.0);
+            let (grid_x, grid_y) = (
+                selection_rect.left() + selection_rect.width() * i as f32 / 3.0,
+                selection_rect.top() + selection_rect.height() * i as f32 / 3.0,
+            );
             painter.vline(grid_x, selection_rect.y_range(), line);
             painter.hline(selection_rect.x_range(), grid_y, line);
         }
@@ -590,8 +633,11 @@ fn checkers(painter: &egui::Painter, all: Rect) {
     let mut mesh = egui::Mesh::default();
     for row in 0..(all.height() / cell_size).ceil() as i32 {
         for column in (row % 2..(all.width() / cell_size).ceil() as i32).step_by(2) {
-            let cell =
-                Rect::from_min_size(all.min + vec2(column as f32 * cell_size, row as f32 * cell_size), Vec2::splat(cell_size)).intersect(all);
+            let cell = Rect::from_min_size(
+                all.min + vec2(column as f32 * cell_size, row as f32 * cell_size),
+                Vec2::splat(cell_size),
+            )
+            .intersect(all);
             mesh.add_colored_rect(cell, Color32::from_gray(160));
         }
     }

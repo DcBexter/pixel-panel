@@ -127,8 +127,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 let spec = text()?;
                 let parts = split_list(&spec);
                 let percent = parts.iter().any(|part| part.ends_with('p'));
-                let number =
-                    |index: usize| parts.get(index).map_or(Ok(0.0), |part| part.trim_end_matches('p').parse::<f32>()).map_err(|_| bad());
+                let number = |index: usize| {
+                    parts
+                        .get(index)
+                        .map_or(Ok(0.0), |part| part.trim_end_matches('p').parse::<f32>())
+                        .map_err(|_| bad())
+                };
                 parsed.ops.push(Op::Resize(Resize {
                     width: number(0)?,
                     height: number(1)?,
@@ -137,14 +141,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     ..Default::default()
                 }));
             }
-            "resize_long" => parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Long, ..Default::default() })),
-            "resize_short" => parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Short, ..Default::default() })),
+            "resize_long" => {
+                parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Long, ..Default::default() }))
+            }
+            "resize_short" => {
+                parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Short, ..Default::default() }))
+            }
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
             "noresample" => nearest = true,
             "crop" => {
                 let [x, y, width, height, corner] = parse_numbers(&text()?).ok_or_else(bad)?;
-                parsed.ops.push(Op::CropAt { size: [width as u32, height as u32], at: [x as i32, y as i32], corner: corner as u8 });
+                parsed.ops.push(Op::CropAt {
+                    size: [width as u32, height as u32],
+                    at: [x as i32, y as i32],
+                    corner: corner as u8,
+                });
             }
             "canvas" => parsed.ops.push(Op::Canvas {
                 add: parse_numbers(&text()?).ok_or_else(bad)?.map(|number: f32| number as i32),
@@ -249,7 +261,9 @@ fn expand_wildcards(path: &Path) -> Vec<PathBuf> {
 
 fn matches_wildcard(pattern: &[u8], text: &[u8]) -> bool {
     match (pattern.first(), text.first()) {
-        (Some(b'*'), _) => matches_wildcard(&pattern[1..], text) || (!text.is_empty() && matches_wildcard(pattern, &text[1..])),
+        (Some(b'*'), _) => {
+            matches_wildcard(&pattern[1..], text) || (!text.is_empty() && matches_wildcard(pattern, &text[1..]))
+        }
         (Some(b'?'), Some(_)) => matches_wildcard(&pattern[1..], &text[1..]),
         (Some(a), Some(b)) => a == b && matches_wildcard(&pattern[1..], &text[1..]),
         (None, None) => true,
@@ -303,7 +317,10 @@ impl Args {
             return Some(0);
         }
         if let Some(enabled) = self.register {
-            return Some(exit_code(self.silent, if enabled { crate::sys::register() } else { crate::sys::unregister() }));
+            return Some(exit_code(
+                self.silent,
+                if enabled { crate::sys::register() } else { crate::sys::unregister() },
+            ));
         }
         if self.defaults {
             return Some(exit_code(self.silent, crate::sys::choose_defaults()));
@@ -311,8 +328,11 @@ impl Args {
         if !self.needs_no_window() {
             return None;
         }
-        let files: Vec<PathBuf> =
-            self.files.iter().flat_map(|file| if file.is_dir() { crate::list_folder(file) } else { vec![file.clone()] }).collect();
+        let files: Vec<PathBuf> = self
+            .files
+            .iter()
+            .flat_map(|file| if file.is_dir() { crate::list_folder(file) } else { vec![file.clone()] })
+            .collect();
         let sources = files.iter().map(|file| batch::same_file(file)).collect();
         let job = Job { rotate, sources, count: files.len(), written: Mutex::default() };
         let (mut code, found) = self.run_all(&files, &job);
@@ -359,11 +379,16 @@ impl Args {
         };
         if let Some(down) = self.panorama {
             let joined = load_and_join(files, down, job.rotate);
-            take(joined.and_then(|img| self.run_one(0, doc_without_file(img, "panorama"), job)).map_err(|error| (1, error)));
+            take(
+                joined
+                    .and_then(|img| self.run_one(0, doc_without_file(img, "panorama"), job))
+                    .map_err(|error| (1, error)),
+            );
             return (code, all);
         }
         let run = |(index, file): (usize, &PathBuf)| {
-            let doc = img::load(file, self.page, job.rotate).map_err(|error| (1, format!("{}: {error}", file.display())))?;
+            let doc =
+                img::load(file, self.page, job.rotate).map_err(|error| (1, format!("{}: {error}", file.display())))?;
             self.run_one(index, doc, job).map_err(|error| (2, error))
         };
         // all at once, but what they have to say comes in the order of the files
@@ -413,8 +438,11 @@ impl Args {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
         for page in 0..doc.pages.max(doc.frames.len()) {
-            let frame =
-                if doc.pages > 1 { img::load(&doc.path, page, rotate)?.frames[0].clone() } else { doc.frames[page].clone() };
+            let frame = if doc.pages > 1 {
+                img::load(&doc.path, page, rotate)?.frames[0].clone()
+            } else {
+                doc.frames[page].clone()
+            };
             img::save(&[frame], &dir.join(format!("{stem}_{:03}.{end}", page + 1)), &self.save_options, None)?;
         }
         Ok(())
@@ -469,7 +497,10 @@ pub fn load_all_pages(doc: img::Doc, rotate: bool) -> Result<crate::Frames, Stri
 pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, String> {
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
-        .map(|file| Ok((*img::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?.frames[0].0).clone()))
+        .map(|file| {
+            Ok((*img::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?.frames[0].0)
+                .clone())
+        })
         .collect();
     crate::ops::panorama(&list?, down).ok_or_else(|| "0".into())
 }
@@ -505,7 +536,9 @@ mod tests {
             (args.files.len(), args.ops.len(), args.save_options.quality, args.convert.as_deref()),
             (1, 2, 95, Some("out/*.png"))
         );
-        assert!(matches!(&args.ops[0], Op::Resize(resize) if resize.keep_ratio && resize.width == 800.0 && !resize.percent));
+        assert!(
+            matches!(&args.ops[0], Op::Resize(resize) if resize.keep_ratio && resize.width == 800.0 && !resize.percent)
+        );
         assert!(
             matches!(&p(&["--resize=(50p,25p)"]).ops[0], Op::Resize(resize) if resize.percent && resize.height == 25.0 && !resize.keep_ratio)
         );
@@ -537,14 +570,20 @@ mod tests {
         let opt = |name: &str, value: String| format!("--{name}={value}");
         let run = |args: Vec<String>| parse(args).unwrap().run(true);
         let (folder, all) = (dir.path().display().to_string(), at("*.png").display().to_string());
-        assert_eq!(run(vec![all.clone(), "--rotate_r".into(), opt("convert", format!("{folder}/new/$N_$W.jpg"))]), Some(0));
+        assert_eq!(
+            run(vec![all.clone(), "--rotate_r".into(), opt("convert", format!("{folder}/new/$N_$W.jpg"))]),
+            Some(0)
+        );
         assert_eq!(image::image_dimensions(at("new/a_20.jpg")).unwrap(), (20, 30));
         assert_eq!(run(vec![opt("multitif", format!("({folder}/m.tif,{all})"))]), Some(0));
         assert_eq!(run(vec![at("a.png").display().to_string(), opt("append", format!("{folder}/m.tif"))]), Some(0));
         assert_eq!(img::load(&at("m.tif"), 0, true).unwrap().pages, 3);
         assert_eq!(run(vec![at("m.tif").display().to_string(), opt("extract", format!("({folder}/x,bmp)"))]), Some(0));
         assert!(at("x/m_003.bmp").exists());
-        assert_eq!(run(vec![opt("panorama", format!("(1,{all})")), opt("convert", format!("{folder}/p.png"))]), Some(0));
+        assert_eq!(
+            run(vec![opt("panorama", format!("(1,{all})")), opt("convert", format!("{folder}/p.png"))]),
+            Some(0)
+        );
         assert_eq!(image::image_dimensions(at("p.png")).unwrap(), (70, 20));
         assert_eq!(run(vec!["gone.png".into(), "--silent".into(), opt("info", format!("{folder}/i.txt"))]), Some(1));
         assert_eq!(run(vec!["a.png".into()]), None);

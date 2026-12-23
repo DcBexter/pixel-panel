@@ -151,11 +151,14 @@ mod os {
         };
         let whole = [format!(r"Software\{NAME}"), r"Software\Classes\Applications\pixel-panel.exe".to_string()];
         let types = file_types();
-        for key in whole.into_iter().chain(types.iter().map(|file_type| format!(r"Software\Classes\PixelPanel.{file_type}"))) {
+        for key in
+            whole.into_iter().chain(types.iter().map(|file_type| format!(r"Software\Classes\PixelPanel.{file_type}")))
+        {
             check(&key, unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, to_wide(&key).as_ptr()) });
         }
-        let single =
-            types.iter().map(|file_type| (format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!("PixelPanel.{file_type}")));
+        let single = types.iter().map(|file_type| {
+            (format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!("PixelPanel.{file_type}"))
+        });
         for (key, name) in single.chain([(r"Software\RegisteredApplications".to_string(), NAME.to_string())]) {
             check(&key, unsafe {
                 RegDeleteKeyValueW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), to_wide(&name).as_ptr())
@@ -189,7 +192,8 @@ mod os {
     /// The page of the settings for this program. Windows has a button for all types there only for browsers.
     pub fn choose_defaults() -> Result<(), String> {
         register()?;
-        open::that_detached("ms-settings:defaultapps?registeredAppUser=Pixel%20Panel").map_err(|error| error.to_string())
+        open::that_detached("ms-settings:defaultapps?registeredAppUser=Pixel%20Panel")
+            .map_err(|error| error.to_string())
     }
 
     /// The same page: SHOpenWithDialog only tells the person to go there when it is to set a default.
@@ -199,7 +203,8 @@ mod os {
 
     pub fn current_wallpaper() -> Option<PathBuf> {
         let mut buffer = [0u16; 1024];
-        let ok = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buffer.len() as u32, buffer.as_mut_ptr().cast(), 0) };
+        let ok =
+            unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buffer.len() as u32, buffer.as_mut_ptr().cast(), 0) };
         let end = buffer.iter().position(|&unit| unit == 0)?;
         Some(PathBuf::from(String::from_utf16_lossy(&buffer[..end]))).filter(|path| ok != 0 && path.is_absolute())
     }
@@ -253,7 +258,10 @@ mod os {
 
     pub fn root_folders() -> Vec<PathBuf> {
         let bits = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-        (0..26u8).filter(|index| bits >> index & 1 == 1).map(|index| format!("{}:\\", (b'A' + index) as char).into()).collect()
+        (0..26u8)
+            .filter(|index| bits >> index & 1 == 1)
+            .map(|index| format!("{}:\\", (b'A' + index) as char).into())
+            .collect()
     }
 
     /// Output of a program with a window goes to the console it was started from.
@@ -271,8 +279,12 @@ mod os {
                 1 => {
                     let mut point = POINT { x: 0, y: 0 };
                     GetCursorPos(&mut point);
-                    let mut monitor_info =
-                        MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, rcMonitor: rect, rcWork: rect, dwFlags: 0 };
+                    let mut monitor_info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        rcMonitor: rect,
+                        rcWork: rect,
+                        dwFlags: 0,
+                    };
                     GetMonitorInfoW(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST), &mut monitor_info);
                     rect = monitor_info.rcMonitor;
                 }
@@ -280,7 +292,9 @@ mod os {
                     let window: HWND = GetForegroundWindow();
                     // without the invisible border around it
                     let size = size_of::<RECT>() as u32;
-                    if windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(window, 9, (&raw mut rect).cast(), size) != 0 {
+                    if windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(window, 9, (&raw mut rect).cast(), size)
+                        != 0
+                    {
                         GetWindowRect(window, &mut rect);
                     }
                 }
@@ -331,7 +345,9 @@ mod os {
         #[test]
         fn registry_entries_belong_together() {
             let list = registry_entries(r"C:\Apps\pixel-panel.exe", &["jpg".into(), "png".into()]);
-            let get = |key: &str, name: &str| list.iter().find(|entry| entry.0 == key && entry.1 == name).map(|entry| entry.2.as_str());
+            let get = |key: &str, name: &str| {
+                list.iter().find(|entry| entry.0 == key && entry.1 == name).map(|entry| entry.2.as_str())
+            };
             let capabilities = get(r"Software\RegisteredApplications", "Pixel Panel").unwrap();
             let id = get(&format!(r"{capabilities}\FileAssociations"), ".jpg").unwrap();
             assert_eq!(
@@ -418,7 +434,9 @@ mod os {
     }
 
     pub fn is_default(ending: &str) -> bool {
-        mime(ending).is_some_and(|mime_type| run("xdg-mime", &["query", "default", mime_type]).is_ok_and(|default_app| default_app == DESKTOP))
+        mime(ending).is_some_and(|mime_type| {
+            run("xdg-mime", &["query", "default", mime_type]).is_ok_and(|default_app| default_app == DESKTOP)
+        })
     }
 
     pub fn make_default(ending: &str) -> Result<(), String> {
