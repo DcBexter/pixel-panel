@@ -8,12 +8,14 @@ on:
   # ohne paths-ignore: main verlangt beide Prüfungen, sonst hinge ein PR nur mit Doku fest
   pull_request:
   workflow_dispatch:
+  workflow_call: # von release.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow ist beim Aufruf aus release.yml deren Name, so bricht keiner den anderen ab
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

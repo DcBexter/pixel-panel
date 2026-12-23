@@ -18,6 +18,10 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build:
     strategy:
       fail-fast: false
@@ -44,7 +48,6 @@ jobs:
         with:
           # Caches von Tags kann kein anderer Lauf lesen
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
       - name: Lizenztexte der Bibliotheken sammeln
         run: python tools/lizenzen.py target/LIZENZEN.txt
@@ -121,7 +124,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
