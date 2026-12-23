@@ -22,7 +22,7 @@ Für Bilder der Oberfläche: `pixel-panel --screenshot bild.png`.
 
 ## Release
 
-1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), die Neuerungen in `packaging/neuerungen.md` beschreiben, per PR nach `main` bringen.
+1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), die Neuerungen in `packaging/neuerungen.md` unter „## Neu in X.Y.Z“ beschreiben, per PR nach `main` bringen.
 2. Auf dem neuen Stand von `main`: `git tag vX.Y.Z` und `git push origin vX.Y.Z`.
 
-`release.yml` testet, baut, probiert die Installation aus und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet baut der Workflow nur die Pakete.
+`release.yml` testet, baut, installiert und entfernt jedes Paket (Windows, Ubuntu, Debian, Fedora, openSUSE) und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet macht der Workflow dasselbe ohne Veröffentlichung, sinnvoll nach Änderungen an `packaging/`: `gh workflow run release.yml --ref <Branch>`.

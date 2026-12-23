@@ -1,5 +1,6 @@
 ; ISCC /DVersion=0.1.0 packaging\windows.iss
-; Ein Setup für alle Sprachen. Ohne Fragen: /SILENT oder /VERYSILENT, dazu /DIR="…", /LANG=de, /TASKS="desktopicon,…"
+; Ein Setup für alle Sprachen, eine einzige Seite mit „Installieren“.
+; Ohne Fragen: /SILENT oder /VERYSILENT, dazu /DIR="…", /LANG=de, /TASKS="desktopicon,…"
 #ifndef Version
   #error Version fehlt: ISCC /DVersion=x.y.z
 #endif
@@ -12,7 +13,10 @@ AppVersion={#Version}
 AppPublisher=DcBexter
 AppPublisherURL=https://github.com/DcBexter/pixel-panel
 DefaultDirName={autopf}\Pixel Panel
+DisableDirPage=yes
 DisableProgramGroupPage=yes
+; die Seite mit den Verknüpfungen bekommt dann den Knopf „Installieren“
+DisableReadyPage=yes
 ; ohne Administratorrechte in das eigene Konto, dort kann sich das Programm selbst aktualisieren
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -27,8 +31,8 @@ WizardStyle=modern
 ; meldet Windows die neuen Dateitypen
 ChangesAssociations=yes
 CloseApplications=yes
-; die Sprache des Systems ist vorgewählt
-ShowLanguageDialog=yes
+; die Sprache des Systems, sonst Englisch, wie im Programm
+ShowLanguageDialog=no
 UsePreviousLanguage=no
 
 [Languages]
@@ -118,9 +122,9 @@ Source: "..\target\release\pixel_panel_*.dll"; DestDir: "{app}\Plugins"; Flags: 
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\target\LIZENZEN.txt"; DestDir: "{app}"; Flags: ignoreversion
 
-[INI]
-; das Programm beginnt in der Sprache, die hier gewählt wurde
-Filename: "{app}\setup.ini"; Section: "Setup"; Key: "Language"; String: "{language}"
+[InstallDelete]
+; in 0.1.0 stand hier die im Setup gewählte Sprache
+Type: files; Name: "{app}\setup.ini"
 
 [Icons]
 Name: "{autoprograms}\Pixel Panel"; Filename: "{app}\{#Exe}"
@@ -147,5 +151,6 @@ Filename: "{app}\{#Exe}"; Description: "{cm:LaunchProgram,Pixel Panel}"; Flags: 
 Filename: "{app}\{#Exe}"; Parameters: "--unregister"; Flags: runhidden; RunOnceId: "Dateitypen"
 
 [UninstallDelete]
+; Reste eines Updates
 Type: files; Name: "{app}\{#Exe}.alt"
-Type: files; Name: "{app}\setup.ini"
+Type: files; Name: "{app}\{#Exe}.neu"

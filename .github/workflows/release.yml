@@ -26,8 +26,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 24.04 legt die Mindestversion von glibc fest (2.39, siehe packaging/linux.sh)
-        os: [windows-2025, ubuntu-24.04]
+        # das älteste System legt die Mindestversion von glibc fest (2.35: Ubuntu 22.04, Debian 12)
+        os: [windows-2025, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -43,6 +43,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
           fi
+          grep -qF "## Neu in $version" packaging/neuerungen.md || { echo "::error::Neuerungen für $version fehlen"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -65,15 +66,14 @@ jobs:
         shell: pwsh
         timeout-minutes: 5
         run: |
-          $setup = Start-Process 'dist\Pixel-Panel-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /LANG=de' -Wait -PassThru
+          $setup = Start-Process 'dist\Pixel-Panel-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
           if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\Programs\Pixel Panel"
-          foreach ($place in 'Desktop', 'Programs') {
-            if (!(Test-Path (Join-Path ([Environment]::GetFolderPath($place)) 'Pixel Panel.lnk'))) { throw "Verknüpfung fehlt: $place" }
+          $links = 'Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Pixel Panel.lnk' }
+          foreach ($file in $links + "$dir\Plugins\pixel_panel_svg.dll") {
+            if (!(Test-Path $file)) { throw "Fehlt: $file" }
           }
-          foreach ($file in 'Plugins\pixel_panel_svg.dll', 'setup.ini') {
-            if (!(Test-Path "$dir\$file")) { throw "Datei fehlt: $file" }
-          }
+          $before = (Get-ChildItem $dir -Recurse).FullName
           if (!(Test-Path 'HKCU:\Software\Classes\PixelPanel.jpg')) { throw 'Dateitypen nicht eingetragen' }
           # ohne --screenshot: der Runner zeichnet dafür zu wenige Bilder in 40 s
           $app = Start-Process "$dir\Pixel-Panel.exe" -PassThru
@@ -89,25 +89,40 @@ jobs:
           $null = $app.CloseMainWindow()
           if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
           if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
+          # Einstellungen gehören in diesen einen Ordner, nicht neben das Programm
+          if (!(Test-Path "$env:APPDATA\Pixel Panel\settings.json")) { throw 'Einstellungen nicht gespeichert' }
+          $new = (Get-ChildItem $dir -Recurse).FullName | Where-Object { $_ -notin $before }
+          if ($new) { throw "Neben dem Programm entstanden: $new" }
           Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          if (Test-Path "$dir\Pixel-Panel.exe") { throw 'Deinstallation unvollständig' }
+          # sich selbst löscht das Deinstallationsprogramm erst nach seinem Ende
+          for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
+          foreach ($file in $links + $dir) {
+            if (Test-Path $file) { throw "Nicht entfernt: $file" }
+          }
           if (Test-Path 'HKCU:\Software\Classes\PixelPanel.jpg') { throw 'Dateitypen nicht entfernt' }
 
       - name: Pakete bauen (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends rpm
           sh packaging/linux.sh "$VERSION"
           cp target/LIZENZEN.txt dist/
       - name: Installieren, starten, entfernen (Linux)
         if: runner.os == 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 15
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy xvfb ./dist/*.deb
           # ein SVG: so läuft auch das Plugin mit
-          xvfb-run -a pixel-panel "$PWD/packaging/icon.svg" --screenshot "$RUNNER_TEMP/start.png"
-          test -s "$RUNNER_TEMP/start.png"
-          sudo apt-get remove -qy pixel-panel
+          try() { docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/packaging/icon.svg:/icon.svg:ro" -v "$RUNNER_TEMP:/out" "$1" sh -exc "$2
+            rm -f /out/start.png
+            xvfb-run -a pixel-panel /icon.svg --screenshot /out/start.png
+            test -s /out/start.png
+            $3
+            test -z \"\$(find /usr /etc /opt -name '*pixel?panel*')\""; }
+          apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
+          try ubuntu:22.04 "$apt" 'apt-get remove -qy pixel-panel'
+          try debian:12 "$apt" 'apt-get remove -qy pixel-panel'
+          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' 'dnf remove -qy pixel-panel'
+          try opensuse/tumbleweed 'zypper -qn install --recommends --allow-unsigned-rpm xvfb-run /p/*.rpm' 'zypper -qn remove pixel-panel'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
