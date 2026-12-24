@@ -18,7 +18,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /convert=pattern     save as; the ending gives the format, e.g. /convert=D:\\out\\*.png
                      replaces files that are there; TIFF keeps all pages
                      * and $N name, ### number, $W $H size, $D folder, $T(%Y-%m-%d) date
-/resize=(w,h)  /resize=(50p,50p)  /resize_long=N  /resize_short=N  /aspectratio  /resample
+/resize=(w,h)  /resize=(50p,50p)  /resize_long=N  /resize_short=N  /aspectratio  /noresample
 /crop=(x,y,w,h,corner)  /canvas=(left,top,right,bottom)  /autocrop
 /rotate_r  /rotate_l  /rotate=degrees  /hflip  /vflip
 /gray  /invert  /auto  /bright=N  /contrast=N  /gamma=N  /saturation=N  /sharpen=N  /blur=N  /effect=Name,N  /bpp=1|4|8
