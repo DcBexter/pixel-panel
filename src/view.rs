@@ -278,7 +278,7 @@ impl App {
             None if self.loading() => {
                 // a quick load gets no sign, it would only flicker
                 if self.slow_load().is_some() {
-                    ui.put(Rect::from_center_size(area.center(), Vec2::splat(32.0)), egui::Spinner::new());
+                    ui.put(Rect::from_center_size(area.center(), Vec2::splat(32.0)), egui::Spinner::new().color(gray));
                 }
                 return;
             }
