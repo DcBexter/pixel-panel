@@ -228,6 +228,7 @@ Name contains=O nome contém
 Nearest pixel (no smoothing)=Pixel mais próximo (sem suavização)
 Negative=Negativo
 New colour=Nova cor
+New in {}=Novidades da versão {}
 New name=Novo nome
 New picture=Nova imagem
 New picture …=Nova imagem …

@@ -322,6 +322,7 @@ impl App {
         self.job_overlay(&ctx);
         self.dialog_window(&ctx);
         self.message_box(&ctx);
+        self.update_window(&ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             let area = ctx.content_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
@@ -462,14 +463,7 @@ impl App {
                 self.item(ui, tr("Look for updates"), Command::Update);
                 self.item(ui, tr("About Pixel Panel"), Command::About);
             });
-            if let Some(version) = self.update_found().map(String::from) {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(tf("Version {} is here", &[&version])).color(Color32::WHITE);
-                    if ui.add(egui::Button::new(text).fill(BLUE)).clicked() {
-                        self.open_dialog(crate::update::NewVersion(version));
-                    }
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
         });
     }
 

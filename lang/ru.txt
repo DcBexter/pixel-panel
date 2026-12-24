@@ -228,6 +228,7 @@ Name contains=Имя содержит
 Nearest pixel (no smoothing)=Ближайший пиксель (без сглаживания)
 Negative=Негатив
 New colour=Новый цвет
+New in {}=Новое в версии {}
 New name=Новое имя
 New picture=Новое изображение
 New picture …=Новое изображение…
