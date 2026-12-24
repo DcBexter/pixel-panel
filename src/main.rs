@@ -22,7 +22,6 @@ mod view;
 use conf::{Advance, Conf, Fit, Sort};
 use dialogs::Dialog;
 use eframe::egui::{self, Key, ViewportCommand, vec2};
-use eframe::egui_wgpu::{self, wgpu};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
@@ -251,13 +250,6 @@ fn main() {
             port = port.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions { viewport: port, ..Default::default() };
-    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
-    if cfg!(windows)
-        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
-    {
-        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
-    }
     // the picture loads while the window opens
     let (tx, rx) = channel();
     if let [file] = &args.files[..]
@@ -266,24 +258,33 @@ fn main() {
     {
         load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
     }
-    let run = eframe::run_native(
-        sys::NAME,
-        options,
-        Box::new(move |creation| {
-            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
-            match problem.filter(|_| app.screenshot.is_none()) {
-                Some(Problem::Damaged { kept }) => {
-                    app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
-                }
-                Some(Problem::Unreadable(error)) => app.error(tf(
-                    "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
-                    &[&error],
-                )),
-                None => {}
+    let mut app: Option<eframe::AppCreator> = Some(Box::new(move |creation| {
+        let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
+        match problem.filter(|_| app.screenshot.is_none()) {
+            Some(Problem::Damaged { kept }) => {
+                app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
             }
-            Ok(Box::new(app))
-        }),
-    );
+            Some(Problem::Unreadable(error)) => app.error(tf(
+                "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
+                &[&error],
+            )),
+            None => {}
+        }
+        Ok(Box::new(app))
+    }));
+    let mut open = |renderer| {
+        let options = eframe::NativeOptions { viewport: port.clone(), renderer, ..Default::default() };
+        eframe::run_native(sys::NAME, options, Box::new(|creation| app.take().ok_or("opened once")?(creation)))
+    };
+    let run = open(eframe::Renderer::Glow);
+    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
+    #[cfg(windows)]
+    let run = match run {
+        Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)) => {
+            open(eframe::Renderer::Wgpu)
+        }
+        run => run,
+    };
     if let Err(error) = run {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
@@ -1677,7 +1678,7 @@ impl eframe::App for App {
         self.step_and_draw(ui);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // after an update the new version has the settings already
         if self.screenshot.is_some() || self.update.replaced() {
             return;

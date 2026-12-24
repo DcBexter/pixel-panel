@@ -43,8 +43,8 @@ jobs:
       # ein SVG: so läuft auch das Plugin mit
       startargumente: /packaging/icon.svg
       section: graphics
-      deb-recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, libglib2.0-bin, cups-client, pkexec | policykit-1, libmpv2 | libmpv1, sane-utils, tesseract-ocr
-      rpm-recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, /usr/bin/gdbus, cups-client, polkit, libmpv.so.2()(64bit), /usr/bin/scanimage, /usr/bin/tesseract
+      deb-recommends: xdg-utils, xdg-desktop-portal, libglib2.0-bin, cups-client, pkexec | policykit-1, libmpv2 | libmpv1, sane-utils, tesseract-ocr
+      rpm-recommends: xdg-utils, xdg-desktop-portal, /usr/bin/gdbus, cups-client, polkit, libmpv.so.2()(64bit), /usr/bin/scanimage, /usr/bin/tesseract
       dateien: |
         target/release/libpixel_panel_svg.so usr/lib/pixel-panel/Plugins
         target/release/libpixel_panel_effects.so usr/lib/pixel-panel/Plugins
