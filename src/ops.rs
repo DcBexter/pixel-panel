@@ -1018,7 +1018,6 @@ fn button_3d(img: &mut RgbaImage, strength: i32) {
 }
 
 /// Brightness and strength of the light on the edge of a button at this place; None inside it.
-/// Brightness and strength of the light on the edge of a button at this place; None inside it.
 fn button_light(x: i32, y: i32, width: i32, height: i32, strength: i32) -> Option<(i32, i32)> {
     let up = height - 1 - y;
     if x < strength && x <= up && up < height - x {
@@ -1100,7 +1099,6 @@ fn drop_spot(index: i32, size: i32, (width, height): (i32, i32), done: &[(i32, i
     Some((cx, cy, wide))
 }
 
-/// Moves the pixels inside a drop towards its middle and lights them.
 /// Moves the pixels inside a drop towards its middle and lights them.
 fn bend_inside(
     img: &mut RgbaImage,
@@ -1198,7 +1196,6 @@ fn rotate_by_degrees(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> RgbaImage 
     rotated
 }
 
-/// What is inside a border that has the colour of the first pixel.
 /// What is inside a border that has the colour of the first pixel.
 pub fn find_border(img: &RgbaImage, near: u8) -> Option<Rect> {
     let first = img.get_pixel_checked(0, 0)?.0;
@@ -1373,9 +1370,10 @@ fn layout_glyphs(font: &FontArc, size_px: f32, content: &str) -> (Vec<Glyph>, (u
 
 /// The background behind the text: its box with a margin of `pad` all around.
 fn fill_back(img: &mut RgbaImage, [x0, y0]: [i32; 2], (width, height): (u32, u32), back: [u8; 4], pad: i32) {
-    for y in -pad..height as i32 + pad {
-        for x in -pad..width as i32 + pad {
-            blend_at(img, x0 + x, y0 + y, back, 1.0);
+    // only what is inside the picture: large letters make a box many times its size
+    for y in (y0 - pad).max(0)..(y0 + height as i32 + pad).min(img.height() as i32) {
+        for x in (x0 - pad).max(0)..(x0 + width as i32 + pad).min(img.width() as i32) {
+            blend_at(img, x, y, back, 1.0);
         }
     }
 }
