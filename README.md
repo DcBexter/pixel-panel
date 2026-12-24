@@ -1,3 +1,4 @@
+<!-- en: Fast image viewer for Windows and Linux -->
 <h1 align="center"><img src="packaging/logo.png" alt="Pixel Panel" width="800"></h1>
 
 <p align="center">
@@ -10,8 +11,6 @@
 
 <p align="center"><b>Schneller Bildbetrachter für Windows und Linux</b><br>
 Zwölf Sprachen, erweiterbar mit Plugins, kostenlos und ohne Anmeldung</p>
-
-<p align="center"><img src="packaging/bildschirm.png" alt="Ein Bild in Pixel Panel" width="800"></p>
 
 Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, verbessern, umwandeln und viele auf einmal umbenennen. Papier kommt vom Scanner dazu.
 
@@ -61,6 +60,12 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 - **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.
 
 Die Bedienung orientiert sich an IrfanView. Pixel Panel ist ein eigenständiges Programm und steht mit IrfanView und dessen Autor in keiner Verbindung.
+
+## Einblicke
+
+<p align="center"><img src="packaging/bildschirm.png" alt="Sechs Urlaubsfotos als Miniaturen, links die Ordner" width="800"><br>
+<b>Miniaturen</b><br>
+Die Taste T zeigt den ganzen Ordner auf einen Blick, so findest du das richtige Bild sofort.</p>
 
 ---
 
