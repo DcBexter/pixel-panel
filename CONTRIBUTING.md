@@ -17,7 +17,7 @@ Für Bilder der Oberfläche: `pixel-panel --screenshot bild.png`.
 ## Prüfungen
 
 - **CI** (`.github/workflows/ci.yml`): Format, Clippy und Tests auf Windows und Linux, bei jedem PR und Push auf `main`.
-- **Gemeinsamer Ablauf**: Die Schritte von CI und Release stehen in [DcBexter/.github](https://github.com/DcBexter/.github/tree/main/rust), auch `linux.sh` und `lizenzen.py`. Hier steht nur, was Pixel Panel eigen ist, der Rest wird dort geändert.
+- **Gemeinsamer Ablauf**: Die Schritte von CI und Release stehen in [rust-bausteine](https://github.com/DcBexter/rust-bausteine/tree/main/ablauf), auch der gemeinsame Teil des Setups. Hier steht nur, was Pixel Panel eigen ist, der Rest wird dort geändert.
 - **SonarQube**: `pwsh tools/sonar.ps1`, braucht Docker und Node, läuft auf dem eigenen Rechner.
 - **Renovate** sammelt Updates einmal im Monat. Sicherheitsupdates kommen sofort.
 

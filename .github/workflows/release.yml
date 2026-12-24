@@ -1,6 +1,6 @@
 # Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
 # Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
-# Die Schritte stehen in DcBexter/.github, hier nur, was Pixel Panel eigen ist.
+# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Pixel Panel eigen ist.
 name: Release
 
 on:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/.github/.github/workflows/rust-vorbereiten.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@b82d81c4f2fee2865acde25cb49039785db5a457
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,7 +27,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/.github/.github/workflows/rust-pakete.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@b82d81c4f2fee2865acde25cb49039785db5a457
     with:
       name: Pixel Panel
       programm: pixel-panel
@@ -45,7 +45,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/.github/.github/workflows/rust-release.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@b82d81c4f2fee2865acde25cb49039785db5a457
     with:
       name: Pixel Panel
       tag: ${{ needs.version.outputs.tag }}

@@ -1,4 +1,4 @@
-# Format, Clippy und Tests auf beiden Systemen. Die Schritte stehen in DcBexter/.github, Pakete baut nur release.yml.
+# Format, Clippy und Tests auf beiden Systemen. Die Schritte stehen in DcBexter/rust-bausteine, Pakete baut nur release.yml.
 name: CI
 
 on:
@@ -28,4 +28,4 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: DcBexter/.github/rust/pruefen@cc640a30141e9ae6938f0a25d9f8232103deaadd
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@b82d81c4f2fee2865acde25cb49039785db5a457
