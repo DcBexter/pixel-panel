@@ -6,18 +6,32 @@ use eframe::egui::{
 };
 use rust_bausteine::look::{icon, slider, step};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
 
 /// Textures kept; those farthest from what is seen go first.
 const MAX_TEXTURES: usize = 1500;
+/// The memory the textures may take; a big thumbnail on a big screen takes much of it.
+const MAX_TEXTURE_BYTES: usize = 512 << 20;
+
+/// Most folders are read in this time: waiting for them is quicker than a frame without pictures.
+const SHORT_WAIT: Duration = Duration::from_millis(30);
 
 enum Thumb {
     Ready(egui::TextureHandle, (u32, u32)),
     Bad,
+}
+
+fn texture_bytes(thumb: &Thumb) -> usize {
+    match thumb {
+        Thumb::Ready(texture, _) => texture.resolution().iter().product::<usize>() * 4,
+        Thumb::Bad => 0,
+    }
 }
 
 /// What the threads work on: always the pictures seen right now, so that scrolling does not pile up work.
@@ -26,14 +40,29 @@ struct Wanted {
     list: Vec<PathBuf>,
     side: u32,
     rotate: bool,
-    /// in the hands of a thread
+    /// in the hands of a thread, or finished and not taken in yet
     busy: std::collections::HashSet<PathBuf>,
     stop: bool,
 }
 
+/// The picture, the side it was made for, and what came out.
+type Finished = (PathBuf, u32, ThumbResult);
+
 struct Workers {
     wanted: Arc<(Mutex<Wanted>, Condvar)>,
-    rx: Receiver<(PathBuf, u32, ThumbResult)>,
+    rx: Receiver<Finished>,
+}
+
+impl Workers {
+    /// Only what is taken in here can be wanted again: what is finished a moment later would be made twice.
+    fn take_finished(&self) -> Vec<Finished> {
+        let finished: Vec<_> = self.rx.try_iter().collect();
+        let mut wanted = self.wanted.0.lock().unwrap();
+        for (path, ..) in &finished {
+            wanted.busy.remove(path);
+        }
+        finished
+    }
 }
 
 impl Drop for Workers {
@@ -58,6 +87,8 @@ pub struct Thumbs {
     subfolders: HashMap<PathBuf, Vec<PathBuf>>,
     columns: usize,
     reload: bool,
+    /// the folder listing on its way
+    listing: Option<Receiver<Vec<PathBuf>>>,
     scroll_to_cursor: bool,
     /// the folder shown comes into sight in the tree
     scroll_to_folder: bool,
@@ -69,9 +100,10 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
+        // the listing knows the type already; only a link has to be looked at
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir()))
         .filter(|entry| !hidden(entry))
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
         .collect();
     folders.sort_by(|a, b| compare_natural(&ui::file_name(a), &ui::file_name(b)));
     folders
@@ -93,6 +125,8 @@ impl Thumbs {
         self.folder = dir.to_path_buf();
         self.wanted = None;
         self.reload = true;
+        // the list of the folder before is not the one of this folder
+        self.files.clear();
         self.picked.clear();
         self.cursor = 0;
         self.scroll_to_cursor = true;
@@ -100,9 +134,75 @@ impl Thumbs {
     }
 
     pub fn refresh(&mut self) {
-        self.wanted = self.files.get(self.cursor).cloned();
         self.reload = true;
         self.subfolders.clear();
+    }
+
+    /// Files are gone or have another name: seen at once, before the folder is listed again.
+    pub fn files_changed(&mut self, gone: &[PathBuf], renamed: &[(PathBuf, PathBuf)]) {
+        for (old_path, new_path) in renamed {
+            self.files.iter_mut().filter(|file| *file == old_path).for_each(|file| *file = new_path.clone());
+        }
+        let left = self.files.iter().filter(|file| !gone.contains(file)).cloned().collect();
+        self.set_files(left);
+        self.refresh();
+    }
+
+    /// Another list; what is picked stays picked.
+    fn set_files(&mut self, files: Vec<PathBuf>) {
+        let picked = self.picked();
+        let places: HashMap<&PathBuf, usize> = files.iter().enumerate().map(|(index, file)| (file, index)).collect();
+        self.picked = picked.iter().filter_map(|file| places.get(file).copied()).collect();
+        // a deleted picture leaves its place to the next one
+        let next = self.files.iter().skip(self.cursor);
+        let place = self.wanted.iter().chain(next).find_map(|file| places.get(file).copied());
+        self.cursor = place.unwrap_or(self.cursor.min(files.len().saturating_sub(1)));
+        if self.picked.is_empty() && !files.is_empty() {
+            self.picked.insert(self.cursor);
+        }
+        self.files = files;
+    }
+
+    /// Takes in the folder listing once the background has read it, which may take a moment.
+    fn take_listing(&mut self, wait: Duration) {
+        match self.listing.as_ref().map(|rx| rx.recv_timeout(wait)) {
+            Some(Ok(files)) => {
+                self.set_files(files);
+                (self.wanted, self.listing) = (None, None);
+            }
+            // the thread is gone
+            Some(Err(RecvTimeoutError::Disconnected)) => self.listing = None,
+            _ => {}
+        }
+    }
+
+    /// The folder is still being listed.
+    pub fn loading(&self) -> bool {
+        self.reload || self.listing.is_some()
+    }
+
+    /// Keeps the textures within their limits. The nearest to what is seen stay, up to three quarters of the limits, so
+    /// that not every new one brings the next round; what is seen always does.
+    fn drop_far_textures(&mut self, seen: &Range<usize>) {
+        let bytes: usize = self.textures.values().map(texture_bytes).sum();
+        if self.textures.len() <= MAX_TEXTURES && bytes <= MAX_TEXTURE_BYTES {
+            return;
+        }
+        let distance =
+            |index: usize| if index < seen.start { seen.start - index } else { index.saturating_sub(seen.end) };
+        let places = self.files.iter().enumerate().filter(|(_, file)| self.textures.contains_key(*file));
+        let mut order: Vec<(usize, &PathBuf)> = places.map(|(index, file)| (distance(index), file)).collect();
+        order.sort_by_key(|(distance, _)| *distance);
+        let (mut kept, mut size) = (0, 0);
+        let mut near = std::collections::HashSet::new();
+        for (away, file) in order {
+            let of = texture_bytes(&self.textures[file]);
+            if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
+                (kept, size) = (kept + 1, size + of);
+                near.insert(file.clone());
+            }
+        }
+        self.textures.retain(|path, _| near.contains(path));
     }
 
     pub fn forget(&mut self, path: &Path) {
@@ -208,14 +308,13 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 }
 
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
-fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, ThumbResult)>, ctx: &egui::Context) {
+fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<Finished>, ctx: &egui::Context) {
     while let Some((path, side, rotate)) = next_job(wanted) {
         let result =
             std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
-        if tx.send((path.clone(), side, result)).is_err() {
+        if tx.send((path, side, result)).is_err() {
             return;
         }
-        wanted.0.lock().unwrap().busy.remove(&path);
         ctx.request_repaint();
     }
 }
@@ -223,17 +322,21 @@ fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, Thum
 impl App {
     pub fn thumbs_ui(&mut self, ui: &mut egui::Ui) {
         let side = (self.conf.thumb_size * ui.pixels_per_point()).round() as u32;
+        let mut wait = Duration::ZERO;
         if std::mem::take(&mut self.thumbs.reload) {
             self.reload_thumbs();
+            // the list from before can stay in sight
+            if self.thumbs.files.is_empty() {
+                wait = SHORT_WAIT;
+            }
         }
+        self.thumbs.take_listing(wait);
         if self.thumbs.side != side {
             self.thumbs.side = side;
             self.thumbs.textures.clear();
         }
         let ctx = self.ctx.clone();
-        let mut got: Vec<_> = self.thumbs.workers(&ctx).rx.try_iter().collect();
-        for (path, thumb_side, result) in got.drain(..).filter(|job| job.1 == side) {
-            debug_assert_eq!(thumb_side, side);
+        for (path, _, result) in self.thumbs.workers(&ctx).take_finished().into_iter().filter(|job| job.1 == side) {
             let thumb = Self::thumb_from(&ctx, result);
             self.thumbs.textures.insert(path, thumb);
         }
@@ -253,17 +356,16 @@ impl App {
         }
     }
 
-    /// Lists the folder again and picks the wanted picture, or the first one.
+    /// Lists the folder again in the background.
     fn reload_thumbs(&mut self) {
-        self.thumbs.files = crate::list_viewable(&self.thumbs.folder);
-        crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_descending);
-        let thumbs = &mut self.thumbs;
-        thumbs.picked.clear();
-        thumbs.cursor =
-            thumbs.wanted.take().and_then(|wanted| thumbs.files.iter().position(|file| *file == wanted)).unwrap_or(0);
-        if !thumbs.files.is_empty() {
-            thumbs.picked.insert(thumbs.cursor);
-        }
+        let rx = crate::list_sorted_in_back(
+            self.thumbs.folder.clone(),
+            None,
+            self.conf.sort,
+            self.conf.sort_descending,
+            self.ctx.clone(),
+        );
+        self.thumbs.listing = Some(rx);
     }
 
     /// The texture of a finished thumbnail, or the mark of a broken one.
@@ -297,11 +399,7 @@ impl App {
     fn thumbs_bar(&mut self, ui: &mut egui::Ui, target_folder: &mut Option<PathBuf>) {
         ui.horizontal(|ui| {
             let up = self.thumbs.folder.parent().map(Path::to_path_buf);
-            if ui
-                .add_enabled(up.is_some(), egui::Button::new(icon::ARROW_UP))
-                .on_hover_text(tr("Folder above"))
-                .clicked()
-            {
+            if ui::sign_button(ui, up.is_some(), icon::ARROW_UP, tr("Folder above")) {
                 *target_folder = up;
             }
             if self.path().is_some()
@@ -388,7 +486,9 @@ impl App {
     fn grid(&mut self, ui: &mut egui::Ui) {
         let count = self.thumbs.files.len();
         if count == 0 {
-            ui.centered_and_justified(|ui| ui.weak(tr("There are no pictures in this folder.")));
+            let text =
+                if self.thumbs.loading() { tr("Loading …") } else { tr("There are no pictures in this folder.") };
+            ui.centered_and_justified(|ui| ui.weak(text));
             return;
         }
         let side = self.conf.thumb_size;
@@ -432,18 +532,7 @@ impl App {
                 shared.1.notify_all();
             }
         }
-        if self.thumbs.textures.len() > MAX_TEXTURES {
-            let around = seen.start.saturating_sub(MAX_TEXTURES / 4)..seen.end + MAX_TEXTURES / 4;
-            let near: std::collections::HashSet<_> = self
-                .thumbs
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| around.contains(index))
-                .map(|(_, file)| file.clone())
-                .collect();
-            self.thumbs.textures.retain(|path, _| near.contains(path));
-        }
+        self.thumbs.drop_far_textures(&seen);
         if open {
             self.open_picked();
         }
@@ -544,6 +633,81 @@ fn paint_sign(ui: &egui::Ui, room: Rect, sign: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_list_keeps_what_is_picked() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut thumbs = Thumbs { files: paths(&["a", "b", "c", "d"]), ..Default::default() };
+        thumbs.pick(1, false, false);
+        let (tx, rx) = channel();
+        thumbs.listing = Some(rx);
+        // picked while the list is on its way
+        thumbs.pick(2, false, false);
+        tx.send(paths(&["d", "c", "b", "a"])).unwrap();
+        thumbs.take_listing(Duration::ZERO);
+        assert_eq!((thumbs.picked(), thumbs.cursor, thumbs.loading()), (paths(&["c"]), 1, false));
+        // the next one takes the place of a deleted one, a renamed one stays picked
+        thumbs.files_changed(&paths(&["c"]), &[]);
+        assert_eq!((thumbs.picked(), &thumbs.files), (paths(&["b"]), &paths(&["d", "b", "a"])));
+        thumbs.files_changed(&[], &[("b".into(), "x".into())]);
+        assert_eq!(thumbs.picked(), paths(&["x"]));
+        thumbs.pick(2, false, true);
+        thumbs.files_changed(&paths(&["d"]), &[]);
+        assert_eq!(thumbs.picked(), paths(&["x", "a"]));
+    }
+
+    #[test]
+    fn a_listing_that_breaks_off_does_not_load_forever() {
+        let (_, rx) = channel();
+        let mut thumbs = Thumbs { listing: Some(rx), ..Default::default() };
+        thumbs.take_listing(Duration::ZERO);
+        assert!(!thumbs.loading());
+    }
+
+    #[test]
+    fn the_tree_shows_folders_and_links_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("f2")).unwrap();
+        std::fs::create_dir(at("f10")).unwrap();
+        std::fs::write(at("f3.png"), "").unwrap();
+        let link = |from: &str, to: &str| crate::tests::link_folder(&at(from), &at(to));
+        link("f4", "f2");
+        // one that leads nowhere is no folder
+        std::fs::create_dir(at("gone")).unwrap();
+        link("f5", "gone");
+        std::fs::remove_dir(at("gone")).unwrap();
+        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(at));
+    }
+
+    #[test]
+    fn textures_far_away_go_first() {
+        let files: Vec<_> = (0..MAX_TEXTURES + 1).map(|index| PathBuf::from(index.to_string())).collect();
+        let textures = files.iter().map(|file| (file.clone(), Thumb::Bad)).collect();
+        let mut thumbs = Thumbs { files, textures, ..Default::default() };
+        thumbs.drop_far_textures(&(1000..1020));
+        assert_eq!(thumbs.textures.len(), MAX_TEXTURES / 4 * 3);
+        let kept = |index: usize| thumbs.textures.contains_key(&thumbs.files[index]);
+        assert!((1000..1020).all(kept) && !kept(0) && kept(MAX_TEXTURES));
+    }
+
+    #[test]
+    fn a_finished_thumbnail_is_not_made_again_before_it_is_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbaImage::new(8, 8).save(&path).unwrap();
+        let (ctx, (tx, finished)) = (egui::Context::default(), channel());
+        ctx.set_request_repaint_callback(move |_| _ = tx.send(()));
+        let mut thumbs = Thumbs::default();
+        let workers = thumbs.workers(&ctx);
+        let state = || workers.wanted.0.lock().unwrap();
+        (state().list, state().side) = (vec![path.clone()], 8);
+        workers.wanted.1.notify_all();
+        finished.recv().unwrap();
+        assert!(state().busy.contains(&path));
+        assert_eq!(workers.take_finished().len(), 1);
+        assert!(state().busy.is_empty());
+    }
 
     #[test]
     fn picking() {

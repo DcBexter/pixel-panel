@@ -4,7 +4,7 @@ use crate::conf::{Advance, Fit, Look, SlideshowOptions};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
-use crate::ui::{button, file_name, main_button, with_spoken_name};
+use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rust_bausteine::look::{icon, slider, step};
@@ -25,18 +25,31 @@ pub trait Dialog {
     fn at_side(&self) -> bool {
         false
     }
-    /// Files dropped on the window; true when they are taken.
-    fn drop_files(&mut self, _: &[PathBuf]) -> bool {
+    /// Files dropped on the window; false opens them now. What stays in the list opens once this closes.
+    fn drop_files(&mut self, _: &mut Vec<PathBuf>) -> bool {
         false
     }
 }
 
 /// The two buttons at the end: None while neither is pressed. Enter is the first one.
 fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
+    answer_if(ui, yes, None)
+}
+
+/// Like `answer`; while `blocked` says why, the yes button is off and shows the reason on hover, Enter too.
+fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> {
     ui.add_space(step::S);
     let enter = ui.input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().any_popup_open();
     ui.horizontal(|ui| {
-        let ok = main_button(ui, yes) || enter;
+        let ok = match blocked {
+            None => main_button(ui, yes) || enter,
+            Some(reason) => {
+                ui.add_enabled_ui(false, |ui| rust_bausteine::look::main_button(ui, yes))
+                    .inner
+                    .on_disabled_hover_text(reason);
+                false
+            }
+        };
         let no = button(ui, tr("Cancel"));
         if ok { Some(true) } else { no.then_some(false) }
     })
@@ -185,13 +198,15 @@ impl Dialog for Rename {
             Some(false) => false,
             Some(true) => {
                 let new_name = self.name.trim();
-                let to = self.path.with_file_name(new_name);
-                if new_name.is_empty() || new_name.contains(['/', '\\']) || to == self.path {
-                    return to != self.path;
+                if new_name.is_empty() || new_name.contains(['/', '\\']) {
+                    app.error(tr("The name cannot be empty and cannot contain a slash or backslash."));
+                    return true;
                 }
-                // another spelling of the same name is no other file
-                let same = to.to_string_lossy().to_lowercase() == self.path.to_string_lossy().to_lowercase();
-                if to.exists() && !same {
+                let to = self.path.with_file_name(new_name);
+                if to == self.path {
+                    return false;
+                }
+                if batch::is_taken(&to, &self.path) {
                     app.error(tf("There is already a file with the name {}.", &[&new_name]));
                     return true;
                 }
@@ -235,10 +250,17 @@ impl Dialog for Transfer {
             app.conf.recent_folders.insert(0, folder.clone());
             self.to = Some(folder);
         }
-        match (answer(ui, if self.copy { tr("Copy") } else { tr("Move") }), self.to.clone()) {
+        let blocked = self.to.is_none().then(|| tr("Pick a folder first."));
+        match (answer_if(ui, if self.copy { tr("Copy") } else { tr("Move") }, blocked), self.to.clone()) {
             (Some(false), _) => false,
             (Some(true), Some(to)) => {
-                transfer(app, std::mem::take(&mut self.files), to, self.copy);
+                let (files, copy) = (std::mem::take(&mut self.files), self.copy);
+                // when the picture shown moves away, its changes would be lost
+                if !copy && app.path().is_some_and(|shown| files.iter().any(|file| file == shown)) {
+                    app.save_changes_then(move |app| transfer(app, files, to, copy));
+                } else {
+                    transfer(app, files, to, copy);
+                }
                 false
             }
             _ => true,
@@ -254,7 +276,7 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
         let (mut gone, mut bad) = (Vec::new(), None);
         for file in files {
             let destination = to.join(file_name(&file));
-            let result = if destination.exists() {
+            let result = if batch::name_exists(&destination) {
                 Err(tf("There is already a file with the name {}.", &[&destination.display()]))
             } else if copy {
                 std::fs::copy(&file, &destination).map(|_| ()).map_err(|error| error.to_string())
@@ -377,17 +399,35 @@ impl Dialog for SaveAs {
                 {
                     dialog = dialog.set_directory(dir);
                 }
-                let Some(mut to) = dialog.save_file() else { return true };
-                if !FORMATS.iter().any(|entry| entry.0 == img::ending(&to))
-                    && !matches!(img::ending(&to).as_str(), "jpeg" | "tiff")
-                {
-                    to = format!("{}.{end}", to.display()).into();
+                let Some(to) = dialog.save_file() else { return true };
+                match with_ending(to, end) {
+                    Ok(to) => {
+                        app.conf.save_options = self.opt.clone();
+                        app.save_to(to, self.opt.clone(), self.then.take());
+                        false
+                    }
+                    Err(error) => {
+                        app.error(error);
+                        true
+                    }
                 }
-                app.conf.save_options = self.opt.clone();
-                app.save_to(to, self.opt.clone(), self.then.take());
-                false
             }
         }
+    }
+}
+
+/// The name from the window of the system, with an ending when it has none that says the format.
+fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
+    let ending = img::ending(&to);
+    if FORMATS.iter().any(|entry| entry.0 == ending) || matches!(&*ending, "jpeg" | "tiff") {
+        return Ok(to);
+    }
+    let to = PathBuf::from(format!("{}.{end}", to.display()));
+    // the system has only asked about the name without this ending
+    if batch::name_exists(&to) {
+        Err(tf("There is already a file with the name {}.", &[&to.display()]))
+    } else {
+        Ok(to)
     }
 }
 
@@ -465,13 +505,13 @@ impl Files {
     /// The buttons that move or remove the selected file.
     fn edit_ui(&mut self, ui: &mut Ui) {
         let on = self.current.filter(|&index| index < self.list.len());
-        if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_UP)).on_hover_text(tr("Up")).clicked()
+        if sign_button(ui, on.is_some(), icon::ARROW_UP, tr("Up"))
             && let Some(index) = on.filter(|&index| index > 0)
         {
             self.list.swap(index, index - 1);
             self.current = Some(index - 1);
         }
-        if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_DOWN)).on_hover_text(tr("Down")).clicked()
+        if sign_button(ui, on.is_some(), icon::ARROW_DOWN, tr("Down"))
             && let Some(index) = on.filter(|&index| index + 1 < self.list.len())
         {
             self.list.swap(index, index + 1);
@@ -488,30 +528,17 @@ impl Files {
 pub struct SlideshowDialog {
     files: Files,
     show: SlideshowOptions,
+    /// the folder is still being read, its files come later
+    waiting: bool,
 }
 
 impl SlideshowDialog {
-    pub fn new(files: Vec<PathBuf>, show: SlideshowOptions) -> Self {
-        Self { files: Files { list: files, current: None }, show }
-    }
-}
-
-impl Dialog for SlideshowDialog {
-    fn title(&self) -> String {
-        tr("Slideshow").into()
+    pub fn new(files: Vec<PathBuf>, show: SlideshowOptions, waiting: bool) -> Self {
+        Self { files: Files { list: files, current: None }, show, waiting }
     }
 
-    fn width(&self) -> f32 {
-        520.0
-    }
-
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
-        true
-    }
-
-    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        self.files.show(ui, 180.0);
+    /// Loads the list from a text file or saves it to one.
+    fn list_buttons(&mut self, app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button(tr("Load list …")).clicked()
                 && let Some(path) = rfd::FileDialog::new().add_filter("TXT", &["txt"]).pick_file()
@@ -531,6 +558,33 @@ impl Dialog for SlideshowDialog {
                 }
             }
         });
+    }
+}
+
+impl Dialog for SlideshowDialog {
+    fn title(&self) -> String {
+        tr("Slideshow").into()
+    }
+
+    fn width(&self) -> f32 {
+        520.0
+    }
+
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        self.files.add(&std::mem::take(paths));
+        true
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        if self.waiting && app.list_rx.is_none() {
+            self.waiting = false;
+            // a list the person has made since stays
+            if self.files.list.len() < 2 {
+                self.files.list.clone_from(&app.files);
+            }
+        }
+        self.files.show(ui, 180.0);
+        self.list_buttons(app, ui);
         ui.separator();
         let options = &mut self.show;
         ui.horizontal(|ui| {
@@ -552,7 +606,8 @@ impl Dialog for SlideshowDialog {
         ui.checkbox(&mut options.fullscreen, tr("Full screen"));
         ui.checkbox(&mut options.show_text, tr("Show the file name"));
         ui.label(RichText::new(tr("P stops and goes on, Esc ends it.")).weak());
-        match answer(ui, tr("Start")) {
+        let blocked = self.files.list.is_empty().then(|| tr("Pick at least one picture first."));
+        match answer_if(ui, tr("Start"), blocked) {
             None => true,
             Some(yes) => {
                 app.conf.slideshow = self.show.clone();
@@ -722,8 +777,11 @@ impl Dialog for BatchDialog {
         600.0
     }
 
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        // the report has no list to show them in
+        if self.result.is_none() {
+            self.files.add(&std::mem::take(paths));
+        }
         true
     }
 
@@ -752,7 +810,8 @@ impl Dialog for BatchDialog {
         if self.batch.mode != Mode::Rename {
             self.options_ui(ui);
         }
-        match answer(ui, tr("Start")) {
+        let blocked = self.files.list.is_empty().then(|| tr("Pick at least one picture first."));
+        match answer_if(ui, tr("Start"), blocked) {
             None => true,
             Some(yes) => {
                 app.conf.batch = self.batch.clone();
@@ -827,9 +886,7 @@ fn folder_ui(ui: &mut Ui, folder: &mut PathBuf) {
         {
             *folder = chosen;
         }
-        if !folder.as_os_str().is_empty()
-            && ui.button(icon::X).on_hover_text(tr("Use the folder of each file")).clicked()
-        {
+        if !folder.as_os_str().is_empty() && sign_button(ui, true, icon::X, tr("Use the folder of each file")) {
             *folder = PathBuf::new();
         }
     });
@@ -851,8 +908,8 @@ impl Dialog for Join {
         500.0
     }
 
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        self.files.add(&std::mem::take(paths));
         true
     }
 
@@ -862,10 +919,10 @@ impl Dialog for Join {
         ui.radio_value(&mut self.layout, 0, tr("Side by side in one picture"));
         ui.radio_value(&mut self.layout, 1, tr("Below each other in one picture"));
         ui.radio_value(&mut self.layout, 2, tr("As pages of one TIFF file"));
-        match answer(ui, tr("Join")) {
+        let blocked = (self.files.list.len() < 2).then(|| tr("Pick at least two pictures first."));
+        match answer_if(ui, tr("Join"), blocked) {
             None => true,
             Some(false) => false,
-            Some(true) if self.files.list.len() < 2 => true,
             Some(true) => {
                 let (files, how, rotate, opt) =
                     (self.files.list.clone(), self.layout, app.conf.rotate_exif, app.conf.save_options.clone());
@@ -891,8 +948,7 @@ impl Dialog for Join {
                     let result = files
                         .iter()
                         .try_for_each(|file| {
-                            cli::load_all_pages(img::load(file, 0, rotate)?, rotate)
-                                .map(|pages| all_pages.extend(pages))
+                            img::all_pages(&img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages))
                         })
                         .and_then(|()| img::save(&all_pages, &to, &opt, None));
                     Box::new(move |app| match result {
@@ -920,6 +976,10 @@ impl Search {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        // a search still running is stopped, or its names would mix into this one
+        if let Some((stop, _)) = self.running.take() {
+            stop.store(true, Relaxed);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.found = Files::default();
@@ -1092,7 +1152,7 @@ impl Info {
         }
         put(tr("File size"), format!("{}  ({} B)", batch::file_size(doc.bytes), doc.bytes));
         put(tr("In memory"), batch::file_size(app.frames.iter().map(|frame| frame.0.len() as u64).sum()));
-        put(tr("Place in the folder"), batch::fill_pattern("$X", &file_facts));
+        put(tr("Place in the folder"), app.place());
         put(tr("Date changed"), batch::fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &file_facts));
         put(tr("Loaded in"), format!("{} ms", doc.load_ms));
         // the numbers from left to right are the time and the lens; the long list is below
@@ -1111,6 +1171,10 @@ impl Dialog for Info {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        // the folder may still be on its way when the window opens
+        for (_, place) in self.facts.iter_mut().filter(|fact| fact.0 == tr("Place in the folder")) {
+            *place = app.place();
+        }
         let row = |ui: &mut Ui, key: &str, value: &str| {
             ui.label(RichText::new(key).weak());
             ui.add(egui::Label::new(value).wrap().selectable(true));
@@ -1617,10 +1681,8 @@ impl Dialog for Overlay {
             ui.label(tr("Opacity"));
             with_spoken_name(slider(ui, Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
         });
-        let done = answer(ui, tr("Insert"));
-        if done == Some(true) && self.file.as_os_str().is_empty() {
-            return true;
-        }
+        let blocked = self.file.as_os_str().is_empty().then(|| tr("Pick a picture first."));
+        let done = answer_if(ui, tr("Insert"), blocked);
         finish(app, done, || Op::Overlay {
             file: self.file.clone(),
             corner: self.corner,
@@ -1631,7 +1693,7 @@ impl Dialog for Overlay {
 }
 
 pub struct NewPicture {
-    size: [u32; 2],
+    pub size: [u32; 2],
     back: [u8; 4],
 }
 
@@ -1655,6 +1717,10 @@ impl Dialog for NewPicture {
         });
         match answer(ui, tr("OK")) {
             Some(true) => {
+                if img::check_size(self.size[0], self.size[1]).is_err() {
+                    app.error(tr("The picture would be too large."));
+                    return true;
+                }
                 let picture = image::RgbaImage::from_pixel(self.size[0], self.size[1], image::Rgba(self.back));
                 app.save_changes_then(move |app| app.show_unsaved_picture(picture, "new"));
                 false
@@ -2229,13 +2295,23 @@ fn capture(app: &mut App, options: CaptureOptions) {
         Box::new(move |app| {
             app.ctx.send_viewport_cmd(Minimized(false));
             app.ctx.send_viewport_cmd(Focus);
-            match (result, saved) {
-                (Err(error), _) | (_, Some(Err(error))) => app.error(error),
-                (_, Some(Ok(path))) => app.open(&path),
-                (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
-            }
+            show_capture(app, result, saved);
         })
     });
+}
+
+/// Shows the screenshot; `saved` is where it went, when a folder is set for that.
+fn show_capture(app: &mut App, result: Result<image::RgbaImage, String>, saved: Option<Result<PathBuf, String>>) {
+    match (result, saved) {
+        (Err(error), _) => app.error(error),
+        // the picture is not lost when it cannot be saved in the folder
+        (Ok(picture), Some(Err(error))) => {
+            app.show_unsaved_picture(picture, "capture");
+            app.error(error);
+        }
+        (_, Some(Ok(path))) => app.open(&path),
+        (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
+    }
 }
 
 #[derive(Default)]
@@ -2518,5 +2594,45 @@ impl Dialog for Plugins {
             !close
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ending_that_is_added_leads_to_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("a.png"), "a").unwrap();
+        // the system has asked about this one
+        assert_eq!(with_ending(at("a.png"), "jpg"), Ok(at("a.png")));
+        assert_eq!(with_ending(at("b.c"), "png"), Ok(at("b.c.png")));
+        assert!(with_ending(at("a"), "png").is_err());
+        // a link that leads nowhere would be replaced as well
+        std::fs::create_dir(at("gone")).unwrap();
+        crate::tests::link_folder(&at("link.png"), &at("gone"));
+        std::fs::remove_dir(at("gone")).unwrap();
+        assert!(with_ending(at("link"), "png").is_err());
+    }
+
+    #[test]
+    fn a_new_search_stops_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut search = Search::new(dir.path().to_path_buf());
+        search.start(&egui::Context::default());
+        let before = search.running.as_ref().unwrap().0.clone();
+        search.start(&egui::Context::default());
+        assert!(before.load(Relaxed) && !search.running.as_ref().unwrap().0.load(Relaxed));
+    }
+
+    #[test]
+    fn a_screenshot_that_cannot_be_saved_is_still_shown() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(&egui::Context::default(), Default::default(), Default::default(), tx, rx);
+        show_capture(&mut app, Ok(image::RgbaImage::new(30, 20)), Some(Err("disk full".into())));
+        assert_eq!(app.image().map(|picture| picture.dimensions()), Some((30, 20)));
+        assert!(app.dirty && app.message.is_some_and(|(_, text)| text == "disk full"));
     }
 }

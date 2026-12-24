@@ -49,16 +49,38 @@ pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> 
     Ok(())
 }
 
+/// How the pictures for the printer begin, in the folder for temporary files.
+const PRINTED: &str = "pixel-panel-printed-";
+
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
+    remove_printed(&std::env::temp_dir());
     let data = crate::img::encode(&[(std::sync::Arc::new(img.clone()), 0)], "png", &Default::default(), None)?;
-    // a name nobody can guess, readable only for this person: on Linux all share the folder
-    let mut file =
-        tempfile::Builder::new().prefix("pixel-panel-").suffix(".png").tempfile().map_err(|error| error.to_string())?;
+    let mut file = printed_file(&std::env::temp_dir()).map_err(|error| error.to_string())?;
     std::io::Write::write_all(&mut file, &data).map_err(|error| error.to_string())?;
     // it stays, because printing goes on after this
     let (_, path) = file.keep().map_err(|error| error.to_string())?;
     print_file(&path)
+}
+
+/// A name nobody can guess, readable only for this person: on Linux all share the folder.
+fn printed_file(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile_in(folder)
+}
+
+/// Pictures printed an hour ago and more are not needed any longer.
+fn remove_printed(folder: &Path) {
+    // Up to v0.6.0 the names began with "pixel-panel-" only, as those of other files can. Those copies stay.
+    let own = |name: &str| name.starts_with(PRINTED) && name.ends_with(".png");
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = || {
+            let changed = entry.metadata().and_then(|metadata| metadata.modified()).ok();
+            changed.and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= 3600)
+        };
+        if own(&entry.file_name().to_string_lossy()) && old() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -240,6 +262,14 @@ mod os {
             )
         };
         if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
+    }
+
+    /// In bytes.
+    pub fn free_memory() -> Option<u64> {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: the structure tells its own size
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
     }
 
     pub fn print_file(file: &Path) -> Result<(), String> {
@@ -510,6 +540,13 @@ mod os {
         Ok(())
     }
 
+    /// In bytes.
+    pub fn free_memory() -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+        Some(line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()? * 1024)
+    }
+
     pub fn print_file(file: &Path) -> Result<(), String> {
         run("lp", &["-o", "fit-to-page", &file.display().to_string()]).map(|_| ())
     }
@@ -560,5 +597,23 @@ mod os {
             }
         }
         Err("spectacle / gnome-screenshot / grim / scrot?".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn printed_pictures_go_after_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let hours = |count: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(count * 3600);
+        let printed = || super::printed_file(dir.path()).unwrap().keep().unwrap().1;
+        let (old, new) = (printed(), printed());
+        let others = ["pixel-panel-banner.png", "pixel-panel-my picture 2026.png", "other.png"]
+            .map(|name| dir.path().join(name));
+        others.iter().for_each(|path| std::fs::write(path, "").unwrap());
+        others.iter().chain([&old]).for_each(|path| crate::img::set_date(path, hours(2)));
+        super::remove_printed(dir.path());
+        assert!(!old.exists() && new.exists());
+        assert!(others.iter().all(|path| path.exists()), "files of the person stay");
     }
 }

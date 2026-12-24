@@ -176,6 +176,8 @@ pub struct App {
     pub frame_since: Instant,
     pub files: Vec<PathBuf>,
     pub position: usize,
+    /// The file shown is gone from the list. This is the place of the one behind it, or the length of the list.
+    next_place: Option<usize>,
     /// the list comes from the person and not from the folder
     pub files_are_own_list: bool,
     pub view: view::View,
@@ -195,14 +197,22 @@ pub struct App {
     pub update: rust_bausteine::update::Updater,
     pub screenshot: Option<PathBuf>,
     frames_drawn: u32,
-    error: Option<String>,
+    /// the file that cannot be shown, and why
+    error: Option<(PathBuf, String)>,
     wanted: Option<(PathBuf, usize)>,
+    /// since when the wanted picture is loading
+    loading_since: Option<Instant>,
     browsing_forward: bool,
     loading: HashSet<(PathBuf, usize)>,
     loaded: Vec<Loaded>,
+    /// loaded ahead since the last picture was shown; once each, or two that do not fit together would take turns
+    prefetched: Vec<PathBuf>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
-    list_rx: Option<(PathBuf, Receiver<Vec<PathBuf>>)>,
+    /// a folder, the file in it that was opened, and the listing on its way
+    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Vec<PathBuf>>)>,
+    /// dropped on the window, but not opened yet
+    dropped: Vec<PathBuf>,
     closing: bool,
     last_title: String,
     shown_ms: u128,
@@ -227,6 +237,43 @@ fn main() {
         std::process::exit(code);
     }
     let conf = if args.screenshot.is_some() { Conf { window_rect: None, maximized: false, ..conf } } else { conf };
+    let mut options = eframe::NativeOptions { viewport: viewport(&conf, &args), ..Default::default() };
+    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
+    if cfg!(windows)
+        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
+    }
+    // the picture loads while the window opens
+    let (tx, rx) = channel();
+    if let [file] = &args.files[..]
+        && file.is_file()
+        && !media::is_media(file)
+    {
+        load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
+    }
+    let run = eframe::run_native(
+        sys::NAME,
+        options,
+        Box::new(move |creation| {
+            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
+            let problem = problem.filter(|_| app.screenshot.is_none());
+            report_problem(&mut app, problem);
+            Ok(Box::new(app))
+        }),
+    );
+    if let Err(error) = run {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(sys::NAME)
+            .set_description(error.to_string())
+            .show();
+        std::process::exit(1);
+    }
+}
+
+/// The window as the command line and the settings ask for it.
+fn viewport(conf: &Conf, args: &cli::Args) -> egui::ViewportBuilder {
     let mut port = egui::ViewportBuilder::default()
         .with_title(sys::NAME)
         .with_app_id("pixel-panel")
@@ -251,47 +298,31 @@ fn main() {
             port = port.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions { viewport: port, ..Default::default() };
-    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
-    if cfg!(windows)
-        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
-    {
-        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
+    port
+}
+
+/// Tells the person what could not be read from the settings file.
+fn report_problem(app: &mut App, problem: Option<Problem>) {
+    match problem {
+        Some(Problem::Damaged { kept }) => {
+            app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
+        }
+        Some(Problem::Unreadable(error)) => app.error(tf(
+            "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
+            &[&error],
+        )),
+        None => {}
     }
-    // the picture loads while the window opens
-    let (tx, rx) = channel();
-    if let [file] = &args.files[..]
-        && file.is_file()
-        && !media::is_media(file)
-    {
-        load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
-    }
-    let run = eframe::run_native(
-        sys::NAME,
-        options,
-        Box::new(move |creation| {
-            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
-            match problem.filter(|_| app.screenshot.is_none()) {
-                Some(Problem::Damaged { kept }) => {
-                    app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
-                }
-                Some(Problem::Unreadable(error)) => app.error(tf(
-                    "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
-                    &[&error],
-                )),
-                None => {}
-            }
-            Ok(Box::new(app))
-        }),
-    );
-    if let Err(error) = run {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title(sys::NAME)
-            .set_description(error.to_string())
-            .show();
-        std::process::exit(1);
-    }
+}
+
+/// A load that takes longer than this gets a sign in the window and the status bar.
+const SLOW_LOAD: Duration = Duration::from_millis(200);
+
+/// The pictures kept ready next to the one shown: the memory of their frames.
+const MAX_LOADED_BYTES: usize = 1 << 30;
+
+fn loaded_bytes(loaded: &Loaded) -> usize {
+    loaded.2.as_ref().map_or(0, |doc| doc.frames.iter().map(|(frame, _)| frame.as_raw().len()).sum())
 }
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
@@ -366,6 +397,28 @@ pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
 /// Everything in a folder that can be shown: pictures, video and sound.
 pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path))
+}
+
+/// The viewable files of a folder, sorted, read on a thread: a network folder takes long. `shown` is in the list even
+/// when its name does not say that it is a picture, as long as the file is there.
+pub fn list_sorted_in_back(
+    dir: PathBuf,
+    shown: Option<PathBuf>,
+    key: Sort,
+    down: bool,
+    ctx: egui::Context,
+) -> Receiver<Vec<PathBuf>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut list = list_viewable(&dir);
+        sort(&mut list, key, down);
+        if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
+            list.insert(0, path);
+        }
+        let _ = tx.send(list);
+        ctx.request_repaint();
+    });
+    rx
 }
 
 fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
@@ -443,6 +496,7 @@ impl App {
             frame_since: Instant::now(),
             files: Vec::new(),
             position: 0,
+            next_place: None,
             files_are_own_list: false,
             view: view::View::default(),
             selection: None,
@@ -462,12 +516,15 @@ impl App {
             frames_drawn: 0,
             error: None,
             wanted: None,
+            loading_since: None,
             browsing_forward: true,
             loading: HashSet::new(),
             loaded: Vec::new(),
+            prefetched: Vec::new(),
             tx,
             rx,
             list_rx: None,
+            dropped: Vec::new(),
             closing: false,
             last_title: String::new(),
             shown_ms: 0,
@@ -507,10 +564,15 @@ impl App {
     /// Opens what the command line names: a folder, one picture or a list of files.
     fn open_args(&mut self, args: &cli::Args) {
         match &args.files[..] {
+            [folder] if folder.is_dir() && !args.slideshow => {
+                self.thumbs.open(folder);
+                self.in_thumbs = true;
+            }
             [folder] if folder.is_dir() => {
+                // a slideshow needs the list before it starts
                 self.files = list_viewable(folder);
                 sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-                if args.thumbs || self.files.is_empty() || !args.slideshow {
+                if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
                 } else {
@@ -584,6 +646,17 @@ impl App {
         shown.map(PathBuf::as_path).filter(|path| path.is_absolute() || path.exists())
     }
 
+    /// The file that is shown or on its way, also when it cannot be shown.
+    fn current(&self) -> Option<&Path> {
+        let wanted = self.wanted.as_ref().map(|wanted| wanted.0.as_path());
+        wanted.or(self.path()).or(self.error.as_ref().map(|failed| failed.0.as_path()))
+    }
+
+    /// No file and no picture without one; the list can have the files of a folder even so.
+    fn nothing_open(&self) -> bool {
+        self.doc.is_none() && self.current().is_none()
+    }
+
     pub fn image(&self) -> Option<&Arc<RgbaImage>> {
         self.frames.get(self.frame).or(self.frames.first()).map(|frame| &frame.0)
     }
@@ -607,27 +680,29 @@ impl App {
             return;
         }
         self.in_thumbs = false;
+        self.next_place = None;
         self.wanted = Some((path.clone(), page));
         if !self.files.contains(&path) || self.files_are_own_list {
             self.files_are_own_list = false;
             self.files = vec![path.clone()];
             self.position = 0;
-            self.read_folder(&path);
+            self.read_folder_of(&path);
         } else {
             self.position = self.files.iter().position(|file| *file == path).unwrap_or(0);
         }
     }
 
-    fn read_folder(&mut self, path: &Path) {
-        let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let ((tx, rx), key, down, ctx) = (channel(), self.conf.sort, self.conf.sort_descending, self.ctx.clone());
-        self.list_rx = Some((path.to_path_buf(), rx));
-        std::thread::spawn(move || {
-            let mut list = list_viewable(&dir);
-            sort(&mut list, key, down);
-            let _ = tx.send(list);
-            ctx.request_repaint();
-        });
+    /// The files beside this one become the list.
+    fn read_folder_of(&mut self, path: &Path) {
+        if let Some(dir) = path.parent() {
+            self.read_folder(dir.to_path_buf(), Some(path.to_path_buf()));
+        }
+    }
+
+    fn read_folder(&mut self, dir: PathBuf, shown: Option<PathBuf>) {
+        let (key, down) = (self.conf.sort, self.conf.sort_descending);
+        let rx = list_sorted_in_back(dir.clone(), shown.clone(), key, down, self.ctx.clone());
+        self.list_rx = Some((dir, shown, rx));
     }
 
     /// A list of the person's own instead of the folder.
@@ -642,7 +717,7 @@ impl App {
     pub fn go_to(&mut self, index: usize) {
         if let Some(path) = self.files.get(index) {
             self.wanted = Some((path.clone(), 0));
-            self.position = index;
+            (self.position, self.next_place) = (index, None);
         }
     }
 
@@ -652,13 +727,16 @@ impl App {
             return;
         }
         self.browsing_forward = step > 0;
-        let to = self.position as isize + step;
+        let to = match self.next_place {
+            Some(next) => next as isize + if step > 0 { step - 1 } else { step },
+            None => self.position as isize + step,
+        };
         let to = if self.conf.loop_folder || self.slideshow.is_some() {
             to.rem_euclid(count)
         } else {
             to.clamp(0, count - 1)
         };
-        if to != self.position as isize {
+        if self.next_place.is_some() || to != self.position as isize {
             self.go_to(to as usize);
         }
     }
@@ -689,11 +767,26 @@ impl App {
     fn load_step(&mut self) {
         self.take_loaded();
         self.take_listing();
+        self.loading_since = self.wanted.as_ref().map(|_| self.loading_since.unwrap_or_else(Instant::now));
+        if let Some(since) = self.loading_since
+            && since.elapsed() < SLOW_LOAD
+        {
+            self.ctx.request_repaint_after(SLOW_LOAD - since.elapsed());
+        }
         if let Some(wanted) = self.wanted.clone() {
             self.show_or_load(wanted);
+            if self.wanted.is_none() {
+                self.loading_since = None;
+            }
         } else if self.loading.is_empty() && self.screenshot.is_none() {
             self.prefetch_next();
         }
+    }
+
+    /// The file being loaded, once the wait has taken longer than a moment: a quick one shows nothing.
+    pub fn slow_load(&self) -> Option<&Path> {
+        let (path, _) = self.wanted.as_ref()?;
+        self.loading_since.filter(|since| since.elapsed() >= SLOW_LOAD).map(|_| path.as_path())
     }
 
     /// Takes in the pictures that the background has loaded.
@@ -703,7 +796,10 @@ impl App {
             self.loading.remove(&(path.clone(), page));
             self.loaded.retain(|loaded| (&loaded.0, loaded.1) != (&path, page));
             self.loaded.push((path, page, result));
-            if self.loaded.len() > 3 {
+            // three at most and within the memory; the newest always stays
+            while self.loaded.len() > 1
+                && (self.loaded.len() > 3 || self.loaded.iter().map(loaded_bytes).sum::<usize>() > MAX_LOADED_BYTES)
+            {
                 self.loaded.drain(..1);
             }
         }
@@ -711,22 +807,18 @@ impl App {
 
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
-        if let Some((path, list)) =
-            self.list_rx.as_ref().and_then(|(path, rx)| Some((path.clone(), rx.try_recv().ok()?)))
-        {
-            self.list_rx = None;
-            if !self.files_are_own_list && !list.is_empty() {
-                // the file shown stays in the list even when its name does not say that it is a picture
-                self.files = list;
-                let now = self.wanted.as_ref().map_or(path, |wanted| wanted.0.clone());
-                match self.files.iter().position(|file| *file == now) {
-                    Some(index) => self.position = index,
-                    None => {
-                        self.files.insert(0, now);
-                        self.position = 0;
-                    }
-                }
-            }
+        let Some((_, opened, rx)) = &self.list_rx else { return };
+        let Ok(list) = rx.try_recv() else { return };
+        // nothing when only a folder was opened
+        let now = self.current().or(opened.as_deref());
+        let place = now.map(|now| list.iter().position(|file| file == now));
+        self.list_rx = None;
+        if !self.files_are_own_list && !list.is_empty() {
+            // a file that is gone leaves its place to the next one
+            let next = self.next_place.unwrap_or(self.position).min(list.len());
+            self.next_place = (place == Some(None)).then_some(next);
+            self.position = place.flatten().unwrap_or(next.min(list.len() - 1));
+            self.files = list;
         }
     }
 
@@ -754,7 +846,9 @@ impl App {
             for offset in near {
                 let path = self.files[(self.position + offset) % count].clone();
                 let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
-                if !media::is_media(&path) && !self.loaded.iter().any(|loaded| loaded.0 == path) && small() {
+                let known = self.prefetched.contains(&path) || self.loaded.iter().any(|loaded| loaded.0 == path);
+                if !media::is_media(&path) && !known && small() {
+                    self.prefetched.push(path.clone());
                     self.start_load((path, 0));
                     break;
                 }
@@ -771,6 +865,7 @@ impl App {
 
     fn show(&mut self, path: &Path, result: Result<Arc<img::Doc>, String>) {
         self.error = None;
+        self.prefetched.clear();
         match result {
             Ok(doc) => {
                 self.shown_ms = doc.load_ms as u128;
@@ -781,7 +876,7 @@ impl App {
             }
             Err(error) => {
                 self.reset();
-                self.error = Some(format!("{}\n{error}", path.display()));
+                self.error = Some((path.to_path_buf(), error));
                 self.forget_loaded(path);
             }
         }
@@ -903,8 +998,10 @@ impl App {
         let (frames, path) = (self.frames.clone(), to.clone());
         self.run_in_background(tr("Saving …"), move || {
             // the other pages of the file must not get lost
-            let result = if doc.pages > 1 && matches!(img::ending(&path).as_str(), "tif" | "tiff") {
-                cli::load_all_pages((*doc).clone(), false).and_then(|mut all| {
+            let result = if let Err(error) = doc.check_whole(&path) {
+                Err(error)
+            } else if doc.pages > 1 && img::is_tiff(&path) {
+                img::all_pages(&doc, false).and_then(|mut all| {
                     all[doc.page] = frames[0].clone();
                     img::save(&all, &path, &options, None)
                 })
@@ -938,7 +1035,7 @@ impl App {
         self.conf.remember(&to);
         if !self.files.contains(&to) {
             self.list_rx = None;
-            self.read_folder(&to);
+            self.read_folder_of(&to);
         }
     }
 
@@ -950,18 +1047,22 @@ impl App {
             if let Some(doc) = self.doc.as_mut().filter(|doc| doc.path == *old_path) {
                 Arc::make_mut(doc).path = new_path.clone();
             }
+            if let Some(failed) = self.error.as_mut().filter(|failed| failed.0 == *old_path) {
+                failed.0 = new_path.clone();
+            }
         }
         if !gone.is_empty() {
             let playing = self.player.as_ref().map(|player| &player.path).or(self.released.as_ref());
-            let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing);
+            let failed = self.error.as_ref().map(|failed| &failed.0);
+            let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing).or(failed);
             let shown_gone = shown.is_some_and(|path| gone.contains(path));
-            let before =
-                self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
+            let left = |place: usize| self.files.iter().take(place).filter(|file| !gone.contains(file)).count();
+            let (position, next) = (left(self.position), self.next_place.map(left));
             self.files.retain(|file| !gone.contains(file));
-            self.position = (self.position - before).min(self.files.len().saturating_sub(1));
+            (self.position, self.next_place) = (position.min(self.files.len().saturating_sub(1)), next);
             gone.iter().for_each(|path| self.forget_loaded(path));
             if shown_gone {
-                self.dirty = false;
+                (self.dirty, self.error, self.next_place) = (false, None, None);
                 if self.files.is_empty() {
                     self.reset()
                 } else {
@@ -969,7 +1070,16 @@ impl App {
                 }
             }
         }
-        self.thumbs.refresh();
+        self.thumbs.files_changed(gone, renamed);
+        // a list on its way may still have the old names
+        match self.list_rx.take() {
+            Some((_, Some(path), _)) => {
+                let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
+                self.read_folder_of(new_path.unwrap_or(&path));
+            }
+            Some((dir, None, _)) => self.read_folder(dir, None),
+            None => {}
+        }
     }
 
     pub fn delete(&mut self, files: Vec<PathBuf>) {
@@ -1029,7 +1139,7 @@ impl App {
             self.ctx.request_repaint_after(slideshow.next_change - now);
             return;
         }
-        let end = self.position + 1 >= self.files.len();
+        let end = self.next_place.unwrap_or(self.position + 1) >= self.files.len();
         if self.conf.slideshow.advance == Advance::Random {
             self.random();
         } else if end && slideshow.exit_at_end {
@@ -1079,7 +1189,8 @@ impl App {
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
-            Next | Last | Random | AutoView | Previous | First => files && self.files.len() > 1,
+            Random => files && self.files.len() > 1,
+            Next | Last | AutoView | Previous | First => files && (self.files.len() > 1 || self.next_place.is_some()),
             SlideshowNow => files || !self.thumbs.files.is_empty(),
             Refresh => open || self.in_thumbs,
             Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
@@ -1308,7 +1419,7 @@ impl App {
     fn refresh_all(&mut self) {
         self.thumbs.refresh();
         if let Some(path) = self.path().map(Path::to_path_buf).filter(|_| !self.files_are_own_list) {
-            self.read_folder(&path);
+            self.read_folder_of(&path);
         }
         self.view.changed();
     }
@@ -1316,11 +1427,23 @@ impl App {
     fn toggle_thumbs(&mut self) {
         if self.in_thumbs {
             self.in_thumbs = false;
+            if self.nothing_open() {
+                // a folder was opened and no picture yet: browsing goes on in it
+                self.files.clone_from(&self.thumbs.files);
+                (self.position, self.next_place, self.files_are_own_list, self.list_rx) = (0, None, false, None);
+                if self.thumbs.loading() {
+                    self.read_folder(self.thumbs.folder.clone(), None);
+                }
+            }
             return;
         }
         let now = self.path().map(Path::to_path_buf);
-        let dir =
-            now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(self.conf.recent_folders.first().cloned());
+        // the folder that was opened, though nothing in it
+        let listed = self.files.first().and_then(|file| file.parent());
+        let seen = self.list_rx.as_ref().map(|list| &*list.0).or(listed).map(Path::to_path_buf);
+        let seen = seen.filter(|folder| self.nothing_open() && folder.is_dir());
+        let dir = now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(seen);
+        let dir = dir.or(self.conf.recent_folders.first().cloned());
         let dir = dir.filter(|path| path.is_dir()).or(sys::root_folders().first().cloned()).unwrap_or_default();
         self.thumbs.open(&dir);
         self.thumbs.wanted = now;
@@ -1329,7 +1452,8 @@ impl App {
 
     fn open_slideshow_dialog(&mut self) {
         let files = if self.in_thumbs { self.thumbs.picked_or_all() } else { self.files.clone() };
-        self.open_dialog(dialogs::SlideshowDialog::new(files, self.conf.slideshow.clone()));
+        let waiting = self.list_rx.is_some() && !self.in_thumbs;
+        self.open_dialog(dialogs::SlideshowDialog::new(files, self.conf.slideshow.clone(), waiting));
     }
 
     fn slideshow_now(&mut self) {
@@ -1389,8 +1513,11 @@ impl App {
     fn save_current(&mut self) {
         let path = self.path().map(Path::to_path_buf);
         match path.filter(|path| {
-            img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
-                || matches!(img::ending(path).as_str(), "jpeg" | "tiff")
+            // an animation saved as one picture would lose its other frames
+            let one_picture_only = self.frames.len() > 1 && !img::can_hold_several(path);
+            !one_picture_only
+                && (img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
+                    || matches!(img::ending(path).as_str(), "jpeg" | "tiff"))
         }) {
             Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),
@@ -1453,7 +1580,7 @@ impl App {
             let (frames, rotate) = (self.frames.clone(), self.conf.rotate_exif);
             self.run_in_background(tr("Saving …"), move || {
                 let name = doc.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let all = if frames.len() > 1 { Ok(frames) } else { cli::load_all_pages((*doc).clone(), rotate) };
+                let all = if frames.len() > 1 { Ok(frames) } else { img::all_pages(&doc, rotate) };
                 let result = all.and_then(|all| {
                     all.into_iter().enumerate().try_for_each(|(index, frame)| {
                         img::save(
@@ -1490,8 +1617,15 @@ impl App {
 
     fn resort(&mut self) {
         let now = self.files.get(self.position).cloned();
-        sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-        self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
+        match now.as_ref() {
+            // the folder is read again in the background, sorted; its list then takes the place of this one
+            Some(path) if !self.files_are_own_list => self.read_folder_of(path),
+            None if self.list_rx.is_some() => self.files_changed(&[], &[]),
+            _ => {
+                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
+                self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
+            }
+        }
         self.thumbs.refresh();
     }
 
@@ -1506,8 +1640,8 @@ impl App {
                 // the system reports Ctrl+C and Ctrl+X like this
                 egui::Event::Copy => self.key_press(Key::C, egui::Modifiers::CTRL),
                 egui::Event::Cut => self.key_press(Key::X, egui::Modifiers::CTRL),
-                egui::Event::PasteImage(picture) => self.paste_image(&picture),
-                egui::Event::Paste(text) => self.paste_text(&text),
+                egui::Event::PasteImage(picture) if self.job.is_none() => self.paste_image(&picture),
+                egui::Event::Paste(text) if self.job.is_none() => self.paste_text(&text),
                 egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
                 _ => {}
             }
@@ -1605,8 +1739,8 @@ impl App {
         self.logo.get_or_insert_with(load).id()
     }
 
-    pub fn failed(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn failed(&self) -> Option<&(PathBuf, String)> {
+        self.error.as_ref()
     }
 
     /// After 120 frames the window's picture goes to a file.
@@ -1662,12 +1796,22 @@ impl App {
     }
 
     fn dropped(&mut self) {
-        let files: Vec<PathBuf> = self
+        let new: Vec<PathBuf> = self
             .ctx
             .input(|input| input.raw.dropped_files.iter().map(|dropped| dropped.path().to_path_buf()).collect());
-        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&files)) {
+        let waited = new.is_empty();
+        if !waited {
+            self.dropped = new;
+        }
+        // what came during a job also waits for the window with its report, or a question could take that one's place
+        if self.job.is_some() || (waited && self.dialog.is_some()) {
             return;
         }
+        let files = &mut self.dropped;
+        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(files)) {
+            return;
+        }
+        let files = std::mem::take(files);
         self.save_changes_then(move |app| if files.len() == 1 { app.open(&files[0]) } else { app.set_list(files, 0) });
     }
 }
@@ -1695,11 +1839,16 @@ impl App {
     /// One frame: what happened, then the window.
     pub fn step_and_draw(&mut self, ui: &mut egui::Ui) {
         self.finish_job();
-        self.load_step();
+        // while a job runs, its result must land on the picture it started with
+        if self.job.is_none() {
+            self.load_step();
+        }
         self.keys();
         self.dropped();
         self.media_step();
-        self.show_step();
+        if self.job.is_none() {
+            self.show_step();
+        }
         self.animate();
         self.draw(ui);
         self.window_title();

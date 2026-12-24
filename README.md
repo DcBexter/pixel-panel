@@ -43,19 +43,19 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 | S | Speichern unter |
 | F1 | Alle Tasten, ein Klick auf eine Taste ändert sie |
 
-**Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, DDS, EXR, HDR, QOI, PNM und Farbfeld, mit dem mitgelieferten Plugin auch SVG. Nur zum Ansehen: PDF, Videos (MP4, MOV, MKV, WebM, AVI …) und Ton (MP3, M4A, FLAC, WAV …).
+**Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, QOI und PNM. Nur zum Öffnen: DDS, EXR, HDR, Farbfeld, PDF, mit dem mitgelieferten Plugin SVG, dazu Videos (MP4, MOV, MKV, WebM, AVI …) und Ton (MP3, M4A, FLAC, WAV …).
 
-**Kommandozeile:** `pixel-panel *.png /resize_long=1600 /convert=klein\*.jpg` wandelt ohne Fenster um. Alle Optionen zeigt `pixel-panel --help`.
+**Kommandozeile:** `pixel-panel *.png /resize_long=1600 /convert=klein/*.jpg` wandelt ohne Fenster um. Alle Optionen zeigt `pixel-panel --help`.
 
 ## Gut zu wissen
 
-- **Updates:** Gibt es eine neue Version, erscheint oben rechts ein blauer Knopf. Ein Klick zeigt, was neu ist, und installiert sie auf Wunsch. Macht sie Probleme, führt **Hilfe → Andere Version installieren** zu jeder früheren zurück.
+- **Updates:** Gibt es eine neue Version, zeigt nach dem Start einmal ein Fenster, was neu ist, und installiert sie auf Wunsch. Danach führt der blaue Knopf oben rechts dorthin. Macht sie Probleme, führt **Hilfe → Über Pixel Panel → Andere Version …** zu jeder früheren zurück.
 - **Plugins:** Weitere Formate und Effekte sind einzelne Dateien im Ordner `Plugins`. [So entsteht ein eigenes](plugins/README.md).
 - **Video und Ton** spielt das System ab. Kann Windows eine Datei nicht abspielen, etwa ein Handyvideo in HEVC, bietet das Programm an, das kostenlose `libmpv` vom [mpv-Projekt](https://github.com/mpv-player/mpv) zu laden (53 MB, liegt danach im Ordner der Einstellungen). Für HEVC, AV1, VP9, MPEG-2 und Ogg führt ein zweiter Knopf zur Erweiterung im Microsoft Store. Linux braucht `libmpv` aus der Paketverwaltung.
 - **Scannen** steht unter **Datei → Scannen**, mehrere Seiten lassen sich als eine TIFF-Datei speichern. Linux braucht `scanimage` (SANE) und nimmt den ersten Scanner, eine Seite auf einmal.
 - **Texterkennung** liest das ganze Bild oder die Auswahl, in Windows in den Sprachen, die dort eingerichtet sind. Linux braucht `tesseract` mit der eigenen Sprache, für Deutsch zum Beispiel `tesseract-ocr-deu`.
 - **JPG verlustfrei drehen** ändert nur die Angabe in der Datei, wie herum das Foto gehört. Die Bilddaten bleiben unberührt. Sehr alte Programme beachten diese Angabe nicht.
-- **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen und, wenn du es willst, `libmpv` zu laden. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
+- **Datenschutz:** Bilder bleiben auf dem eigenen Computer. Ins Internet geht das Programm von selbst nur, um bei GitHub nach Updates zu suchen: beim Start, höchstens alle sechs Stunden. Das lässt sich unter **Hilfe → Über Pixel Panel** abschalten. Updates und `libmpv` lädt es nur, wenn du es willst. Im Ordner der Einstellungen merkt es sich auch die zuletzt benutzten Dateien und Ordner (unter **Datei** zu leeren) und das zuletzt gesetzte Hintergrundbild samt dem Ort des vorherigen. Von jedem gedruckten Bild bleibt eine Kopie im temporären Ordner. Sie wird beim nächsten Drucken gelöscht, wenn sie mindestens eine Stunde alt ist. Kopien aus Versionen bis 0.6.0 (`pixel-panel-` und sechs Zeichen) bleiben dort liegen, du kannst sie selbst löschen.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, in Fedora mit `sudo dnf remove pixel-panel`, in openSUSE mit `sudo zypper remove pixel-panel`. Ohne Installation: `pixel-panel --unregister` nimmt die Dateitypen zurück, danach die Programmdatei löschen.
 - **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.
 
@@ -69,4 +69,4 @@ Die Taste T zeigt den ganzen Ordner auf einen Blick, so findest du das richtige 
 
 ---
 
-[MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)
+[English](README.en.md) · [MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)

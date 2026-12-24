@@ -66,6 +66,17 @@ impl Rig {
     }
 }
 
+/// A link to a folder that needs no rights of an administrator on Windows.
+pub fn link_folder(from: &Path, to: &Path) {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("cmd");
+        assert!(command.args(["/c", "mklink", "/J"]).args([from, to]).output().unwrap().status.success());
+    }
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(to, from).unwrap();
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::CTRL;
 
@@ -456,4 +467,487 @@ fn a_key_is_changed_by_clicks() {
     rig.key(NONE, Key::F1);
     click(&mut rig, "Reset all keys");
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
+}
+
+#[test]
+fn zoom_shows_the_old_picture_until_it_rests() {
+    let mut rig = Rig::new(1);
+    rig.h.run_steps(2);
+    assert_eq!(rig.app().view.texture_zoom(), Some(1.0));
+    rig.app().zoom_to(2.0, None);
+    rig.h.step();
+    // while the zoom goes on, the card scales the picture it has; the sharp one comes when it rests
+    assert_eq!(rig.app().view.texture_zoom(), Some(1.0));
+    rig.wait(|app| app.view.texture_zoom() == Some(2.0));
+}
+
+#[test]
+fn a_narrow_window_shows_the_whole_toolbar() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    for width in [330.0, 390.0, 430.0, 1000.0] {
+        rig.h.set_size(vec2(width, 700.0));
+        rig.h.run_steps(3);
+        for name in ["Zoom", "Zoom in", "Image information", "About Pixel Panel"] {
+            let right = rig.h.get_by_label(name).rect().right();
+            assert!(right <= width, "{name} ends at {right} of {width}");
+        }
+        let middle = |name| rig.h.get_by_label(name).rect().center().y;
+        // at 430 the line breaks between the two
+        assert!(width == 430.0 || (middle("Zoom") - middle("Zoom in")).abs() < 2.0, "not in line at {width}");
+    }
+}
+
+#[test]
+fn sorting_keeps_the_picture_shown() {
+    let mut rig = Rig::new(3);
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!((rig.app().position, rig.app().files.len(), rig.size()), (2, 3, (100, 80)));
+}
+
+#[test]
+fn a_running_job_keeps_the_picture_it_started_with() {
+    let mut rig = Rig::new(2);
+    // loaded ahead, so nothing but the job holds it back
+    rig.wait(|app| app.loaded.iter().any(|loaded| loaded.0.ends_with("p2.png")));
+    rig.app().run_in_background("Working …", || {
+        std::thread::sleep(Duration::from_millis(300));
+        Box::new(|_| {})
+    });
+    let second = rig.file("p2.png");
+    rig.app().open(&second);
+    rig.h.run_steps(5);
+    assert!(rig.app().job.is_some() && rig.size() == (100, 80), "the second picture waits for the job");
+    rig.wait(|app| app.job.is_none() && app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("only the name counts".into())
+    }
+}
+
+#[test]
+fn a_file_dropped_during_a_job_opens_after_its_report() {
+    let mut rig = Rig::new(2);
+    let (finish, finished) = channel::<()>();
+    rig.app().run_in_background("Working …", move || {
+        let _ = finished.recv();
+        Box::new(|app| app.open_dialog(dialogs::Unsaved(None)))
+    });
+    let second = rig.file("p2.png");
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(second)));
+    rig.h.run_steps(3);
+    finish.send(()).unwrap();
+    rig.wait(|app| app.job.is_none());
+    rig.h.run_steps(3);
+    assert!(rig.app().dialog.is_some() && rig.size() == (100, 80), "the report stays, the file waits");
+    rig.app().close_dialog();
+    rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[test]
+fn a_file_dropped_on_the_report_opens_after_it() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (first, second) = (rig.file("p1.png"), rig.file("p2.png"));
+    rig.app().open_dialog(dialogs::BatchDialog::new(vec![first], batch::Batch::default()));
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Start").click();
+    rig.h.run_steps(2);
+    rig.wait(|app| app.job.is_none() && app.dialog.is_some());
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(second)));
+    rig.h.run_steps(3);
+    assert!(rig.app().dialog.is_some() && rig.size() == (100, 80), "the report stays, the file waits");
+    rig.h.get_by_label("Close").click();
+    rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[test]
+fn moving_asks_before_unsaved_changes_are_lost() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let (picture, to) = (rig.file("p1.png"), rig.file("moved"));
+    std::fs::create_dir(&to).unwrap();
+    rig.app().dirty = true;
+    rig.app().open_dialog(dialogs::Transfer { files: vec![picture.clone()], copy: false, to: Some(to) });
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Move").click();
+    rig.h.run_steps(3);
+    assert!(picture.exists(), "the file stays where it is");
+    assert_eq!(rig.app().dialog.as_ref().map(|dialog| dialog.title()), Some(tr("The picture was changed").into()));
+}
+
+#[test]
+fn renaming_replaces_no_other_file() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let mut picture = rig.file("p1.png");
+    // the sign for Kelvin is a k in lower case, but a letter of its own in the name of a file
+    for (new, taken) in [("k", false), ("K", cfg!(not(windows))), ("\u{212a}", true)] {
+        let to = rig.file(&format!("{new}.png"));
+        if taken {
+            std::fs::write(&to, "other").unwrap();
+        }
+        rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
+        rig.h.run_steps(2);
+        rig.h.event(egui::Event::Text(new.into()));
+        rig.h.run_steps(2);
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").click();
+        rig.h.run_steps(2);
+        assert_eq!((rig.app().message.is_some(), rig.app().dialog.is_some()), (taken, taken), "{new}");
+        if taken {
+            assert_eq!(std::fs::read(&to).unwrap(), b"other");
+        } else {
+            picture = to;
+        }
+        assert_eq!(rig.app().files, [picture.clone()]);
+        rig.app().message = None;
+        rig.app().close_dialog();
+        rig.h.step();
+    }
+}
+
+#[test]
+fn an_empty_or_slashed_name_gets_a_message_and_keeps_the_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let picture = rig.file("p1.png");
+    rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
+    rig.h.run_steps(2);
+    // the stem is selected when the window opens: a slash replaces it
+    rig.h.event(egui::Event::Text("/".into()));
+    rig.h.run_steps(2);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").click();
+    rig.h.run_steps(2);
+    assert!(rig.app().message.is_some() && rig.app().dialog.is_some(), "the window stays with a message");
+    assert!(picture.exists());
+}
+
+#[test]
+fn an_animation_is_not_saved_over_as_one_picture() {
+    let mut rig = Rig::new(1);
+    let picture = rig.app().image().unwrap().clone();
+    rig.app().frames = vec![(picture.clone(), 100), (picture, 100)];
+    rig.key(CTRL, Key::S);
+    assert!(rig.app().dialog.is_some(), "Save as opens instead of writing one frame");
+}
+
+#[test]
+fn a_late_list_finds_the_picture_shown_by_now() {
+    let mut rig = Rig::new(3);
+    let (tx, rx) = channel();
+    let folder = rig.dir.path().to_path_buf();
+    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect());
+    rig.app().list_rx = Some((folder, Some(first), rx));
+    rig.key(CTRL, Key::End);
+    tx.send(list).unwrap();
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
+}
+
+#[test]
+fn moving_other_files_does_not_ask() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (other, to) = (rig.file("p2.png"), rig.file("moved"));
+    std::fs::create_dir(&to).unwrap();
+    rig.app().dirty = true;
+    rig.app().open_dialog(dialogs::Transfer { files: vec![other.clone()], copy: false, to: Some(to) });
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Move").click();
+    rig.wait(|app| app.dialog.is_none() && app.job.is_none());
+    assert!(!other.exists() && rig.app().dirty, "the changes are still there");
+}
+
+#[test]
+fn pictures_too_large_to_keep_together_are_not_loaded_again_and_again() {
+    let mut rig = Rig::new(3);
+    rig.app().go_to(1);
+    rig.wait(|app| app.wanted.is_none());
+    rig.app().loaded.clear();
+    rig.wait(|app| app.loading.is_empty() && app.prefetched.len() == 2);
+    // one picture 200 times counts like 200 pictures: 800 MB each, so only one of the two stays
+    let frame = Arc::new(RgbaImage::new(1000, 1000));
+    for name in ["p1.png", "p3.png"] {
+        let mut doc = (**rig.app().doc.as_ref().unwrap()).clone();
+        doc.frames = vec![(frame.clone(), 100); 200];
+        let path = rig.file(name);
+        rig.app().tx.send((path, 0, Ok(Arc::new(doc)))).unwrap();
+    }
+    rig.h.run_steps(3);
+    assert_eq!(rig.app().loaded.len(), 1);
+    assert!(rig.app().loading.is_empty(), "the one that went is not loaded again");
+}
+
+#[test]
+fn a_file_that_is_gone_does_not_come_back_into_the_list() {
+    let mut rig = Rig::new(4);
+    rig.key(NONE, Key::Space);
+    std::fs::remove_file(rig.file("p2.png")).unwrap();
+    rig.key(NONE, Key::F5);
+    rig.wait(|app| app.list_rx.is_none());
+    let left = ["p1.png", "p3.png", "p4.png"].map(|name| rig.file(name));
+    let app = rig.app();
+    assert_eq!((&app.files[..], app.position), (&left[..], 1));
+    // the next one is that behind it, though it has its place already
+    rig.key(NONE, Key::Space);
+    assert_eq!((rig.size(), rig.app().position), ((120, 80), 1));
+    // a name that does not say that it is a picture still counts while the file is there
+    let odd = rig.file("p1.odd");
+    std::fs::rename(rig.file("p1.png"), &odd).unwrap();
+    rig.app().open(&odd);
+    rig.wait(|app| app.list_rx.is_none());
+    let app = rig.app();
+    assert_eq!((app.files.len(), &app.files[0]), (3, &odd));
+}
+
+#[test]
+fn browsing_goes_on_from_the_same_place_after_saving_under_another_name() {
+    let mut rig = Rig::new(3);
+    let files = rig.app().files.clone();
+    for to in [rig.file("p3.png"), rig.file("new.png")] {
+        // in a list of the person the new file does not come in
+        rig.app().set_list(files.clone(), 0);
+        rig.wait(|app| !app.loading());
+        rig.app().save_to(to, Default::default(), None);
+        rig.wait(|app| app.job.is_none() && app.list_rx.is_none());
+        rig.key(NONE, Key::Space);
+        assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
+    }
+}
+
+#[test]
+fn a_damaged_file_that_is_renamed_or_deleted_does_not_come_back() {
+    let mut rig = Rig::new(3);
+    let (old, new) = (rig.file("p2.png"), rig.file("q.png"));
+    std::fs::write(&old, "damaged").unwrap();
+    rig.app().loaded.clear();
+    rig.key(NONE, Key::Space);
+    assert!(rig.app().failed().is_some());
+    std::fs::rename(&old, &new).unwrap();
+    rig.app().files_changed(&[], &[(old, new.clone())]);
+    assert_eq!(rig.app().failed().map(|failed| &failed.0), Some(&new));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    let all = ["q.png", "p3.png", "p1.png"].map(|name| rig.file(name));
+    let app = rig.app();
+    assert_eq!((&app.files[..], app.position), (&all[..], 0));
+    std::fs::remove_file(&new).unwrap();
+    rig.app().files_changed(&[new], &[]);
+    rig.wait(|app| app.doc.is_some());
+    assert_eq!((rig.size(), rig.app().files.len()), ((120, 80), 2));
+    assert_eq!(rig.app().failed(), None);
+}
+
+#[test]
+fn a_list_on_its_way_is_read_again_after_renaming() {
+    let mut rig = Rig::new(2);
+    let (first, old, new) = (rig.file("p1.png"), rig.file("p2.png"), rig.file("q.png"));
+    let (tx, rx) = channel();
+    tx.send(rig.app().files.clone()).unwrap();
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().list_rx = Some((folder, Some(first.clone()), rx));
+    std::fs::rename(&old, &new).unwrap();
+    rig.app().files_changed(&[], &[(old, new.clone())]);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!(rig.app().files, [first, new]);
+}
+
+#[test]
+fn browsing_goes_on_in_a_folder_that_was_opened() {
+    let mut rig = Rig::new(0);
+    for name in ["a.png", "b.png"] {
+        RgbaImage::new(20, 20).save(rig.file(name)).unwrap();
+    }
+    rig.h.step();
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_args(&cli::Args { files: vec![folder], ..Default::default() });
+    rig.wait(|app| app.thumbs.files.len() == 2);
+    rig.key(NONE, Key::T);
+    assert!(!rig.app().in_thumbs && rig.app().allowed(Command::Next));
+    rig.key(NONE, Key::Space);
+    let second = rig.file("b.png");
+    assert_eq!(rig.app().path(), Some(&*second));
+}
+
+#[test]
+fn a_folder_left_before_it_is_read_becomes_the_list() {
+    let mut rig = Rig::new(0);
+    for name in ["a.png", "b.png", "c.png"] {
+        RgbaImage::new(20, 20).save(rig.file(name)).unwrap();
+    }
+    rig.h.step();
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().conf.recent_folders = vec![std::env::temp_dir()];
+    rig.app().open_args(&cli::Args { files: vec![folder.clone()], ..Default::default() });
+    // left at once and once more: the overview shows the same folder again, though nothing in it was opened
+    rig.app().run(Command::Thumbs);
+    rig.app().run(Command::Thumbs);
+    assert_eq!(rig.app().thumbs.folder, folder);
+    rig.app().run(Command::Thumbs);
+    let (tx, slow) = channel();
+    let listing = std::mem::replace(&mut rig.app().list_rx.as_mut().unwrap().2, slow);
+    rig.h.run_steps(2);
+    assert!(!rig.app().in_thumbs && rig.app().files.is_empty());
+    tx.send(listing.recv().unwrap()).unwrap();
+    // a file goes meanwhile, so the folder is read again
+    let gone = rig.file("c.png");
+    std::fs::remove_file(&gone).unwrap();
+    rig.app().files_changed(&[gone], &[]);
+    rig.wait(|app| app.list_rx.is_none());
+    let left = ["a.png", "b.png"].map(|name| rig.file(name));
+    assert_eq!(rig.app().files, left);
+    // sorted another way before the list is there
+    let (_slow, rx) = channel();
+    (rig.app().files, rig.app().list_rx) = (Vec::new(), Some((folder, None, rx)));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!(rig.app().files.first(), Some(&left[1]));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    rig.app().position = 0;
+    rig.key(NONE, Key::Space);
+    let second = rig.file("b.png");
+    assert_eq!(rig.app().path(), Some(&*second));
+}
+
+#[test]
+fn browsing_goes_on_when_the_last_file_is_gone() {
+    let mut rig = Rig::new(3);
+    let lose = |rig: &mut Rig, name: &str| {
+        std::fs::remove_file(rig.file(name)).unwrap();
+        // twice, because the place has to last
+        for _ in 0..2 {
+            rig.key(NONE, Key::F5);
+            rig.wait(|app| app.list_rx.is_none());
+        }
+    };
+    rig.key(CTRL, Key::End);
+    lose(&mut rig, "p3.png");
+    assert_eq!(rig.app().place(), "2/2");
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
+    // the only one that is left can be reached
+    lose(&mut rig, "p2.png");
+    assert!(rig.app().allowed(Command::Previous) && !rig.app().allowed(Command::Random));
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().files.len()), ((100, 80), 1));
+    assert!(!rig.app().allowed(Command::Next));
+}
+
+#[test]
+fn a_file_that_is_gone_keeps_its_place_while_others_go() {
+    let mut rig = Rig::new(4);
+    let lose = |rig: &mut Rig, name: &str| {
+        std::fs::remove_file(rig.file(name)).unwrap();
+        rig.key(NONE, Key::F5);
+        rig.wait(|app| app.list_rx.is_none());
+    };
+    rig.app().go_to(2);
+    rig.wait(|app| !app.loading());
+    lose(&mut rig, "p3.png");
+    // deleted in the program, in front of it
+    let first = rig.file("p1.png");
+    std::fs::remove_file(&first).unwrap();
+    rig.app().files_changed(&[first], &[]);
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().position), ((110, 80), 0));
+    // the slideshow still shows the last one, though that has the place of the one that is gone
+    lose(&mut rig, "p2.png");
+    rig.app().conf.slideshow.seconds = 0.1;
+    rig.app().run(Command::AutoView);
+    rig.wait(|app| app.slideshow.is_none());
+    assert_eq!(rig.size(), (130, 80));
+}
+
+#[test]
+fn the_overview_shows_the_folder_of_the_last_picture() {
+    let mut rig = Rig::new(1);
+    let (before, last) = (rig.dir.path().to_path_buf(), rig.file("last"));
+    std::fs::create_dir(&last).unwrap();
+    let picture = last.join("a.png");
+    std::fs::copy(rig.file("p1.png"), &picture).unwrap();
+    for close in [true, false] {
+        rig.app().open(&before);
+        rig.wait(|app| app.thumbs.files.len() == 1);
+        for path in [rig.file("p1.png"), picture.clone()] {
+            rig.app().open(&path);
+            rig.wait(|app| app.path() == Some(&path) && app.list_rx.is_none());
+        }
+        if close {
+            rig.app().run(Command::Clear);
+        } else {
+            std::fs::remove_file(&picture).unwrap();
+            rig.app().files_changed(std::slice::from_ref(&picture), &[]);
+        }
+        assert!(rig.app().doc.is_none());
+        rig.app().run(Command::Thumbs);
+        assert_eq!(rig.app().thumbs.folder, last, "closed: {close}");
+    }
+}
+
+#[test]
+fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let files = std::mem::take(&mut rig.app().files);
+    // the place is in the status bar too
+    for (command, text, times) in [(Command::Info, "1/3", 2), (Command::Slideshow, "p3.png", 1)] {
+        let (tx, rx) = channel();
+        rig.app().files = files[..1].to_vec();
+        let folder = rig.dir.path().to_path_buf();
+        rig.app().list_rx = Some((folder, Some(files[0].clone()), rx));
+        rig.app().run(command);
+        rig.h.run_steps(2);
+        let count = |rig: &Rig| rig.h.query_all_by_label_contains(text).count();
+        assert_eq!(count(&rig), 0, "{command:?}");
+        tx.send(files.clone()).unwrap();
+        rig.h.run_steps(3);
+        assert_eq!(count(&rig), times, "{command:?}");
+        rig.app().close_dialog();
+        rig.h.step();
+    }
+}
+
+#[test]
+fn the_status_bar_names_a_damaged_file() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let bad = rig.file("p3.png");
+    std::fs::write(&bad, "damaged").unwrap();
+    rig.app().open(&bad);
+    rig.wait(|app| app.failed().is_some() && app.list_rx.is_none());
+    rig.h.run_steps(2);
+    assert!(rig.h.query_by_label("p3.png").is_some() && rig.h.query_by_label("3/3").is_some());
+}
+
+#[test]
+fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    let mut dialog = dialogs::NewPicture::default();
+    dialog.size = [30_000, 30_000];
+    rig.app().open_dialog(dialog);
+    rig.h.run_steps(2);
+    rig.h.get_by_label("OK").click();
+    rig.h.run_steps(2);
+    assert_eq!(rig.app().message.as_ref().map(|message| message.1.as_str()), Some("The picture would be too large."));
 }
