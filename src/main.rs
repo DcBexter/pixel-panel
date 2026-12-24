@@ -200,6 +200,8 @@ pub struct App {
     browsing_forward: bool,
     loading: HashSet<(PathBuf, usize)>,
     loaded: Vec<Loaded>,
+    /// loaded ahead since the last picture was shown; once each, or two that do not fit together would take turns
+    prefetched: Vec<PathBuf>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     list_rx: Option<(PathBuf, Receiver<Vec<PathBuf>>)>,
@@ -292,6 +294,13 @@ fn main() {
             .show();
         std::process::exit(1);
     }
+}
+
+/// The pictures kept ready next to the one shown: the memory of their frames.
+const MAX_LOADED_BYTES: usize = 1 << 30;
+
+fn loaded_bytes(loaded: &Loaded) -> usize {
+    loaded.2.as_ref().map_or(0, |doc| doc.frames.iter().map(|(frame, _)| frame.as_raw().len()).sum())
 }
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
@@ -477,6 +486,7 @@ impl App {
             browsing_forward: true,
             loading: HashSet::new(),
             loaded: Vec::new(),
+            prefetched: Vec::new(),
             tx,
             rx,
             list_rx: None,
@@ -714,7 +724,10 @@ impl App {
             self.loading.remove(&(path.clone(), page));
             self.loaded.retain(|loaded| (&loaded.0, loaded.1) != (&path, page));
             self.loaded.push((path, page, result));
-            if self.loaded.len() > 3 {
+            // three at most and within the memory; the newest always stays
+            while self.loaded.len() > 1
+                && (self.loaded.len() > 3 || self.loaded.iter().map(loaded_bytes).sum::<usize>() > MAX_LOADED_BYTES)
+            {
                 self.loaded.drain(..1);
             }
         }
@@ -766,7 +779,9 @@ impl App {
             for offset in near {
                 let path = self.files[(self.position + offset) % count].clone();
                 let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
-                if !media::is_media(&path) && !self.loaded.iter().any(|loaded| loaded.0 == path) && small() {
+                let known = self.prefetched.contains(&path) || self.loaded.iter().any(|loaded| loaded.0 == path);
+                if !media::is_media(&path) && !known && small() {
+                    self.prefetched.push(path.clone());
                     self.start_load((path, 0));
                     break;
                 }
@@ -783,6 +798,7 @@ impl App {
 
     fn show(&mut self, path: &Path, result: Result<Arc<img::Doc>, String>) {
         self.error = None;
+        self.prefetched.clear();
         match result {
             Ok(doc) => {
                 self.shown_ms = doc.load_ms as u128;

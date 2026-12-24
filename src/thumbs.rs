@@ -14,10 +14,19 @@ type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
 
 /// Textures kept; those farthest from what is seen go first.
 const MAX_TEXTURES: usize = 1500;
+/// The memory the textures may take; a big thumbnail on a big screen takes much of it.
+const MAX_TEXTURE_BYTES: usize = 512 << 20;
 
 enum Thumb {
     Ready(egui::TextureHandle, (u32, u32)),
     Bad,
+}
+
+fn texture_bytes(thumb: &Thumb) -> usize {
+    match thumb {
+        Thumb::Ready(texture, _) => texture.resolution().iter().product::<usize>() * 4,
+        Thumb::Bad => 0,
+    }
 }
 
 /// What the threads work on: always the pictures seen right now, so that scrolling does not pile up work.
@@ -479,16 +488,30 @@ impl App {
                 shared.1.notify_all();
             }
         }
-        if self.thumbs.textures.len() > MAX_TEXTURES {
-            let around = seen.start.saturating_sub(MAX_TEXTURES / 4)..seen.end + MAX_TEXTURES / 4;
-            let near: std::collections::HashSet<_> = self
+        let bytes: usize = self.thumbs.textures.values().map(texture_bytes).sum();
+        if self.thumbs.textures.len() > MAX_TEXTURES || bytes > MAX_TEXTURE_BYTES {
+            // the nearest to what is seen stay, up to three quarters of the limits, so that not every new one
+            // brings the next round; what is seen always does
+            let distance =
+                |index: usize| if index < seen.start { seen.start - index } else { index.saturating_sub(seen.end) };
+            let mut order: Vec<(usize, &PathBuf)> = self
                 .thumbs
                 .files
                 .iter()
                 .enumerate()
-                .filter(|(index, _)| around.contains(index))
-                .map(|(_, file)| file.clone())
+                .filter(|(_, file)| self.thumbs.textures.contains_key(*file))
+                .map(|(index, file)| (distance(index), file))
                 .collect();
+            order.sort_by_key(|(distance, _)| *distance);
+            let (mut kept, mut size) = (0, 0);
+            let mut near = std::collections::HashSet::new();
+            for (away, file) in order {
+                let of = texture_bytes(&self.thumbs.textures[file]);
+                if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
+                    (kept, size) = (kept + 1, size + of);
+                    near.insert(file.clone());
+                }
+            }
             self.thumbs.textures.retain(|path, _| near.contains(path));
         }
         if open {

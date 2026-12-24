@@ -489,3 +489,23 @@ fn a_late_list_finds_the_picture_shown_by_now() {
     rig.wait(|app| app.list_rx.is_none());
     assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
 }
+
+#[test]
+fn pictures_too_large_to_keep_together_are_not_loaded_again_and_again() {
+    let mut rig = Rig::new(3);
+    rig.app().go_to(1);
+    rig.wait(|app| app.wanted.is_none());
+    rig.app().loaded.clear();
+    rig.wait(|app| app.loading.is_empty() && app.prefetched.len() == 2);
+    // one picture 200 times counts like 200 pictures: 800 MB each, so only one of the two stays
+    let frame = Arc::new(RgbaImage::new(1000, 1000));
+    for name in ["p1.png", "p3.png"] {
+        let mut doc = (**rig.app().doc.as_ref().unwrap()).clone();
+        doc.frames = vec![(frame.clone(), 100); 200];
+        let path = rig.file(name);
+        rig.app().tx.send((path, 0, Ok(Arc::new(doc)))).unwrap();
+    }
+    rig.h.run_steps(3);
+    assert_eq!(rig.app().loaded.len(), 1);
+    assert!(rig.app().loading.is_empty(), "the one that went is not loaded again");
+}
