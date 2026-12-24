@@ -30,7 +30,12 @@ pub struct View {
     pub area: Rect,
     /// the pixel under the pointer
     pub hover: Option<[u32; 2]>,
+    /// when the zoom last changed by a step
+    zoomed_at: Option<Instant>,
 }
+
+/// How long the zoom must be still before the picture is made sharp again.
+const ZOOM_SETTLE: Duration = Duration::from_millis(100);
 
 impl Default for View {
     fn default() -> Self {
@@ -43,6 +48,7 @@ impl Default for View {
             drag: Drag::None,
             area: Rect::ZERO,
             hover: None,
+            zoomed_at: None,
         }
     }
 }
@@ -181,6 +187,9 @@ impl App {
             let from = (point - view.area.center()) * pixels_per_point;
             view.center += from / view.zoom - from / zoom;
         }
+        if zoom != view.zoom {
+            view.zoomed_at = Some(Instant::now());
+        }
         view.zoom = zoom;
         view.fit = None;
     }
@@ -291,11 +300,20 @@ impl App {
         let zoom = self.view.zoom;
         if let Some(texture) = &self.view.texture
             && texture.image == Arc::as_ptr(img)
-            && texture.zoom == zoom
             && texture.preview == self.preview
             && texture.part.expand(0.5).contains_rect(visible)
         {
-            return;
+            if texture.zoom == zoom {
+                return;
+            }
+            // still zooming: the card scales the old picture until the zoom rests, so no resize per step
+            if let Some(since) = self.view.zoomed_at
+                && self.screenshot.is_none()
+                && since.elapsed() < ZOOM_SETTLE
+            {
+                self.ctx.request_repaint_after(ZOOM_SETTLE - since.elapsed());
+                return;
+            }
         }
         let part = self.texture_part(visible, size);
         let pixels = self.texture_pixels(img, part);
@@ -677,6 +695,14 @@ fn checkers(painter: &egui::Painter, all: Rect) {
         }
     }
     painter.add(mesh);
+}
+
+#[cfg(test)]
+impl View {
+    /// The zoom the picture on the card was made for.
+    pub fn texture_zoom(&self) -> Option<f32> {
+        self.texture.as_ref().map(|texture| texture.zoom)
+    }
 }
 
 #[cfg(test)]

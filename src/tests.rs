@@ -457,3 +457,15 @@ fn a_key_is_changed_by_clicks() {
     click(&mut rig, "Reset all keys");
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
+
+#[test]
+fn zoom_shows_the_old_picture_until_it_rests() {
+    let mut rig = Rig::new(1);
+    rig.h.run_steps(2);
+    assert_eq!(rig.app().view.texture_zoom(), Some(1.0));
+    rig.app().zoom_to(2.0, None);
+    rig.h.step();
+    // while the zoom goes on, the card scales the picture it has; the sharp one comes when it rests
+    assert_eq!(rig.app().view.texture_zoom(), Some(1.0));
+    rig.wait(|app| app.view.texture_zoom() == Some(2.0));
+}
