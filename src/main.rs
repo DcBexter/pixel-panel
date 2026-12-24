@@ -176,8 +176,8 @@ pub struct App {
     pub frame_since: Instant,
     pub files: Vec<PathBuf>,
     pub position: usize,
-    /// the file shown is gone, and the next one has its place already
-    place_is_next: bool,
+    /// The file shown is gone from the list. This is the place of the one behind it, or the length of the list.
+    next_place: Option<usize>,
     /// the list comes from the person and not from the folder
     pub files_are_own_list: bool,
     pub view: view::View,
@@ -209,7 +209,8 @@ pub struct App {
     prefetched: Vec<PathBuf>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
-    list_rx: Option<(PathBuf, Receiver<Vec<PathBuf>>)>,
+    /// a folder, the file in it that was opened, and the listing on its way
+    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Vec<PathBuf>>)>,
     /// dropped on the window, but not opened yet
     dropped: Vec<PathBuf>,
     closing: bool,
@@ -495,7 +496,7 @@ impl App {
             frame_since: Instant::now(),
             files: Vec::new(),
             position: 0,
-            place_is_next: false,
+            next_place: None,
             files_are_own_list: false,
             view: view::View::default(),
             selection: None,
@@ -651,6 +652,11 @@ impl App {
         wanted.or(self.path()).or(self.error.as_ref().map(|failed| failed.0.as_path()))
     }
 
+    /// No file and no picture without one; the list can have the files of a folder even so.
+    fn nothing_open(&self) -> bool {
+        self.doc.is_none() && self.current().is_none()
+    }
+
     pub fn image(&self) -> Option<&Arc<RgbaImage>> {
         self.frames.get(self.frame).or(self.frames.first()).map(|frame| &frame.0)
     }
@@ -674,23 +680,29 @@ impl App {
             return;
         }
         self.in_thumbs = false;
-        self.place_is_next = false;
+        self.next_place = None;
         self.wanted = Some((path.clone(), page));
         if !self.files.contains(&path) || self.files_are_own_list {
             self.files_are_own_list = false;
             self.files = vec![path.clone()];
             self.position = 0;
-            self.read_folder(&path);
+            self.read_folder_of(&path);
         } else {
             self.position = self.files.iter().position(|file| *file == path).unwrap_or(0);
         }
     }
 
-    fn read_folder(&mut self, path: &Path) {
-        let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let shown = Some(path.to_path_buf());
-        let rx = list_sorted_in_back(dir, shown, self.conf.sort, self.conf.sort_descending, self.ctx.clone());
-        self.list_rx = Some((path.to_path_buf(), rx));
+    /// The files beside this one become the list.
+    fn read_folder_of(&mut self, path: &Path) {
+        if let Some(dir) = path.parent() {
+            self.read_folder(dir.to_path_buf(), Some(path.to_path_buf()));
+        }
+    }
+
+    fn read_folder(&mut self, dir: PathBuf, shown: Option<PathBuf>) {
+        let (key, down) = (self.conf.sort, self.conf.sort_descending);
+        let rx = list_sorted_in_back(dir.clone(), shown.clone(), key, down, self.ctx.clone());
+        self.list_rx = Some((dir, shown, rx));
     }
 
     /// A list of the person's own instead of the folder.
@@ -705,7 +717,7 @@ impl App {
     pub fn go_to(&mut self, index: usize) {
         if let Some(path) = self.files.get(index) {
             self.wanted = Some((path.clone(), 0));
-            (self.position, self.place_is_next) = (index, false);
+            (self.position, self.next_place) = (index, None);
         }
     }
 
@@ -715,13 +727,16 @@ impl App {
             return;
         }
         self.browsing_forward = step > 0;
-        let to = self.position as isize + if self.place_is_next && step > 0 { step - 1 } else { step };
+        let to = match self.next_place {
+            Some(next) => next as isize + if step > 0 { step - 1 } else { step },
+            None => self.position as isize + step,
+        };
         let to = if self.conf.loop_folder || self.slideshow.is_some() {
             to.rem_euclid(count)
         } else {
             to.clamp(0, count - 1)
         };
-        if self.place_is_next || to != self.position as isize {
+        if self.next_place.is_some() || to != self.position as isize {
             self.go_to(to as usize);
         }
     }
@@ -792,15 +807,17 @@ impl App {
 
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
-        let Some((path, rx)) = &self.list_rx else { return };
+        let Some((_, opened, rx)) = &self.list_rx else { return };
         let Ok(list) = rx.try_recv() else { return };
-        let now = self.current().unwrap_or(path);
-        let place = list.iter().position(|file| file == now);
+        // nothing when only a folder was opened
+        let now = self.current().or(opened.as_deref());
+        let place = now.map(|now| list.iter().position(|file| file == now));
         self.list_rx = None;
         if !self.files_are_own_list && !list.is_empty() {
             // a file that is gone leaves its place to the next one
-            self.place_is_next = place.is_none();
-            self.position = place.unwrap_or(self.position.min(list.len() - 1));
+            let next = self.next_place.unwrap_or(self.position).min(list.len());
+            self.next_place = (place == Some(None)).then_some(next);
+            self.position = place.flatten().unwrap_or(next.min(list.len() - 1));
             self.files = list;
         }
     }
@@ -1018,7 +1035,7 @@ impl App {
         self.conf.remember(&to);
         if !self.files.contains(&to) {
             self.list_rx = None;
-            self.read_folder(&to);
+            self.read_folder_of(&to);
         }
     }
 
@@ -1039,13 +1056,13 @@ impl App {
             let failed = self.error.as_ref().map(|failed| &failed.0);
             let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing).or(failed);
             let shown_gone = shown.is_some_and(|path| gone.contains(path));
-            let before =
-                self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
+            let left = |place: usize| self.files.iter().take(place).filter(|file| !gone.contains(file)).count();
+            let (position, next) = (left(self.position), self.next_place.map(left));
             self.files.retain(|file| !gone.contains(file));
-            self.position = (self.position - before).min(self.files.len().saturating_sub(1));
+            (self.position, self.next_place) = (position.min(self.files.len().saturating_sub(1)), next);
             gone.iter().for_each(|path| self.forget_loaded(path));
             if shown_gone {
-                (self.dirty, self.error, self.place_is_next) = (false, None, false);
+                (self.dirty, self.error, self.next_place) = (false, None, None);
                 if self.files.is_empty() {
                     self.reset()
                 } else {
@@ -1055,9 +1072,13 @@ impl App {
         }
         self.thumbs.files_changed(gone, renamed);
         // a list on its way may still have the old names
-        if let Some((path, _)) = self.list_rx.take() {
-            let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
-            self.read_folder(new_path.unwrap_or(&path));
+        match self.list_rx.take() {
+            Some((_, Some(path), _)) => {
+                let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
+                self.read_folder_of(new_path.unwrap_or(&path));
+            }
+            Some((dir, None, _)) => self.read_folder(dir, None),
+            None => {}
         }
     }
 
@@ -1118,7 +1139,7 @@ impl App {
             self.ctx.request_repaint_after(slideshow.next_change - now);
             return;
         }
-        let end = self.position + 1 >= self.files.len();
+        let end = self.next_place.unwrap_or(self.position + 1) >= self.files.len();
         if self.conf.slideshow.advance == Advance::Random {
             self.random();
         } else if end && slideshow.exit_at_end {
@@ -1168,7 +1189,9 @@ impl App {
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
-            Next | Last | Random | AutoView | Previous | First => files && self.files.len() > 1,
+            Next | Last | Random | AutoView | Previous | First => {
+                files && (self.files.len() > 1 || self.next_place.is_some())
+            }
             SlideshowNow => files || !self.thumbs.files.is_empty(),
             Refresh => open || self.in_thumbs,
             Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
@@ -1397,7 +1420,7 @@ impl App {
     fn refresh_all(&mut self) {
         self.thumbs.refresh();
         if let Some(path) = self.path().map(Path::to_path_buf).filter(|_| !self.files_are_own_list) {
-            self.read_folder(&path);
+            self.read_folder_of(&path);
         }
         self.view.changed();
     }
@@ -1405,15 +1428,20 @@ impl App {
     fn toggle_thumbs(&mut self) {
         if self.in_thumbs {
             self.in_thumbs = false;
-            if self.files.is_empty() {
+            if self.nothing_open() {
                 // a folder was opened and no picture yet: browsing goes on in it
                 self.files.clone_from(&self.thumbs.files);
+                (self.position, self.next_place, self.files_are_own_list, self.list_rx) = (0, None, false, None);
+                if self.thumbs.loading() {
+                    self.read_folder(self.thumbs.folder.clone(), None);
+                }
             }
             return;
         }
         let now = self.path().map(Path::to_path_buf);
-        let dir =
-            now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(self.conf.recent_folders.first().cloned());
+        let seen = Some(self.thumbs.folder.clone()).filter(|folder| self.nothing_open() && folder.is_dir());
+        let dir = now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(seen);
+        let dir = dir.or(self.conf.recent_folders.first().cloned());
         let dir = dir.filter(|path| path.is_dir()).or(sys::root_folders().first().cloned()).unwrap_or_default();
         self.thumbs.open(&dir);
         self.thumbs.wanted = now;
@@ -1589,7 +1617,8 @@ impl App {
         let now = self.files.get(self.position).cloned();
         match now.as_ref() {
             // the folder is read again in the background, sorted; its list then takes the place of this one
-            Some(path) if !self.files_are_own_list => self.read_folder(path),
+            Some(path) if !self.files_are_own_list => self.read_folder_of(path),
+            None if self.list_rx.is_some() => self.files_changed(&[], &[]),
             _ => {
                 sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
                 self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);

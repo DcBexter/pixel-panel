@@ -638,8 +638,9 @@ fn an_animation_is_not_saved_over_as_one_picture() {
 fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();
+    let folder = rig.dir.path().to_path_buf();
     let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect());
-    rig.app().list_rx = Some((first, rx));
+    rig.app().list_rx = Some((folder, Some(first), rx));
     rig.key(CTRL, Key::End);
     tx.send(list).unwrap();
     rig.wait(|app| app.list_rx.is_none());
@@ -747,7 +748,8 @@ fn a_list_on_its_way_is_read_again_after_renaming() {
     let (first, old, new) = (rig.file("p1.png"), rig.file("p2.png"), rig.file("q.png"));
     let (tx, rx) = channel();
     tx.send(rig.app().files.clone()).unwrap();
-    rig.app().list_rx = Some((first.clone(), rx));
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().list_rx = Some((folder, Some(first.clone()), rx));
     std::fs::rename(&old, &new).unwrap();
     rig.app().files_changed(&[], &[(old, new.clone())]);
     rig.wait(|app| app.list_rx.is_none());
@@ -772,6 +774,70 @@ fn browsing_goes_on_in_a_folder_that_was_opened() {
 }
 
 #[test]
+fn a_folder_left_before_it_is_read_becomes_the_list() {
+    let mut rig = Rig::new(0);
+    for name in ["a.png", "b.png", "c.png"] {
+        RgbaImage::new(20, 20).save(rig.file(name)).unwrap();
+    }
+    rig.h.step();
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().conf.recent_folders = vec![std::env::temp_dir()];
+    rig.app().open_args(&cli::Args { files: vec![folder.clone()], ..Default::default() });
+    // left at once and once more: the overview shows the same folder again, though nothing in it was opened
+    rig.app().run(Command::Thumbs);
+    rig.app().run(Command::Thumbs);
+    assert_eq!(rig.app().thumbs.folder, folder);
+    rig.app().run(Command::Thumbs);
+    let (tx, slow) = channel();
+    let listing = std::mem::replace(&mut rig.app().list_rx.as_mut().unwrap().2, slow);
+    rig.h.run_steps(2);
+    assert!(!rig.app().in_thumbs && rig.app().files.is_empty());
+    tx.send(listing.recv().unwrap()).unwrap();
+    // a file goes meanwhile, so the folder is read again
+    let gone = rig.file("c.png");
+    std::fs::remove_file(&gone).unwrap();
+    rig.app().files_changed(&[gone], &[]);
+    rig.wait(|app| app.list_rx.is_none());
+    let left = ["a.png", "b.png"].map(|name| rig.file(name));
+    assert_eq!(rig.app().files, left);
+    // sorted another way before the list is there
+    let (_slow, rx) = channel();
+    (rig.app().files, rig.app().list_rx) = (Vec::new(), Some((folder, None, rx)));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!(rig.app().files.first(), Some(&left[1]));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    rig.app().position = 0;
+    rig.key(NONE, Key::Space);
+    let second = rig.file("b.png");
+    assert_eq!(rig.app().path(), Some(&*second));
+}
+
+#[test]
+fn browsing_goes_on_when_the_last_file_is_gone() {
+    let mut rig = Rig::new(3);
+    let lose = |rig: &mut Rig, name: &str| {
+        std::fs::remove_file(rig.file(name)).unwrap();
+        // twice, because the place has to last
+        for _ in 0..2 {
+            rig.key(NONE, Key::F5);
+            rig.wait(|app| app.list_rx.is_none());
+        }
+    };
+    rig.key(CTRL, Key::End);
+    lose(&mut rig, "p3.png");
+    assert_eq!(rig.app().place(), "2/2");
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
+    // the only one that is left can be reached
+    lose(&mut rig, "p2.png");
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().files.len()), ((100, 80), 1));
+    assert!(!rig.app().allowed(Command::Next));
+}
+
+#[test]
 fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
@@ -781,7 +847,8 @@ fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
     for (command, text, times) in [(Command::Info, "1/3", 2), (Command::Slideshow, "p3.png", 1)] {
         let (tx, rx) = channel();
         rig.app().files = files[..1].to_vec();
-        rig.app().list_rx = Some((files[0].clone(), rx));
+        let folder = rig.dir.path().to_path_buf();
+        rig.app().list_rx = Some((folder, Some(files[0].clone()), rx));
         rig.app().run(command);
         rig.h.run_steps(2);
         let count = |rig: &Rig| rig.h.query_all_by_label_contains(text).count();
