@@ -480,8 +480,13 @@ pub fn save(
     exif: Option<&[u8]>,
 ) -> Result<(), String> {
     let data = encode(frames, &ending(path), opt, exif)?;
-    let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| opt.keep_date);
-    write_file(path, &data).map_err(|error| format!("{}: {error}", path.display()))?;
+    write_keeping_date(path, &data, opt.keep_date).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes the file; with `keep_date` it gets the date the file had before.
+fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool) -> std::io::Result<()> {
+    let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
+    write_file(path, data)?;
     if let Some(modified) = date {
         set_date(path, modified);
     }
@@ -515,13 +520,8 @@ pub fn is_jpeg(path: &Path) -> bool {
 pub fn turn_jpeg(path: &Path, turn: JpegTurn, keep_date: bool) -> Result<(), String> {
     let told = |error: String| format!("{}: {error}", path.display());
     let data = std::fs::read(path).map_err(|error| told(error.to_string()))?;
-    let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
     let turned = with_turn(&data, turn).ok_or_else(|| told("JPEG / EXIF?".into()))?;
-    write_file(path, &turned).map_err(|error| told(error.to_string()))?;
-    if let Some(modified) = date {
-        set_date(path, modified);
-    }
-    Ok(())
+    write_keeping_date(path, &turned, keep_date).map_err(|error| told(error.to_string()))
 }
 
 /// The number of the orientation after one more turn.
@@ -839,12 +839,13 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
     {
         return None;
     }
+    let orientation = num(Tag::Orientation, In::PRIMARY).unwrap_or(1);
+    let turn = image::metadata::Orientation::from_exif(orientation as u8)?;
     let mut small = small;
-    let turn = image::metadata::Orientation::from_exif(num(Tag::Orientation, In::PRIMARY).unwrap_or(1) as u8)?;
     if rotate {
         small.apply_orientation(turn);
     }
-    let turned = rotate && num(Tag::Orientation, In::PRIMARY).is_some_and(|orientation| orientation > 4);
+    let turned = rotate && orientation > 4;
     Some((crate::ops::shrink(&small.into_rgba8(), side), if turned { (height, width) } else { (width, height) }))
 }
 
