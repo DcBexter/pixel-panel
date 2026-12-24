@@ -1,6 +1,8 @@
 //! Settings, kept as JSON. A `settings.json` beside the program makes it portable.
+use rust_bausteine::settings::{self, Problem};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Fit {
@@ -159,21 +161,18 @@ pub fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)).unwrap_or_default()
 }
 
-/// Where the settings are.
+/// Where the settings are. Asked only once: a damaged `settings.json` gets another name, and the program stays portable.
 pub fn settings_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(find_settings_dir).clone()
+}
+
+fn find_settings_dir() -> PathBuf {
     let here = exe_dir();
     if here.join("settings.json").exists() {
         return here;
     }
-    let env = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|path| path.is_absolute());
-    if cfg!(windows) {
-        env("APPDATA").unwrap_or(here).join("Pixel Panel")
-    } else {
-        env("XDG_CONFIG_HOME")
-            .or_else(|| env("HOME").map(|home| home.join(".config")))
-            .unwrap_or(here)
-            .join("pixel-panel")
-    }
+    settings::folder("Pixel Panel", "pixel-panel").unwrap_or(here)
 }
 
 /// The folders that can hold plugins or languages: beside the program, of the package, of the person.
@@ -187,20 +186,14 @@ pub fn data_dirs(name: &str) -> Vec<PathBuf> {
     dirs
 }
 
-pub fn load() -> Conf {
-    let file = settings_dir().join("settings.json");
-    let mut conf: Conf = match std::fs::read(&file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-            // the next change writes the file again, so the damaged one is kept beside it
-            let kept = file.with_extension("damaged.json");
-            let _ = std::fs::copy(&file, &kept);
-            eprintln!("{}: {error} ({})", file.display(), kept.display());
-            Conf::default()
-        }),
-        Err(_) => Conf::default(),
+/// The settings and why there are none although there is a file.
+pub fn load() -> (Conf, Option<Problem>) {
+    let (mut conf, problem) = match settings::load::<Conf>(&settings_dir().join("settings.json")) {
+        Ok(found) => (found.unwrap_or_default(), None),
+        Err(problem) => (Conf::default(), Some(problem)),
     };
     conf.undo_steps = conf.undo_steps.min(20);
-    conf
+    (conf, problem)
 }
 
 impl Conf {
@@ -213,14 +206,8 @@ impl Conf {
         if cfg!(test) {
             return;
         }
-        let dir = settings_dir();
-        let (file, part) = (dir.join("settings.json"), dir.join("settings.json.part"));
-        let write = || {
-            std::fs::create_dir_all(&dir)?;
-            std::fs::write(&part, serde_json::to_vec_pretty(self)?)?;
-            std::fs::rename(&part, &file)
-        };
-        if let Err(error) = write() {
+        let file = settings_dir().join("settings.json");
+        if let Err(error) = settings::save(&file, self) {
             eprintln!("{}: {error}", file.display());
         }
     }

@@ -26,6 +26,7 @@ use eframe::egui_wgpu::{self, wgpu};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
+use rust_bausteine::settings::Problem;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -209,7 +210,7 @@ pub struct App {
 
 fn main() {
     sys::attach_console();
-    let conf = conf::load();
+    let (conf, problem) = conf::load();
     lang::set_language(&conf.language());
     let mut args = match cli::parse(std::env::args().skip(1)) {
         Ok(parsed) => parsed,
@@ -268,7 +269,20 @@ fn main() {
     let run = eframe::run_native(
         sys::NAME,
         options,
-        Box::new(move |creation| Ok(Box::new(App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx)))),
+        Box::new(move |creation| {
+            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
+            match problem.filter(|_| app.screenshot.is_none()) {
+                Some(Problem::Damaged { kept }) => {
+                    app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
+                }
+                Some(Problem::Unreadable(error)) => app.error(tf(
+                    "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
+                    &[&error],
+                )),
+                None => {}
+            }
+            Ok(Box::new(app))
+        }),
     );
     if let Err(error) = run {
         rfd::MessageDialog::new()

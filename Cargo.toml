@@ -1,6 +1,7 @@
 [package]
 name = "pixel-panel"
-version = "0.5.1"
+# Platzhalter: Die Nummer vergibt der Ablauf beim Release, siehe AGENTS.md
+version = "0.0.0"
 edition = "2024"
 description = "Fast picture viewer, editor and converter"
 license = "MIT"
@@ -16,7 +17,7 @@ ab_glyph = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 color_quant = "2"
 eframe = "0.38.1"
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.4", features = ["look", "update"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.4", features = ["look", "settings", "update"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 gif = "0.14"
 hayro = "0.10"
