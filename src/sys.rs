@@ -49,16 +49,34 @@ pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> 
     Ok(())
 }
 
+/// How the pictures for the printer begin, in the folder for temporary files.
+const PRINTED: &str = "pixel-panel-";
+
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
+    remove_printed(&std::env::temp_dir());
     let data = crate::img::encode(&[(std::sync::Arc::new(img.clone()), 0)], "png", &Default::default(), None)?;
     // a name nobody can guess, readable only for this person: on Linux all share the folder
     let mut file =
-        tempfile::Builder::new().prefix("pixel-panel-").suffix(".png").tempfile().map_err(|error| error.to_string())?;
+        tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile().map_err(|error| error.to_string())?;
     std::io::Write::write_all(&mut file, &data).map_err(|error| error.to_string())?;
     // it stays, because printing goes on after this
     let (_, path) = file.keep().map_err(|error| error.to_string())?;
     print_file(&path)
+}
+
+/// Pictures printed an hour ago and more are not needed any longer.
+fn remove_printed(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old = || {
+            let changed = entry.metadata().and_then(|metadata| metadata.modified()).ok();
+            changed.and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= 3600)
+        };
+        if name.starts_with(PRINTED) && name.ends_with(".png") && old() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -560,5 +578,21 @@ mod os {
             }
         }
         Err("spectacle / gnome-screenshot / grim / scrot?".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn printed_pictures_go_after_an_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let hours = |count: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(count * 3600);
+        for (name, age) in [("pixel-panel-old.png", 2), ("pixel-panel-new.png", 0), ("other.png", 2)] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+            crate::img::set_date(&dir.path().join(name), hours(age));
+        }
+        super::remove_printed(dir.path());
+        let left = |name: &str| dir.path().join(name).exists();
+        assert!(!left("pixel-panel-old.png") && left("pixel-panel-new.png") && left("other.png"));
     }
 }
