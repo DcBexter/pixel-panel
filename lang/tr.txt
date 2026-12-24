@@ -207,6 +207,7 @@ Line=Çizgi
 Load list …=Liste yükle …
 Loaded in=Yüklenme süresi
 Loading the versions=Sürümler alınıyor
+Loading …=Yükleniyor …
 Long side=Uzun kenar
 Look=Tema
 Look for updates=Güncellemeleri denetle

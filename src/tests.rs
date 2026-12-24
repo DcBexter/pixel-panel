@@ -469,3 +469,23 @@ fn zoom_shows_the_old_picture_until_it_rests() {
     assert_eq!(rig.app().view.texture_zoom(), Some(1.0));
     rig.wait(|app| app.view.texture_zoom() == Some(2.0));
 }
+
+#[test]
+fn sorting_keeps_the_picture_shown() {
+    let mut rig = Rig::new(3);
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!((rig.app().position, rig.app().files.len(), rig.size()), (2, 3, (100, 80)));
+}
+
+#[test]
+fn a_late_list_finds_the_picture_shown_by_now() {
+    let mut rig = Rig::new(3);
+    let (tx, rx) = channel();
+    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect());
+    rig.app().list_rx = Some((first, rx));
+    rig.key(CTRL, Key::End);
+    tx.send(list).unwrap();
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
+}

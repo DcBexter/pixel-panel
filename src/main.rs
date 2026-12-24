@@ -368,6 +368,18 @@ pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path))
 }
 
+/// The viewable files of a folder, sorted, read on a thread: a network folder takes long.
+pub fn list_sorted_in_back(dir: PathBuf, key: Sort, down: bool, ctx: egui::Context) -> Receiver<Vec<PathBuf>> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut list = list_viewable(&dir);
+        sort(&mut list, key, down);
+        let _ = tx.send(list);
+        ctx.request_repaint();
+    });
+    rx
+}
+
 fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -507,10 +519,15 @@ impl App {
     /// Opens what the command line names: a folder, one picture or a list of files.
     fn open_args(&mut self, args: &cli::Args) {
         match &args.files[..] {
+            [folder] if folder.is_dir() && !args.slideshow => {
+                self.thumbs.open(folder);
+                self.in_thumbs = true;
+            }
             [folder] if folder.is_dir() => {
+                // a slideshow needs the list before it starts
                 self.files = list_viewable(folder);
                 sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-                if args.thumbs || self.files.is_empty() || !args.slideshow {
+                if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
                 } else {
@@ -620,14 +637,8 @@ impl App {
 
     fn read_folder(&mut self, path: &Path) {
         let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let ((tx, rx), key, down, ctx) = (channel(), self.conf.sort, self.conf.sort_descending, self.ctx.clone());
+        let rx = list_sorted_in_back(dir, self.conf.sort, self.conf.sort_descending, self.ctx.clone());
         self.list_rx = Some((path.to_path_buf(), rx));
-        std::thread::spawn(move || {
-            let mut list = list_viewable(&dir);
-            sort(&mut list, key, down);
-            let _ = tx.send(list);
-            ctx.request_repaint();
-        });
     }
 
     /// A list of the person's own instead of the folder.
@@ -718,7 +729,8 @@ impl App {
             if !self.files_are_own_list && !list.is_empty() {
                 // the file shown stays in the list even when its name does not say that it is a picture
                 self.files = list;
-                let now = self.wanted.as_ref().map_or(path, |wanted| wanted.0.clone());
+                let shown = self.wanted.as_ref().map(|wanted| wanted.0.as_path()).or(self.path());
+                let now = shown.map_or(path, Path::to_path_buf);
                 match self.files.iter().position(|file| *file == now) {
                     Some(index) => self.position = index,
                     None => {
@@ -971,7 +983,11 @@ impl App {
                 }
             }
         }
-        self.thumbs.refresh();
+        self.thumbs.files_changed(gone, renamed);
+        // a list on its way may still have the old names
+        if let Some((path, _)) = self.list_rx.take() {
+            self.read_folder(&path);
+        }
     }
 
     pub fn delete(&mut self, files: Vec<PathBuf>) {
@@ -1492,8 +1508,14 @@ impl App {
 
     fn resort(&mut self) {
         let now = self.files.get(self.position).cloned();
-        sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-        self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
+        match now.as_ref() {
+            // the folder is read again in the background, sorted; its list then takes the place of this one
+            Some(path) if !self.files_are_own_list => self.read_folder(path),
+            _ => {
+                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
+                self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
+            }
+        }
         self.thumbs.refresh();
     }
 

@@ -207,6 +207,7 @@ Line=Linie
 Load list …=Liste laden …
 Loaded in=Geladen in
 Loading the versions=Versionen laden
+Loading …=Lade …
 Long side=Lange Seite
 Look=Aussehen
 Look for updates=Nach Updates suchen

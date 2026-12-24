@@ -7,7 +7,7 @@ use eframe::egui::{
 use rust_bausteine::look::{icon, slider, step};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
 type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
@@ -58,6 +58,8 @@ pub struct Thumbs {
     subfolders: HashMap<PathBuf, Vec<PathBuf>>,
     columns: usize,
     reload: bool,
+    /// the folder listing on its way
+    listing: Option<Receiver<Vec<PathBuf>>>,
     scroll_to_cursor: bool,
     /// the folder shown comes into sight in the tree
     scroll_to_folder: bool,
@@ -93,6 +95,8 @@ impl Thumbs {
         self.folder = dir.to_path_buf();
         self.wanted = None;
         self.reload = true;
+        // the list of the folder before is not the one of this folder
+        self.files.clear();
         self.picked.clear();
         self.cursor = 0;
         self.scroll_to_cursor = true;
@@ -100,9 +104,51 @@ impl Thumbs {
     }
 
     pub fn refresh(&mut self) {
-        self.wanted = self.files.get(self.cursor).cloned();
         self.reload = true;
         self.subfolders.clear();
+    }
+
+    /// Files are gone or have another name: seen at once, before the folder is listed again.
+    pub fn files_changed(&mut self, gone: &[PathBuf], renamed: &[(PathBuf, PathBuf)]) {
+        for (old_path, new_path) in renamed {
+            self.files.iter_mut().filter(|file| *file == old_path).for_each(|file| *file = new_path.clone());
+        }
+        let left = self.files.iter().filter(|file| !gone.contains(file)).cloned().collect();
+        self.set_files(left);
+        self.refresh();
+    }
+
+    /// Another list; what is picked stays picked.
+    fn set_files(&mut self, files: Vec<PathBuf>) {
+        let picked = self.picked();
+        let places: HashMap<&PathBuf, usize> = files.iter().enumerate().map(|(index, file)| (file, index)).collect();
+        self.picked = picked.iter().filter_map(|file| places.get(file).copied()).collect();
+        // a deleted picture leaves its place to the next one
+        let next = self.files.iter().skip(self.cursor);
+        let place = self.wanted.iter().chain(next).find_map(|file| places.get(file).copied());
+        self.cursor = place.unwrap_or(self.cursor.min(files.len().saturating_sub(1)));
+        if self.picked.is_empty() && !files.is_empty() {
+            self.picked.insert(self.cursor);
+        }
+        self.files = files;
+    }
+
+    /// Takes in the folder listing once the background has read it.
+    fn take_listing(&mut self) {
+        match self.listing.as_ref().map(Receiver::try_recv) {
+            Some(Ok(files)) => {
+                self.set_files(files);
+                (self.wanted, self.listing) = (None, None);
+            }
+            // the thread is gone
+            Some(Err(TryRecvError::Disconnected)) => self.listing = None,
+            _ => {}
+        }
+    }
+
+    /// The folder is still being listed.
+    pub fn loading(&self) -> bool {
+        self.reload || self.listing.is_some()
     }
 
     pub fn forget(&mut self, path: &Path) {
@@ -226,6 +272,7 @@ impl App {
         if std::mem::take(&mut self.thumbs.reload) {
             self.reload_thumbs();
         }
+        self.thumbs.take_listing();
         if self.thumbs.side != side {
             self.thumbs.side = side;
             self.thumbs.textures.clear();
@@ -253,17 +300,15 @@ impl App {
         }
     }
 
-    /// Lists the folder again and picks the wanted picture, or the first one.
+    /// Lists the folder again in the background.
     fn reload_thumbs(&mut self) {
-        self.thumbs.files = crate::list_viewable(&self.thumbs.folder);
-        crate::sort(&mut self.thumbs.files, self.conf.sort, self.conf.sort_descending);
-        let thumbs = &mut self.thumbs;
-        thumbs.picked.clear();
-        thumbs.cursor =
-            thumbs.wanted.take().and_then(|wanted| thumbs.files.iter().position(|file| *file == wanted)).unwrap_or(0);
-        if !thumbs.files.is_empty() {
-            thumbs.picked.insert(thumbs.cursor);
-        }
+        let rx = crate::list_sorted_in_back(
+            self.thumbs.folder.clone(),
+            self.conf.sort,
+            self.conf.sort_descending,
+            self.ctx.clone(),
+        );
+        self.thumbs.listing = Some(rx);
     }
 
     /// The texture of a finished thumbnail, or the mark of a broken one.
@@ -388,7 +433,9 @@ impl App {
     fn grid(&mut self, ui: &mut egui::Ui) {
         let count = self.thumbs.files.len();
         if count == 0 {
-            ui.centered_and_justified(|ui| ui.weak(tr("There are no pictures in this folder.")));
+            let text =
+                if self.thumbs.loading() { tr("Loading …") } else { tr("There are no pictures in this folder.") };
+            ui.centered_and_justified(|ui| ui.weak(text));
             return;
         }
         let side = self.conf.thumb_size;
@@ -544,6 +591,36 @@ fn paint_sign(ui: &egui::Ui, room: Rect, sign: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_list_keeps_what_is_picked() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let mut thumbs = Thumbs { files: paths(&["a", "b", "c", "d"]), ..Default::default() };
+        thumbs.pick(1, false, false);
+        let (tx, rx) = channel();
+        thumbs.listing = Some(rx);
+        // picked while the list is on its way
+        thumbs.pick(2, false, false);
+        tx.send(paths(&["d", "c", "b", "a"])).unwrap();
+        thumbs.take_listing();
+        assert_eq!((thumbs.picked(), thumbs.cursor, thumbs.loading()), (paths(&["c"]), 1, false));
+        // the next one takes the place of a deleted one, a renamed one stays picked
+        thumbs.files_changed(&paths(&["c"]), &[]);
+        assert_eq!((thumbs.picked(), &thumbs.files), (paths(&["b"]), &paths(&["d", "b", "a"])));
+        thumbs.files_changed(&[], &[("b".into(), "x".into())]);
+        assert_eq!(thumbs.picked(), paths(&["x"]));
+        thumbs.pick(2, false, true);
+        thumbs.files_changed(&paths(&["d"]), &[]);
+        assert_eq!(thumbs.picked(), paths(&["x", "a"]));
+    }
+
+    #[test]
+    fn a_listing_that_breaks_off_does_not_load_forever() {
+        let (_, rx) = channel();
+        let mut thumbs = Thumbs { listing: Some(rx), ..Default::default() };
+        thumbs.take_listing();
+        assert!(!thumbs.loading());
+    }
 
     #[test]
     fn picking() {

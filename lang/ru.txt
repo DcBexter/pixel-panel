@@ -207,6 +207,7 @@ Line=Линия
 Load list …=Загрузить список…
 Loaded in=Загружено за
 Loading the versions=Загрузка списка версий
+Loading …=Загрузка …
 Long side=Длинная сторона
 Look=Оформление
 Look for updates=Проверить обновления
