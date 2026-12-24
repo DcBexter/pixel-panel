@@ -259,17 +259,29 @@ pub struct Header {
     pub bytes: u64,
 }
 
-/// None for files with several pictures, for damaged ones and for those of plugins: they have to be read.
+/// None for files with several pictures, for those of plugins and for those whose beginning is damaged or whose end is
+/// missing: they have to be read. Damage in between goes unnoticed.
 pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     let open = || Some(std::io::BufReader::new(std::fs::File::open(path).ok()?));
-    let format = ImageReader::new(open()?).with_guessed_format().ok()?.format()?;
-    let several = match format {
-        ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Qoi => false,
-        ImageFormat::Png => png::PngDecoder::new(open()?).ok()?.is_apng().ok()?,
-        ImageFormat::WebP => webp::WebPDecoder::new(open()?).ok()?.has_animation(),
-        _ => true,
+    let bytes = std::fs::metadata(path).ok()?.len();
+    let eight_at = |place: SeekFrom| {
+        let (mut file, mut eight) = (std::fs::File::open(path).ok()?, [0; 8]);
+        file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
+        Some(eight)
     };
-    if several {
+    let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
+    let format = ImageReader::new(open()?).with_guessed_format().ok()?.format()?;
+    let one_and_whole = match format {
+        ImageFormat::Jpeg => true,
+        ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
+        ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
+        ImageFormat::Png => end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(open()?).ok()?.is_apng().ok()?,
+        ImageFormat::WebP => {
+            read_number(&start, 4, 4, true)? + 8 <= bytes && !webp::WebPDecoder::new(open()?).ok()?.has_animation()
+        }
+        _ => false,
+    };
+    if !one_and_whole {
         return None;
     }
     let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
@@ -280,7 +292,7 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
         format: format_name(format),
         size: if on_its_side { (height, width) } else { (width, height) },
         bpp: decoder.original_color_type().bits_per_pixel() as u32,
-        bytes: std::fs::metadata(path).ok()?.len(),
+        bytes,
     })
 }
 

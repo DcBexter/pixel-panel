@@ -709,5 +709,16 @@ mod tests {
             assert_eq!((header.format, header.size, header.bpp, header.bytes), (doc.format, size, doc.bpp, doc.bytes));
         }
         assert!(img::read_header(&at("m.tif"), true).is_none());
+        // a file whose end is missing is told, though its beginning is whole
+        for ending in ["png", "bmp", "webp", "qoi"] {
+            let file = at(&format!("cut.{ending}"));
+            img::save(&[(Arc::new(RgbaImage::new(90, 90)), 0)], &file, &SaveOptions::default(), None).unwrap();
+            let info =
+                || run(vec![file.display().to_string(), "--silent".into(), opt("info", format!("{folder}/i.txt"))]);
+            assert!(img::read_header(&file, true).is_some() && info() == Some(0), "{ending}");
+            let data = std::fs::read(&file).unwrap();
+            std::fs::write(&file, &data[..data.len() - 9]).unwrap();
+            assert_eq!(info(), Some(1), "{ending}");
+        }
     }
 }
