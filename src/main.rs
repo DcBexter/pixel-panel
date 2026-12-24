@@ -1439,7 +1439,10 @@ impl App {
             return;
         }
         let now = self.path().map(Path::to_path_buf);
-        let seen = Some(self.thumbs.folder.clone()).filter(|folder| self.nothing_open() && folder.is_dir());
+        // the folder that was opened, though nothing in it
+        let listed = self.files.first().and_then(|file| file.parent());
+        let seen = self.list_rx.as_ref().map(|list| &*list.0).or(listed).map(Path::to_path_buf);
+        let seen = seen.filter(|folder| self.nothing_open() && folder.is_dir());
         let dir = now.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(seen);
         let dir = dir.or(self.conf.recent_folders.first().cloned());
         let dir = dir.filter(|path| path.is_dir()).or(sys::root_folders().first().cloned()).unwrap_or_default();

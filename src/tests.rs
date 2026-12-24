@@ -838,6 +838,32 @@ fn browsing_goes_on_when_the_last_file_is_gone() {
 }
 
 #[test]
+fn the_overview_shows_the_folder_of_the_last_picture() {
+    let mut rig = Rig::new(1);
+    let (before, last) = (rig.dir.path().to_path_buf(), rig.file("last"));
+    std::fs::create_dir(&last).unwrap();
+    let picture = last.join("a.png");
+    std::fs::copy(rig.file("p1.png"), &picture).unwrap();
+    for close in [true, false] {
+        rig.app().open(&before);
+        rig.wait(|app| app.thumbs.files.len() == 1);
+        for path in [rig.file("p1.png"), picture.clone()] {
+            rig.app().open(&path);
+            rig.wait(|app| app.path() == Some(&path) && app.list_rx.is_none());
+        }
+        if close {
+            rig.app().run(Command::Clear);
+        } else {
+            std::fs::remove_file(&picture).unwrap();
+            rig.app().files_changed(std::slice::from_ref(&picture), &[]);
+        }
+        assert!(rig.app().doc.is_none());
+        rig.app().run(Command::Thumbs);
+        assert_eq!(rig.app().thumbs.folder, last, "closed: {close}");
+    }
+}
+
+#[test]
 fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
