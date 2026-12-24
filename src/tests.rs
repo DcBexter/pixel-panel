@@ -673,6 +673,21 @@ fn a_file_that_is_gone_does_not_come_back_into_the_list() {
 }
 
 #[test]
+fn browsing_goes_on_from_the_same_place_after_saving_under_another_name() {
+    let mut rig = Rig::new(3);
+    let files = rig.app().files.clone();
+    for to in [rig.file("p3.png"), rig.file("new.png")] {
+        // in a list of the person the new file does not come in
+        rig.app().set_list(files.clone(), 0);
+        rig.wait(|app| !app.loading());
+        rig.app().save_to(to, Default::default(), None);
+        rig.wait(|app| app.job.is_none() && app.list_rx.is_none());
+        rig.key(NONE, Key::Space);
+        assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
+    }
+}
+
+#[test]
 fn a_damaged_file_that_is_renamed_or_deleted_does_not_come_back() {
     let mut rig = Rig::new(3);
     let (old, new) = (rig.file("p2.png"), rig.file("q.png"));

@@ -176,6 +176,8 @@ pub struct App {
     pub frame_since: Instant,
     pub files: Vec<PathBuf>,
     pub position: usize,
+    /// the file shown is gone, and the next one has its place already
+    place_is_next: bool,
     /// the list comes from the person and not from the folder
     pub files_are_own_list: bool,
     pub view: view::View,
@@ -493,6 +495,7 @@ impl App {
             frame_since: Instant::now(),
             files: Vec::new(),
             position: 0,
+            place_is_next: false,
             files_are_own_list: false,
             view: view::View::default(),
             selection: None,
@@ -671,6 +674,7 @@ impl App {
             return;
         }
         self.in_thumbs = false;
+        self.place_is_next = false;
         self.wanted = Some((path.clone(), page));
         if !self.files.contains(&path) || self.files_are_own_list {
             self.files_are_own_list = false;
@@ -701,7 +705,7 @@ impl App {
     pub fn go_to(&mut self, index: usize) {
         if let Some(path) = self.files.get(index) {
             self.wanted = Some((path.clone(), 0));
-            self.position = index;
+            (self.position, self.place_is_next) = (index, false);
         }
     }
 
@@ -711,15 +715,13 @@ impl App {
             return;
         }
         self.browsing_forward = step > 0;
-        // the file shown is gone, and the next one has its place already
-        let gone = self.current().is_some_and(|path| self.files.get(self.position).is_none_or(|file| file != path));
-        let to = self.position as isize + if gone && step > 0 { step - 1 } else { step };
+        let to = self.position as isize + if self.place_is_next && step > 0 { step - 1 } else { step };
         let to = if self.conf.loop_folder || self.slideshow.is_some() {
             to.rem_euclid(count)
         } else {
             to.clamp(0, count - 1)
         };
-        if gone || to != self.position as isize {
+        if self.place_is_next || to != self.position as isize {
             self.go_to(to as usize);
         }
     }
@@ -797,6 +799,7 @@ impl App {
         self.list_rx = None;
         if !self.files_are_own_list && !list.is_empty() {
             // a file that is gone leaves its place to the next one
+            self.place_is_next = place.is_none();
             self.position = place.unwrap_or(self.position.min(list.len() - 1));
             self.files = list;
         }
@@ -1042,7 +1045,7 @@ impl App {
             self.position = (self.position - before).min(self.files.len().saturating_sub(1));
             gone.iter().for_each(|path| self.forget_loaded(path));
             if shown_gone {
-                (self.dirty, self.error) = (false, None);
+                (self.dirty, self.error, self.place_is_next) = (false, None, false);
                 if self.files.is_empty() {
                     self.reset()
                 } else {
