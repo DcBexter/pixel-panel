@@ -832,9 +832,35 @@ fn browsing_goes_on_when_the_last_file_is_gone() {
     assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
     // the only one that is left can be reached
     lose(&mut rig, "p2.png");
+    assert!(rig.app().allowed(Command::Previous) && !rig.app().allowed(Command::Random));
     rig.key(NONE, Key::Backspace);
     assert_eq!((rig.size(), rig.app().files.len()), ((100, 80), 1));
     assert!(!rig.app().allowed(Command::Next));
+}
+
+#[test]
+fn a_file_that_is_gone_keeps_its_place_while_others_go() {
+    let mut rig = Rig::new(4);
+    let lose = |rig: &mut Rig, name: &str| {
+        std::fs::remove_file(rig.file(name)).unwrap();
+        rig.key(NONE, Key::F5);
+        rig.wait(|app| app.list_rx.is_none());
+    };
+    rig.app().go_to(2);
+    rig.wait(|app| !app.loading());
+    lose(&mut rig, "p3.png");
+    // deleted in the program, in front of it
+    let first = rig.file("p1.png");
+    std::fs::remove_file(&first).unwrap();
+    rig.app().files_changed(&[first], &[]);
+    rig.key(NONE, Key::Backspace);
+    assert_eq!((rig.size(), rig.app().position), ((110, 80), 0));
+    // the slideshow still shows the last one, though that has the place of the one that is gone
+    lose(&mut rig, "p2.png");
+    rig.app().conf.slideshow.seconds = 0.1;
+    rig.app().run(Command::AutoView);
+    rig.wait(|app| app.slideshow.is_none());
+    assert_eq!(rig.size(), (130, 80));
 }
 
 #[test]

@@ -1189,9 +1189,8 @@ impl App {
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
-            Next | Last | Random | AutoView | Previous | First => {
-                files && (self.files.len() > 1 || self.next_place.is_some())
-            }
+            Random => files && self.files.len() > 1,
+            Next | Last | AutoView | Previous | First => files && (self.files.len() > 1 || self.next_place.is_some()),
             SlideshowNow => files || !self.thumbs.files.is_empty(),
             Refresh => open || self.in_thumbs,
             Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
