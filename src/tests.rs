@@ -495,6 +495,31 @@ fn a_running_job_keeps_the_picture_it_started_with() {
 }
 
 #[test]
+fn moving_asks_before_unsaved_changes_are_lost() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let (picture, to) = (rig.file("p1.png"), rig.file("moved"));
+    std::fs::create_dir(&to).unwrap();
+    rig.app().dirty = true;
+    rig.app().open_dialog(dialogs::Transfer { files: vec![picture.clone()], copy: false, to: Some(to) });
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Move").click();
+    rig.h.run_steps(3);
+    assert!(picture.exists(), "the file stays where it is");
+    assert_eq!(rig.app().dialog.as_ref().map(|dialog| dialog.title()), Some(tr("The picture was changed").into()));
+}
+
+#[test]
+fn an_animation_is_not_saved_over_as_one_picture() {
+    let mut rig = Rig::new(1);
+    let picture = rig.app().image().unwrap().clone();
+    rig.app().frames = vec![(picture.clone(), 100), (picture, 100)];
+    rig.key(CTRL, Key::S);
+    assert!(rig.app().dialog.is_some(), "Save as opens instead of writing one frame");
+}
+
+#[test]
 fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();
@@ -504,6 +529,21 @@ fn a_late_list_finds_the_picture_shown_by_now() {
     tx.send(list).unwrap();
     rig.wait(|app| app.list_rx.is_none());
     assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
+}
+
+#[test]
+fn moving_other_files_does_not_ask() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (other, to) = (rig.file("p2.png"), rig.file("moved"));
+    std::fs::create_dir(&to).unwrap();
+    rig.app().dirty = true;
+    rig.app().open_dialog(dialogs::Transfer { files: vec![other.clone()], copy: false, to: Some(to) });
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Move").click();
+    rig.wait(|app| app.dialog.is_none() && app.job.is_none());
+    assert!(!other.exists() && rig.app().dirty, "the changes are still there");
 }
 
 #[test]

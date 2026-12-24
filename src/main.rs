@@ -1444,8 +1444,11 @@ impl App {
     fn save_current(&mut self) {
         let path = self.path().map(Path::to_path_buf);
         match path.filter(|path| {
-            img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
-                || matches!(img::ending(path).as_str(), "jpeg" | "tiff")
+            // an animation saved as one picture would lose its other frames
+            let one_picture_only = self.frames.len() > 1 && !img::can_hold_several(path);
+            !one_picture_only
+                && (img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
+                    || matches!(img::ending(path).as_str(), "jpeg" | "tiff"))
         }) {
             Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),

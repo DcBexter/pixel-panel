@@ -238,7 +238,13 @@ impl Dialog for Transfer {
         match (answer(ui, if self.copy { tr("Copy") } else { tr("Move") }), self.to.clone()) {
             (Some(false), _) => false,
             (Some(true), Some(to)) => {
-                transfer(app, std::mem::take(&mut self.files), to, self.copy);
+                let (files, copy) = (std::mem::take(&mut self.files), self.copy);
+                // when the picture shown moves away, its changes would be lost
+                if !copy && app.path().is_some_and(|shown| files.iter().any(|file| file == shown)) {
+                    app.save_changes_then(move |app| transfer(app, files, to, copy));
+                } else {
+                    transfer(app, files, to, copy);
+                }
                 false
             }
             _ => true,
@@ -2229,7 +2235,12 @@ fn capture(app: &mut App, options: CaptureOptions) {
             app.ctx.send_viewport_cmd(Minimized(false));
             app.ctx.send_viewport_cmd(Focus);
             match (result, saved) {
-                (Err(error), _) | (_, Some(Err(error))) => app.error(error),
+                (Err(error), _) => app.error(error),
+                // the picture is not lost when it cannot be saved in the folder
+                (Ok(picture), Some(Err(error))) => {
+                    app.show_unsaved_picture(picture, "capture");
+                    app.error(error);
+                }
                 (_, Some(Ok(path))) => app.open(&path),
                 (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
             }
