@@ -2261,18 +2261,23 @@ fn capture(app: &mut App, options: CaptureOptions) {
         Box::new(move |app| {
             app.ctx.send_viewport_cmd(Minimized(false));
             app.ctx.send_viewport_cmd(Focus);
-            match (result, saved) {
-                (Err(error), _) => app.error(error),
-                // the picture is not lost when it cannot be saved in the folder
-                (Ok(picture), Some(Err(error))) => {
-                    app.show_unsaved_picture(picture, "capture");
-                    app.error(error);
-                }
-                (_, Some(Ok(path))) => app.open(&path),
-                (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
-            }
+            show_capture(app, result, saved);
         })
     });
+}
+
+/// Shows the screenshot; `saved` is where it went, when a folder is set for that.
+fn show_capture(app: &mut App, result: Result<image::RgbaImage, String>, saved: Option<Result<PathBuf, String>>) {
+    match (result, saved) {
+        (Err(error), _) => app.error(error),
+        // the picture is not lost when it cannot be saved in the folder
+        (Ok(picture), Some(Err(error))) => {
+            app.show_unsaved_picture(picture, "capture");
+            app.error(error);
+        }
+        (_, Some(Ok(path))) => app.open(&path),
+        (Ok(picture), None) => app.show_unsaved_picture(picture, "capture"),
+    }
 }
 
 #[derive(Default)]
@@ -2555,5 +2560,29 @@ impl Dialog for Plugins {
             !close
         })
         .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_search_stops_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut search = Search::new(dir.path().to_path_buf());
+        search.start(&egui::Context::default());
+        let before = search.running.as_ref().unwrap().0.clone();
+        search.start(&egui::Context::default());
+        assert!(before.load(Relaxed) && !search.running.as_ref().unwrap().0.load(Relaxed));
+    }
+
+    #[test]
+    fn a_screenshot_that_cannot_be_saved_is_still_shown() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(&egui::Context::default(), Default::default(), Default::default(), tx, rx);
+        show_capture(&mut app, Ok(image::RgbaImage::new(30, 20)), Some(Err("disk full".into())));
+        assert_eq!(app.image().map(|picture| picture.dimensions()), Some((30, 20)));
+        assert!(app.dirty && app.message.is_some_and(|(_, text)| text == "disk full"));
     }
 }
