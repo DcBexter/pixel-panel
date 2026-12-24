@@ -5,7 +5,7 @@ use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, file_name, main_button, with_spoken_name};
-use crate::{App, Command, Then, cli, plugin, sys};
+use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rust_bausteine::look::{icon, slider, step};
 use serde::{Deserialize, Serialize};
@@ -1141,7 +1141,8 @@ impl Dialog for Info {
             });
         }
         ui.add_space(step::S);
-        !main_button(ui, tr("Close")) && !ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::I))
+        let close = main_button(ui, tr("Close")) || ui.input(|input| input.key_pressed(Key::Enter));
+        !close && !app.conf.keys.is_pressed(ui, Command::Info)
     }
 }
 
@@ -1285,54 +1286,124 @@ impl Dialog for FoundText {
     }
 }
 
-/// The keys, or the options of the command line.
-pub struct Help(pub bool);
+/// The options of the command line.
+pub struct CommandLine;
 
-impl Dialog for Help {
+impl Dialog for CommandLine {
     fn title(&self) -> String {
-        if self.0 { tr("Command line") } else { tr("Keys and mouse") }.into()
+        tr("Command line").into()
     }
 
     fn width(&self) -> f32 {
-        if self.0 { 700.0 } else { 460.0 }
+        700.0
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) -> bool {
-        if self.0 {
-            ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
-        } else {
-            Grid::new("keys").num_columns(2).striped(true).spacing([step::XL, step::XS]).show(ui, |ui| {
-                for (label, command) in [
-                    (tr("Next file"), Command::Next),
-                    (tr("Previous file"), Command::Previous),
-                    (tr("Open …"), Command::Open),
-                    (tr("Thumbnails"), Command::Thumbs),
-                    (tr("Full screen"), Command::Fullscreen),
-                    (tr("Zoom in"), Command::ZoomIn),
-                    (tr("Zoom out"), Command::ZoomOut),
-                    (tr("100 %"), Command::Original),
-                    (tr("Fit to window"), Command::Fit(Fit::Window)),
-                    (tr("Rotate left"), Command::Left),
-                    (tr("Rotate right"), Command::Right),
-                    (tr("Crop to selection"), Command::Crop),
-                    (tr("Resize …"), Command::Resize),
-                    (tr("Draw"), Command::Paint),
-                    (tr("Recognize text"), Command::Ocr),
-                    (tr("Adjust colours …"), Command::Colors),
-                    (tr("Undo"), Command::Undo),
-                    (tr("Save as …"), Command::SaveAs),
-                    (tr("Convert or rename many …"), Command::Batch),
-                    (tr("Slideshow …"), Command::Slideshow),
-                    (tr("Delete"), Command::Delete),
-                ] {
-                    ui.label(crate::ui::bold(crate::ui::key_text(command).unwrap_or_default()));
-                    ui.label(label);
-                    ui.end_row();
+        ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
+        ui.add_space(step::S);
+        !main_button(ui, tr("Close"))
+    }
+}
+
+/// What the mouse does, and all keys; a click on a key changes it.
+#[derive(Default)]
+pub struct KeysAndMouse {
+    /// The command that waits for a key, and which of its keys the new one replaces.
+    waiting: Option<(Command, usize)>,
+    /// Which command lost its key by the last change.
+    note: String,
+}
+
+impl KeysAndMouse {
+    /// Gives the waiting command the key that is pressed.
+    fn take_key(&mut self, app: &mut App, ui: &Ui) {
+        let Some((command, place)) = self.waiting else { return };
+        let Some(shortcut) = keys::take_pressed(ui) else { return };
+        self.waiting = None;
+        let mut own = app.conf.keys.of(command);
+        if keys::is_fixed(shortcut) || own.contains(&shortcut) {
+            return;
+        }
+        if let Some(loser) = app.conf.keys.command_of(shortcut) {
+            self.note = tf("{} was taken from: {}", &[&keys::text(shortcut), &keys::label(loser)]);
+        }
+        match own.get_mut(place) {
+            Some(old) => *old = shortcut,
+            None => own.push(shortcut),
+        }
+        app.conf.keys.set(command, &own);
+        app.conf.store();
+    }
+
+    /// The keys of one command as buttons.
+    fn command_ui(&mut self, app: &mut App, ui: &mut Ui, name: &str, command: Command) {
+        let mut own = app.conf.keys.of(command);
+        let waiting = self.waiting.filter(|waiting| waiting.0 == command).map(|waiting| waiting.1);
+        for (place, &shortcut) in own.iter().enumerate() {
+            let text = if waiting == Some(place) { "…".into() } else { keys::text(shortcut) };
+            let key_button = egui::Button::selectable(waiting == Some(place), &text).frame_when_inactive(true);
+            let response = ui.add_enabled(!keys::is_fixed(shortcut), key_button);
+            if with_spoken_name(response, &format!("{name}: {text}")).clicked() {
+                self.wait_for(command, place);
+            }
+        }
+        if waiting == Some(own.len()) {
+            _ = ui.selectable_label(true, "…");
+        }
+        let sign = |ui: &mut Ui, sign: &str, tip: &str| {
+            let response = ui.add(egui::Button::new(sign).frame_when_inactive(false));
+            with_spoken_name(response, &format!("{name}: {tip}")).on_hover_text(tip).clicked()
+        };
+        match waiting {
+            Some(place) if place < own.len() => {
+                if sign(ui, icon::TRASH, tr("Remove")) {
+                    own.remove(place);
+                    self.waiting = None;
+                    app.conf.keys.set(command, &own);
+                    app.conf.store();
                 }
-            });
-            ui.add_space(step::S);
-            ui.label(tr("The other keys stand beside the commands in the menus."));
-            ui.separator();
+            }
+            Some(_) => {}
+            None => {
+                if sign(ui, icon::PLUS, tr("Add a key")) {
+                    self.wait_for(command, own.len());
+                }
+            }
+        }
+        if app.conf.keys.is_changed(command) && sign(ui, icon::ARROW_COUNTER_CLOCKWISE, tr("Reset")) {
+            *self = Self::default();
+            app.conf.keys.reset(command);
+            app.conf.store();
+        }
+    }
+
+    fn wait_for(&mut self, command: Command, place: usize) {
+        *self = Self { waiting: Some((command, place)), note: String::new() };
+    }
+}
+
+impl Dialog for KeysAndMouse {
+    fn title(&self) -> String {
+        tr("Keys and mouse").into()
+    }
+
+    fn width(&self) -> f32 {
+        620.0
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        self.take_key(app, ui);
+        ui.label(crate::ui::bold(if self.waiting.is_some() {
+            tr("Press the new key. Esc cancels.")
+        } else if self.note.is_empty() {
+            tr("Click a key to change it.")
+        } else {
+            &self.note
+        }));
+        ui.separator();
+        // the rest of the window needs about 245 points
+        let height = (ui.ctx().content_rect().height() - 245.0).clamp(80.0, 600.0);
+        ScrollArea::vertical().id_salt("keys").max_height(height).auto_shrink(false).show(ui, |ui| {
             for text in [
                 tr("Wheel: next or previous picture; moves a picture larger than the window"),
                 tr("Ctrl and wheel: zoom"),
@@ -1342,9 +1413,29 @@ impl Dialog for Help {
             ] {
                 ui.label(text);
             }
-        }
+            for (group, commands) in keys::GROUPS {
+                ui.add_space(step::XS);
+                ui.label(crate::ui::bold(tr(group)));
+                Grid::new(group).num_columns(2).striped(true).min_col_width(250.0).show(ui, |ui| {
+                    for &(name, command) in *commands {
+                        ui.label(tr(name));
+                        ui.horizontal(|ui| self.command_ui(app, ui, tr(name), command));
+                        ui.end_row();
+                    }
+                });
+            }
+        });
         ui.add_space(step::S);
-        !main_button(ui, tr("Close"))
+        ui.horizontal(|ui| {
+            let close = main_button(ui, tr("Close"));
+            if button(ui, tr("Reset all keys")) {
+                *self = Self::default();
+                app.conf.keys = Default::default();
+                app.conf.store();
+            }
+            !close
+        })
+        .inner
     }
 }
 
@@ -2225,7 +2316,8 @@ impl Dialog for Settings {
                     number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
                 });
                 ui.separator();
-                ui.label(crate::ui::bold(tr("For saving with Ctrl+S")));
+                let key = config.keys.text(Command::Save).map_or(String::new(), |key| format!("  ({key})"));
+                ui.label(crate::ui::bold(format!("{}{key}", tr("Save"))));
                 for extension in ["jpg", "png", "tif"] {
                     ui.horizontal(|ui| {
                         ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
@@ -2254,6 +2346,11 @@ impl Dialog for Settings {
                 let mut on = !config.update.off;
                 if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
                     config.update.off = !on;
+                }
+                if button(ui, tr("Keys and mouse")) {
+                    config.store();
+                    app.open_dialog(KeysAndMouse::default());
+                    return false;
                 }
                 ui.add_space(step::S);
                 ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());

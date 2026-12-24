@@ -104,6 +104,7 @@ pub struct Conf {
     #[serde(alias = "folders")]
     pub recent_folders: Vec<PathBuf>,
     pub plugins_off: Vec<String>,
+    pub keys: crate::keys::Keys,
     #[serde(alias = "window")]
     pub window_rect: Option<[f32; 4]>,
     pub maximized: bool,
@@ -146,6 +147,7 @@ impl Default for Conf {
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
             plugins_off: Vec::new(),
+            keys: Default::default(),
             window_rect: None,
             maximized: false,
             update: Default::default(),
@@ -246,6 +248,10 @@ mod tests {
         assert_eq!((settings.undo_steps, settings.slideshow.seconds, settings.slideshow.repeat), (3, 2.0, false));
         let back: Conf = serde_json::from_slice(&serde_json::to_vec(&Conf::default()).unwrap()).unwrap();
         assert_eq!(back.fit, Fit::OnlyBig);
+        let mut changed = Conf::default();
+        changed.keys.set(crate::Command::Open, &[(0, eframe::egui::Key::K)]);
+        let back: Conf = serde_json::from_slice(&serde_json::to_vec(&changed).unwrap()).unwrap();
+        assert_eq!(back.keys.text(crate::Command::Open).as_deref(), Some("K"));
         // the names of version 0.1.0
         let old =
             r#"{"undo": 4, "show_text": "$N", "show": {"again": true}, "save": {"png": 2}, "resize": {"w": 7.0}}"#;

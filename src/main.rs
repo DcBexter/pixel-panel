@@ -6,6 +6,7 @@ mod cli;
 mod conf;
 mod dialogs;
 mod img;
+mod keys;
 mod lang;
 mod media;
 mod ops;
@@ -1233,8 +1234,8 @@ impl App {
                 self.conf.sort_descending ^= true;
                 self.resort();
             }
-            Help => self.open_dialog(dialogs::Help(false)),
-            CommandLine => self.open_dialog(dialogs::Help(true)),
+            Help => self.open_dialog(dialogs::KeysAndMouse::default()),
+            CommandLine => self.open_dialog(dialogs::CommandLine),
             Update => self.update.look(&self.ctx),
             About => self.update.open_about(),
         }
@@ -1488,8 +1489,9 @@ impl App {
         let events = self.ctx.input(|picture| picture.events.clone());
         for event in events {
             match event {
-                egui::Event::Copy => self.run(Command::Copy),
-                egui::Event::Cut => self.run(Command::Cut),
+                // the system reports Ctrl+C and Ctrl+X like this
+                egui::Event::Copy => self.key_press(Key::C, egui::Modifiers::CTRL),
+                egui::Event::Cut => self.key_press(Key::X, egui::Modifiers::CTRL),
                 egui::Event::PasteImage(picture) => self.paste_image(&picture),
                 egui::Event::Paste(text) => self.paste_text(&text),
                 egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
@@ -1521,7 +1523,7 @@ impl App {
         if key == Key::Escape {
             self.escape();
         } else if (!self.in_thumbs || !self.thumbs.key(key, modifiers))
-            && let Some(command) = ui::command(key, modifiers, self.slideshow.is_some())
+            && let Some(command) = self.conf.keys.command(key, modifiers, self.slideshow.is_some())
         {
             self.run(command);
         }

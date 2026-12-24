@@ -42,7 +42,7 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 | B | Viele Bilder umwandeln oder umbenennen |
 | W | Diashow |
 | S | Speichern unter |
-| F1 | Alle Tastenkürzel |
+| F1 | Alle Tasten, ein Klick auf eine Taste ändert sie |
 
 **Formate:** JPG, PNG, GIF, WebP, BMP, TIFF (auch mehrseitig), ICO, TGA, DDS, EXR, HDR, QOI, PNM und Farbfeld, mit dem mitgelieferten Plugin auch SVG. Nur zum Ansehen: PDF, Videos (MP4, MOV, MKV, WebM, AVI …) und Ton (MP3, M4A, FLAC, WAV …).
 
