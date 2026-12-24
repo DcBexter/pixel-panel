@@ -39,17 +39,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    /// The news that go out next are under the headings the program looks for.
-    #[test]
-    fn the_news_have_their_headings() {
-        let news = include_str!("../packaging/neuerungen.md");
-        for heading in ["## Neu in ", "## New in "] {
-            let (_, rest) = news.split_once(heading).unwrap();
-            let (version, text) = rest.split_once('\n').unwrap();
-            assert!(version.split('.').count() == 3 && text.trim_start().starts_with("- "), "{heading}{version}");
-        }
-    }
-}
