@@ -1,6 +1,6 @@
 [package]
 name = "pixel-panel"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "Fast picture viewer, editor and converter"
 license = "MIT"
@@ -16,7 +16,7 @@ ab_glyph = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 color_quant = "2"
 eframe = "0.38.1"
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.2.0", features = ["update"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.3.1", features = ["update"] }
 egui-phosphor = "0.15"
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 gif = "0.14"

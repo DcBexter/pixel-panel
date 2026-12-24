@@ -1,4 +1,4 @@
-# Format, Clippy und Tests auf beiden Systemen. Pakete baut nur release.yml.
+# Format, Clippy und Tests auf beiden Systemen. Die Schritte stehen in DcBexter/rust-bausteine, Pakete baut nur release.yml.
 name: CI
 
 on:
@@ -18,12 +18,6 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  # ohne Debug-Infos: schneller gebaut, kleinerer Cache
-  CARGO_PROFILE_DEV_DEBUG: 0
-
 jobs:
   test:
     name: ${{ matrix.os }}
@@ -33,17 +27,5 @@ jobs:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: cargo fmt --all --check
-        if: runner.os == 'Linux'
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: cargo test --workspace --locked
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1

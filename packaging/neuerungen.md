@@ -1,11 +1,9 @@
-## Neu in 0.4.3
+## Neu in 0.4.4
 
-- **Update abbrechen:** Beim Laden einer Version steht jetzt, wie weit es ist, und es lässt sich abbrechen.
-- **Hinweis auf neue Versionen:** Der blaue Knopf oben rechts hat links und rechts mehr Platz.
-- Die Fenster für Updates und **Hilfe → Über** sehen jetzt in allen Programmen von DcBexter gleich aus.
+- **Installation:** Beim ersten Mal lässt sich der Ordner wählen. Danach bleibt es bei diesem Ordner.
+- Die Fenster für Updates und **Hilfe → Über** haben einheitliche Farben, Knöpfe und Abstände, auch in der dunklen Ansicht.
 
-## New in 0.4.3
+## New in 0.4.4
 
-- **Cancel an update:** While a version is loading, the window shows how far it is, and it can be cancelled.
-- **Notice about new versions:** The blue button at the top right has more room on both sides.
-- The windows for updates and **Help → About** now look the same in all programs by DcBexter.
+- **Installation:** The first time you can choose the folder. After that it stays the same.
+- The windows for updates and **Help → About** have consistent colours, buttons and spacing, in dark mode too.
