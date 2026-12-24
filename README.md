@@ -55,7 +55,7 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 - **Scannen** steht unter **Datei → Scannen**, mehrere Seiten lassen sich als eine TIFF-Datei speichern. Linux braucht `scanimage` (SANE) und nimmt den ersten Scanner, eine Seite auf einmal.
 - **Texterkennung** liest das ganze Bild oder die Auswahl, in Windows in den Sprachen, die dort eingerichtet sind. Linux braucht `tesseract` mit der eigenen Sprache, für Deutsch zum Beispiel `tesseract-ocr-deu`.
 - **JPG verlustfrei drehen** ändert nur die Angabe in der Datei, wie herum das Foto gehört. Die Bilddaten bleiben unberührt. Sehr alte Programme beachten diese Angabe nicht.
-- **Datenschutz:** Bilder und Einstellungen bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen und, wenn du es willst, `libmpv` zu laden. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten.
+- **Datenschutz:** Bilder bleiben auf dem eigenen Computer. Ins Internet geht das Programm nur, um bei GitHub nach Updates zu suchen und, wenn du es willst, `libmpv` zu laden. Die Suche lässt sich unter **Hilfe → Über Pixel Panel** abschalten. Gespeichert werden nur die Einstellungen; darin stehen auch die zuletzt geöffneten Dateien und Ordner, die sich unter **Datei** leeren lassen. Gedruckte Bilder liegen als PNG kurz im temporären Ordner und werden beim nächsten Drucken entfernt, wenn sie eine Stunde alt sind.
 - **Entfernen:** in Windows unter **Einstellungen → Apps**, in Ubuntu und Debian mit `sudo apt remove pixel-panel`, in Fedora mit `sudo dnf remove pixel-panel`, in openSUSE mit `sudo zypper remove pixel-panel`. Ohne Installation: `pixel-panel --unregister` nimmt die Dateitypen zurück, danach die Programmdatei löschen.
 - **Einstellungen:** Sie liegen alle in einem Ordner und bleiben beim Entfernen erhalten: `%APPDATA%\Pixel Panel`, unter Linux `~/.config/pixel-panel`. Liegt eine `settings.json` neben dem Programm, benutzt es stattdessen dessen Ordner.
 
@@ -69,4 +69,4 @@ Die Taste T zeigt den ganzen Ordner auf einen Blick, so findest du das richtige 
 
 ---
 
-[MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)
+[English](README.en.md) · [MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)
