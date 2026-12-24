@@ -107,11 +107,8 @@ pub struct Conf {
     #[serde(alias = "window")]
     pub window_rect: Option<[f32; 4]>,
     pub maximized: bool,
-    pub update_off: bool,
-    pub update_last: i64,
-    pub update_found: String,
-    /// what is new in it, as Markdown
-    pub update_notes: String,
+    #[serde(flatten)]
+    pub update: rust_bausteine::update::Settings,
 }
 
 impl Default for Conf {
@@ -151,10 +148,7 @@ impl Default for Conf {
             plugins_off: Vec::new(),
             window_rect: None,
             maximized: false,
-            update_off: false,
-            update_last: 0,
-            update_found: String::new(),
-            update_notes: String::new(),
+            update: Default::default(),
         }
     }
 }

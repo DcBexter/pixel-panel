@@ -1,7 +1,11 @@
-## Neu in 0.4.2
+## Neu in 0.4.3
 
-- **Neuerungen im Update-Fenster:** Gibt es eine neue Version, steht jetzt gleich dabei, was neu ist, auch für übersprungene Versionen.
+- **Update abbrechen:** Beim Laden einer Version steht jetzt, wie weit es ist, und es lässt sich abbrechen.
+- **Hinweis auf neue Versionen:** Der blaue Knopf oben rechts hat links und rechts mehr Platz.
+- Die Fenster für Updates und **Hilfe → Über** sehen jetzt in allen Programmen von DcBexter gleich aus.
 
-## New in 0.4.2
+## New in 0.4.3
 
-- **News in the update window:** When there is a new version, the window now tells right away what is new, for versions left out in between too.
+- **Cancel an update:** While a version is loading, the window shows how far it is, and it can be cancelled.
+- **Notice about new versions:** The blue button at the top right has more room on both sides.
+- The windows for updates and **Help → About** now look the same in all programs by DcBexter.

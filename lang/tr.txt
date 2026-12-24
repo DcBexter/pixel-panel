@@ -228,6 +228,7 @@ Name contains=Ad şunu içeriyor
 Nearest pixel (no smoothing)=En yakın piksel (yumuşatma yok)
 Negative=Negatif
 New colour=Yeni renk
+New in {}={} sürümündeki yenilikler
 New name=Yeni ad
 New picture=Yeni resim
 New picture …=Yeni resim …

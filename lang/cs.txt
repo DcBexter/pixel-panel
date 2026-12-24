@@ -228,6 +228,7 @@ Name contains=Název obsahuje
 Nearest pixel (no smoothing)=Nejbližší pixel (bez vyhlazení)
 Negative=Negativ
 New colour=Nová barva
+New in {}=Novinky ve verzi {}
 New name=Nový název
 New picture=Nový obrázek
 New picture …=Nový obrázek …

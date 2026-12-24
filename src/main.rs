@@ -190,7 +190,7 @@ pub struct App {
     pub pointer_moved: Instant,
     pub title: Option<String>,
     logo: Option<egui::TextureHandle>,
-    pub update: update::State,
+    pub update: rust_bausteine::update::Updater,
     pub screenshot: Option<PathBuf>,
     frames_drawn: u32,
     error: Option<String>,
@@ -442,7 +442,7 @@ impl App {
             pointer_moved: Instant::now(),
             title: args.title.clone(),
             logo: None,
-            update: update::State::default(),
+            update: rust_bausteine::update::Updater::new(update::PROGRAM),
             screenshot: args.screenshot.clone(),
             frames_drawn: 0,
             error: None,
@@ -462,6 +462,10 @@ impl App {
     }
 
     fn begin(&mut self, args: cli::Args) {
+        // the tests never go to the internet
+        if self.screenshot.is_none() && !cfg!(test) {
+            self.update.start(&self.ctx, &self.conf.update);
+        }
         self.open_args(&args);
         if args.slideshow {
             self.start_show(args.close_after);
@@ -1231,8 +1235,8 @@ impl App {
             }
             Help => self.open_dialog(dialogs::Help(false)),
             CommandLine => self.open_dialog(dialogs::Help(true)),
-            Update => self.look_for_update(),
-            About => self.open_dialog(update::About),
+            Update => self.update.look(&self.ctx),
+            About => self.update.open_about(),
         }
     }
 
@@ -1478,7 +1482,7 @@ impl App {
 
     fn keys(&mut self) {
         let typing = self.ctx.egui_wants_keyboard_input();
-        if self.dialog.is_some() || self.message.is_some() || typing {
+        if self.dialog.is_some() || self.message.is_some() || self.update.is_open() || typing {
             return;
         }
         let events = self.ctx.input(|picture| picture.events.clone());
@@ -1658,7 +1662,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
-        if self.screenshot.is_some() {
+        // after an update the new version has the settings already
+        if self.screenshot.is_some() || self.update.replaced() {
             return;
         }
         if let Some(job) = &self.job
@@ -1680,7 +1685,6 @@ impl App {
         self.media_step();
         self.show_step();
         self.animate();
-        self.update_step();
         self.draw(ui);
         self.window_title();
         self.close_request();
