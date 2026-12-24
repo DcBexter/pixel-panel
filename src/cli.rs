@@ -83,6 +83,30 @@ fn parse_numbers<const N: usize>(value: &str) -> Option<[f32; N]> {
     Some(out)
 }
 
+/// An option as it was given, and what stands behind its `=`.
+struct Value<'a> {
+    option: &'a str,
+    text: Option<String>,
+}
+
+impl Value<'_> {
+    fn bad(&self) -> String {
+        format!("{}?", self.option)
+    }
+
+    fn text(&self) -> Result<&str, String> {
+        self.text.as_deref().ok_or_else(|| self.bad())
+    }
+
+    fn number(&self) -> Result<f32, String> {
+        self.text()?.parse().map_err(|_| self.bad())
+    }
+
+    fn numbers<const N: usize>(&self) -> Result<[f32; N], String> {
+        parse_numbers(self.text()?).ok_or_else(|| self.bad())
+    }
+}
+
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args::default();
     let mut colors = Colors::NONE;
@@ -95,117 +119,48 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             parsed.files.extend(expand_wildcards(Path::new(&arg)));
             continue;
         };
-        let (name, value) = opt.split_once('=').map_or((opt, None), |(name, value)| (name, Some(value)));
-        let value = value.map(|value| value.trim_matches('"').to_string());
-        let bad = || format!("{arg}?");
-        let text = || value.clone().ok_or_else(bad);
-        let num = || value.as_deref().and_then(|value| value.parse::<f32>().ok()).ok_or_else(bad);
-        let side = || num().and_then(|length| if length >= 1.0 { Ok(length) } else { Err(bad()) });
+        let (name, text) = opt.split_once('=').map_or((opt, None), |(name, text)| (name, Some(text)));
+        let value = Value { option: &arg, text: text.map(|text| text.trim_matches('"').to_string()) };
         match name.to_lowercase().as_str() {
             "fs" | "one_fs" => parsed.fullscreen = true,
             "thumbs" => parsed.thumbs = true,
-            "title" => parsed.title = Some(text()?),
-            "pos" => parsed.window_rect = Some(parse_numbers(&text()?).ok_or_else(bad)?),
+            "title" => parsed.title = Some(value.text()?.into()),
+            "pos" => parsed.window_rect = Some(value.numbers()?),
             "slideshow" => {
                 parsed.slideshow = true;
-                add_folder_or_list(&mut parsed, &text()?)?;
+                add_folder_or_list(&mut parsed, value.text()?)?;
             }
-            "filelist" => add_folder_or_list(&mut parsed, &text()?)?,
-            "file" => parsed.files.push(text()?.into()),
+            "filelist" => add_folder_or_list(&mut parsed, value.text()?)?,
+            "file" => parsed.files.push(value.text()?.into()),
             "closeslideshow" => parsed.close_after = true,
-            "page" => parsed.page = (num()? as usize).max(1) - 1,
-            "convert" => parsed.convert = Some(text()?),
-            "info" => parsed.info = Some(value.unwrap_or_default()),
+            "page" => parsed.page = (value.number()? as usize).max(1) - 1,
+            "convert" => parsed.convert = Some(value.text()?.into()),
+            "info" => parsed.info = Some(value.text.unwrap_or_default()),
             "extract" => {
-                let spec = text()?;
-                let parts = split_list(&spec);
+                let parts = split_list(value.text()?);
                 parsed.extract = Some((parts[0].into(), parts.get(1).unwrap_or(&"png").to_string()));
             }
-            "multitif" => parsed.multitif = Some(first_and_files(&mut parsed.files, &text()?).into()),
-            "panorama" => {
-                let way = first_and_files(&mut parsed.files, &text()?);
-                parsed.panorama = Some(way == "2");
-            }
-            "append" => parsed.append = Some(text()?.into()),
-            "resize" => {
-                let spec = text()?;
-                let parts = split_list(&spec);
-                let percent = parts.iter().any(|part| part.ends_with('p'));
-                let number = |index: usize| {
-                    parts
-                        .get(index)
-                        .map_or(Ok(0.0), |part| part.trim_end_matches('p').parse::<f32>())
-                        .map_err(|_| bad())
-                };
-                parsed.ops.push(Op::Resize(Resize {
-                    width: number(0)?,
-                    height: number(1)?,
-                    percent,
-                    keep_ratio: false,
-                    ..Default::default()
-                }));
-            }
-            "resize_long" => {
-                parsed.ops.push(Op::Resize(Resize { width: side()?, side: Side::Long, ..Default::default() }))
-            }
-            "resize_short" => {
-                parsed.ops.push(Op::Resize(Resize { width: side()?, side: Side::Short, ..Default::default() }))
-            }
+            "multitif" => parsed.multitif = Some(first_and_files(&mut parsed.files, value.text()?).into()),
+            "panorama" => parsed.panorama = Some(first_and_files(&mut parsed.files, value.text()?) == "2"),
+            "append" => parsed.append = Some(value.text()?.into()),
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
             "noresample" => nearest = true,
-            "crop" => {
-                let [x, y, width, height, corner] = parse_numbers(&text()?).ok_or_else(bad)?;
-                if width < 1.0 || height < 1.0 {
-                    return Err(bad());
-                }
-                parsed.ops.push(Op::CropAt {
-                    size: [width as u32, height as u32],
-                    at: [x as i32, y as i32],
-                    corner: corner as u8,
-                });
-            }
-            "canvas" => parsed.ops.push(Op::Canvas {
-                add: parse_numbers(&text()?).ok_or_else(bad)?.map(|number: f32| number as i32),
-                back: [255; 4],
-            }),
-            "autocrop" => parsed.ops.push(Op::Trim(8)),
-            "rotate_r" => parsed.ops.push(Op::Right),
-            "rotate_l" => parsed.ops.push(Op::Left),
-            "rotate" => parsed.ops.push(Op::Turn { degrees: num()?, back: [255; 4] }),
-            "hflip" => parsed.ops.push(Op::FlipH),
-            "vflip" => parsed.ops.push(Op::FlipV),
-            "gray" => parsed.ops.push(Op::Gray),
-            "invert" | "swap_bw" => parsed.ops.push(Op::Negative(None)),
-            "auto" => parsed.ops.push(Op::Auto),
-            "bright" => colors.brightness = num()? as i32,
-            "contrast" => colors.contrast = num()? as i32,
-            "gamma" => colors.gamma = num()?,
-            "saturation" => colors.saturation = num()? as i32,
-            "sharpen" => parsed.ops.push(Op::Effect(Effect::Sharpen, num()? as i32)),
-            "blur" => parsed.ops.push(Op::Effect(Effect::Blur, num()? as i32)),
-            "effect" => {
-                // name and strength, such as /effect=Emboss,60
-                let spec = text()?;
-                let (name, strength) = spec.split_once(',').unwrap_or((&spec, "20"));
-                let effect = serde_json::from_value(name.trim().into()).map_err(|_| bad())?;
-                parsed.ops.push(Op::Effect(effect, strength.trim().parse().map_err(|_| bad())?));
-            }
-            "bpp" => match num()? as u32 {
-                bits @ (1 | 4 | 8) => parsed.ops.push(Op::Depth { colors: 1 << bits, dither: true, gray: false }),
-                // what pictures have anyway
-                24 | 32 => {}
-                _ => return Err(bad()),
-            },
-            "jpgq" => parsed.save_options.quality = num()? as u8,
-            "tifc" => parsed.save_options.tiff_packing = num()? as u8,
-            "dpi" => parsed.save_options.dpi = num()? as u16,
+            "bright" => colors.brightness = value.number()? as i32,
+            "contrast" => colors.contrast = value.number()? as i32,
+            "gamma" => colors.gamma = value.number()?,
+            "saturation" => colors.saturation = value.number()? as i32,
+            "jpgq" => parsed.save_options.quality = value.number()? as u8,
+            "tifc" => parsed.save_options.tiff_packing = value.number()? as u8,
+            "dpi" => parsed.save_options.dpi = value.number()? as u16,
             "keepdate" => parsed.save_options.keep_date = true,
-            "capture" => parsed.capture = Some(value.as_deref().unwrap_or("0").parse().map_err(|_| bad())?),
+            "capture" => {
+                parsed.capture = Some(value.text.as_deref().unwrap_or("0").parse().map_err(|_| value.bad())?);
+            }
             "clippaste" => parsed.paste = true,
             "clipcopy" => parsed.copy = true,
             "print" => parsed.print = true,
-            "wall" => parsed.wallpaper = Some(num()? as u8),
+            "wall" => parsed.wallpaper = Some(value.number()? as u8),
             "silent" => parsed.silent = true,
             "cmdexit" | "killmesoftly" => parsed.exit = true,
             "one" => {}
@@ -215,13 +170,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "unregister" => parsed.register = Some(false),
             "defaults" => parsed.defaults = true,
             "updated" => parsed.updated = true,
-            "screenshot" => parsed.screenshot = Some(value.or_else(|| args.next()).ok_or_else(bad)?.into()),
-            "show" => parsed.show_command = value,
+            "screenshot" => {
+                let file = value.text.clone().or_else(|| args.next());
+                parsed.screenshot = Some(file.ok_or_else(|| value.bad())?.into());
+            }
+            "show" => parsed.show_command = value.text,
+            name if add_change(&mut parsed.ops, name, &value)? => {}
             // a file from the root folder, e.g. "/picture.jpg"
             _ if Path::new(&arg).exists() || cfg!(not(windows)) && arg.starts_with('/') => {
                 parsed.files.extend(expand_wildcards(Path::new(&arg)));
             }
-            _ => return Err(bad()),
+            _ => return Err(value.bad()),
         }
     }
     if colors != Colors::NONE {
@@ -235,6 +194,71 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         }
     }
     Ok(parsed)
+}
+
+/// Adds a change to the pictures. False: no option for one has this name.
+fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, String> {
+    let side = |side| {
+        let width = value.number()?;
+        if width < 1.0 {
+            return Err(value.bad());
+        }
+        Ok(Op::Resize(Resize { width, side, ..Default::default() }))
+    };
+    ops.push(match name {
+        "resize" => resize_to(value)?,
+        "resize_long" => side(Side::Long)?,
+        "resize_short" => side(Side::Short)?,
+        "crop" => {
+            let [x, y, width, height, corner] = value.numbers()?;
+            if width < 1.0 || height < 1.0 {
+                return Err(value.bad());
+            }
+            Op::CropAt { size: [width as u32, height as u32], at: [x as i32, y as i32], corner: corner as u8 }
+        }
+        "canvas" => Op::Canvas { add: value.numbers()?.map(|number| number as i32), back: [255; 4] },
+        "autocrop" => Op::Trim(8),
+        "rotate_r" => Op::Right,
+        "rotate_l" => Op::Left,
+        "rotate" => Op::Turn { degrees: value.number()?, back: [255; 4] },
+        "hflip" => Op::FlipH,
+        "vflip" => Op::FlipV,
+        "gray" => Op::Gray,
+        "invert" | "swap_bw" => Op::Negative(None),
+        "auto" => Op::Auto,
+        "sharpen" => Op::Effect(Effect::Sharpen, value.number()? as i32),
+        "blur" => Op::Effect(Effect::Blur, value.number()? as i32),
+        "effect" => {
+            // name and strength, such as /effect=Emboss,60
+            let (name, strength) = value.text()?.split_once(',').unwrap_or((value.text()?, "20"));
+            let effect = serde_json::from_value(name.trim().into()).map_err(|_| value.bad())?;
+            Op::Effect(effect, strength.trim().parse().map_err(|_| value.bad())?)
+        }
+        "bpp" => match value.number()? as u32 {
+            bits @ (1 | 4 | 8) => Op::Depth { colors: 1 << bits, dither: true, gray: false },
+            // what pictures have anyway
+            24 | 32 => return Ok(true),
+            _ => return Err(value.bad()),
+        },
+        _ => return Ok(false),
+    });
+    Ok(true)
+}
+
+/// "(800,600)" or "(50p,50p)"
+fn resize_to(value: &Value) -> Result<Op, String> {
+    let parts = split_list(value.text()?);
+    let number = |index: usize| {
+        let part = parts.get(index).map_or("0", |part| part.trim_end_matches('p'));
+        part.parse().map_err(|_| value.bad())
+    };
+    Ok(Op::Resize(Resize {
+        width: number(0)?,
+        height: number(1)?,
+        percent: parts.iter().any(|part| part.ends_with('p')),
+        keep_ratio: false,
+        ..Default::default()
+    }))
 }
 
 /// "/home/me/a.jpg" or "/a.jpg", but not "/convert=/home/me/*.jpg"
@@ -456,6 +480,7 @@ impl Args {
             self.extract_to(dir, end, &doc, job)?;
         }
         if self.multitif.is_some() || self.append.is_some() {
+            // all pages, whatever the name of the file they go into
             found.pages = batch::frames_for("all.tif".as_ref(), &doc, &self.ops, job.rotate)?;
         }
         Ok(found)
