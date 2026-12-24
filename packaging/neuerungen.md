@@ -1,11 +1,11 @@
-## Neu in 0.4.3
+## Neu in 0.5.0
 
-- **Update abbrechen:** Beim Laden einer Version steht jetzt, wie weit es ist, und es lässt sich abbrechen.
-- **Hinweis auf neue Versionen:** Der blaue Knopf oben rechts hat links und rechts mehr Platz.
-- Die Fenster für Updates und **Hilfe → Über** sehen jetzt in allen Programmen von DcBexter gleich aus.
+- **Einheitliches Aussehen:** Farben, Schrift, Knöpfe und Abstände sind jetzt wie in den anderen Programmen von DcBexter, hell wie dunkel.
+- **Besser zu sehen:** Kästchen, Felder und weiße Farbfelder haben einen Rand. Schieberegler zeigen den eingestellten Teil in Blau.
+- **Zeichnen:** Alle Werkzeuge passen in der üblichen Fenstergröße in eine Zeile.
 
-## New in 0.4.3
+## New in 0.5.0
 
-- **Cancel an update:** While a version is loading, the window shows how far it is, and it can be cancelled.
-- **Notice about new versions:** The blue button at the top right has more room on both sides.
-- The windows for updates and **Help → About** now look the same in all programs by DcBexter.
+- **Consistent look:** Colours, font, buttons and spacing are now the same as in the other programs by DcBexter, in light and dark mode.
+- **Easier to see:** Checkboxes, fields and white colour fields have a border. Sliders show the chosen part in blue.
+- **Drawing:** At the usual window size all tools fit into one row.
