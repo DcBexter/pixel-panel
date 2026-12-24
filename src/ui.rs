@@ -651,6 +651,11 @@ impl App {
         });
     }
 
+    /// Which file of the list is shown, such as 3/12.
+    pub fn place(&self) -> String {
+        format!("{}/{}", self.position + 1, self.files.len().max(1))
+    }
+
     /// The texts at the left of the status bar: the folder list, or the picture shown.
     fn status_parts(&self) -> Vec<String> {
         if let Some(path) = self.slow_load() {
@@ -680,11 +685,12 @@ impl App {
             parts
         } else if let Some(player) = &self.player {
             let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
-            let place = format!("{}/{}", self.position + 1, self.files.len().max(1));
-            vec![file_name(&player.path), place, crate::batch::file_size(size)]
+            vec![file_name(&player.path), self.place(), crate::batch::file_size(size)]
         } else if self.loading() {
             // a quick load shows a blank line of text; "No file is open" would only flicker
             vec![" ".into()]
+        } else if let Some((path, _)) = self.failed() {
+            vec![file_name(path), self.place()]
         } else {
             vec![tr("No file is open (menu File, Open)").into()]
         }

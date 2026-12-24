@@ -512,30 +512,17 @@ impl Files {
 pub struct SlideshowDialog {
     files: Files,
     show: SlideshowOptions,
+    /// the folder is still being read, its files come later
+    waiting: bool,
 }
 
 impl SlideshowDialog {
-    pub fn new(files: Vec<PathBuf>, show: SlideshowOptions) -> Self {
-        Self { files: Files { list: files, current: None }, show }
-    }
-}
-
-impl Dialog for SlideshowDialog {
-    fn title(&self) -> String {
-        tr("Slideshow").into()
+    pub fn new(files: Vec<PathBuf>, show: SlideshowOptions, waiting: bool) -> Self {
+        Self { files: Files { list: files, current: None }, show, waiting }
     }
 
-    fn width(&self) -> f32 {
-        520.0
-    }
-
-    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
-        self.files.add(&std::mem::take(paths));
-        true
-    }
-
-    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        self.files.show(ui, 180.0);
+    /// Loads the list from a text file or saves it to one.
+    fn list_buttons(&mut self, app: &mut App, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if ui.button(tr("Load list …")).clicked()
                 && let Some(path) = rfd::FileDialog::new().add_filter("TXT", &["txt"]).pick_file()
@@ -555,6 +542,33 @@ impl Dialog for SlideshowDialog {
                 }
             }
         });
+    }
+}
+
+impl Dialog for SlideshowDialog {
+    fn title(&self) -> String {
+        tr("Slideshow").into()
+    }
+
+    fn width(&self) -> f32 {
+        520.0
+    }
+
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        self.files.add(&std::mem::take(paths));
+        true
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        if self.waiting && app.list_rx.is_none() {
+            self.waiting = false;
+            // a list the person has made since stays
+            if self.files.list.len() < 2 {
+                self.files.list.clone_from(&app.files);
+            }
+        }
+        self.files.show(ui, 180.0);
+        self.list_buttons(app, ui);
         ui.separator();
         let options = &mut self.show;
         ui.horizontal(|ui| {
@@ -1122,7 +1136,7 @@ impl Info {
         }
         put(tr("File size"), format!("{}  ({} B)", batch::file_size(doc.bytes), doc.bytes));
         put(tr("In memory"), batch::file_size(app.frames.iter().map(|frame| frame.0.len() as u64).sum()));
-        put(tr("Place in the folder"), batch::fill_pattern("$X", &file_facts));
+        put(tr("Place in the folder"), app.place());
         put(tr("Date changed"), batch::fill_pattern(&format!("$T({})", tr("%Y-%m-%d %H:%M")), &file_facts));
         put(tr("Loaded in"), format!("{} ms", doc.load_ms));
         // the numbers from left to right are the time and the lens; the long list is below
@@ -1141,6 +1155,10 @@ impl Dialog for Info {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        // the folder may still be on its way when the window opens
+        for (_, place) in self.facts.iter_mut().filter(|fact| fact.0 == tr("Place in the folder")) {
+            *place = app.place();
+        }
         let row = |ui: &mut Ui, key: &str, value: &str| {
             ui.label(RichText::new(key).weak());
             ui.add(egui::Label::new(value).wrap().selectable(true));

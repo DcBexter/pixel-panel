@@ -1419,7 +1419,8 @@ impl App {
 
     fn open_slideshow_dialog(&mut self) {
         let files = if self.in_thumbs { self.thumbs.picked_or_all() } else { self.files.clone() };
-        self.open_dialog(dialogs::SlideshowDialog::new(files, self.conf.slideshow.clone()));
+        let waiting = self.list_rx.is_some() && !self.in_thumbs;
+        self.open_dialog(dialogs::SlideshowDialog::new(files, self.conf.slideshow.clone(), waiting));
     }
 
     fn slideshow_now(&mut self) {

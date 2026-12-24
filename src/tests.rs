@@ -726,6 +726,41 @@ fn browsing_goes_on_in_a_folder_that_was_opened() {
 }
 
 #[test]
+fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let files = std::mem::take(&mut rig.app().files);
+    for (command, before, after) in [(Command::Info, "1/1", "1/3"), (Command::Slideshow, "p1.png", "p3.png")] {
+        let (tx, rx) = channel();
+        rig.app().files = files[..1].to_vec();
+        rig.app().list_rx = Some((files[0].clone(), rx));
+        rig.app().run(command);
+        rig.h.run_steps(2);
+        let shows = |rig: &Rig, text: &str| rig.h.query_all_by_label_contains(text).count() > 0;
+        assert!(shows(&rig, before) && !shows(&rig, after), "{command:?}");
+        tx.send(files.clone()).unwrap();
+        rig.h.run_steps(3);
+        assert!(shows(&rig, after), "{command:?}");
+        rig.app().close_dialog();
+        rig.h.step();
+    }
+}
+
+#[test]
+fn the_status_bar_names_a_damaged_file() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let bad = rig.file("p3.png");
+    std::fs::write(&bad, "damaged").unwrap();
+    rig.app().open(&bad);
+    rig.wait(|app| app.failed().is_some() && app.list_rx.is_none());
+    rig.h.run_steps(2);
+    assert!(rig.h.query_by_label("p3.png").is_some() && rig.h.query_by_label("3/3").is_some());
+}
+
+#[test]
 fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
