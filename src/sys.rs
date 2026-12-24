@@ -50,9 +50,7 @@ pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> 
 }
 
 /// How the pictures for the printer begin, in the folder for temporary files.
-const PRINTED: &str = "pixel-panel-";
-/// So many letters that no name a person gives looks like it.
-const RANDOM: usize = 16;
+const PRINTED: &str = "pixel-panel-printed-";
 
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
@@ -67,17 +65,13 @@ pub fn print(img: &RgbaImage) -> Result<(), String> {
 
 /// A name nobody can guess, readable only for this person: on Linux all share the folder.
 fn printed_file(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    tempfile::Builder::new().prefix(PRINTED).suffix(".png").rand_bytes(RANDOM).tempfile_in(folder)
+    tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile_in(folder)
 }
 
 /// Pictures printed an hour ago and more are not needed any longer.
 fn remove_printed(folder: &Path) {
-    // Only names as `print` makes them: other files can begin like this too. Up to v0.6.0 there were 6 random letters,
-    // which can also be a word such as "banner". Those copies stay, as nothing tells them from a file of the person.
-    let own = |name: &str| {
-        let random = name.strip_prefix(PRINTED).and_then(|rest| rest.strip_suffix(".png"));
-        random.is_some_and(|random| random.len() == RANDOM && random.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-    };
+    // Up to v0.6.0 the names began with "pixel-panel-" only, as those of other files can. Those copies stay.
+    let own = |name: &str| name.starts_with(PRINTED) && name.ends_with(".png");
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let old = || {
             let changed = entry.metadata().and_then(|metadata| metadata.modified()).ok();
