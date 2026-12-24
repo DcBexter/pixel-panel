@@ -278,14 +278,7 @@ impl App {
         }
         let below = text_center.y + galley.size().y / 2.0 + 16.0;
         ui.painter().galley(text_center - galley.size() / 2.0, galley, gray);
-        if let Some(extension) = self.extension {
-            let place = Rect::from_center_size(pos2(area.center().x, below + 14.0), vec2(240.0, 28.0));
-            if ui.put(place, egui::Button::new(crate::lang::tr(extension.button)).min_size(place.size())).clicked()
-                && let Err(error) = open::that_detached(extension.address)
-            {
-                self.error(error.to_string());
-            }
-        }
+        self.media_offers(ui, pos2(area.center().x, below));
     }
 
     pub fn loading(&self) -> bool {

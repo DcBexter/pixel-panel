@@ -1,4 +1,5 @@
-//! Video and sound. The system plays them: Media Foundation in Windows, libmpv in Linux. This gets the pictures of a
+//! Video and sound. The system plays them: Media Foundation in Windows, libmpv in Linux. In Windows libmpv can be
+//! loaded for what the system cannot play. This gets the pictures of a
 //! video in the size they are shown in and puts them on the canvas.
 use crate::lang::{mark, tf, tr};
 use crate::ui::with_spoken_name;
@@ -80,19 +81,54 @@ fn extension_for(path: &Path) -> Option<Extension> {
     }
 }
 
+/// Something that plays a file.
+trait Engine {
+    fn error(&self) -> Option<String>;
+    fn size(&self) -> Option<(u32, u32)>;
+    /// The picture that is due now as RGBA; None while the one before is still right.
+    fn frame(&self, size: [usize; 2], always: bool) -> Option<Vec<u8>>;
+    fn position(&self) -> f64;
+    /// 0 as long as it is not known.
+    fn duration(&self) -> f64;
+    fn seek(&self, seconds: f64);
+    fn paused(&self) -> bool;
+    fn pause(&self, on: bool);
+    fn ended(&self) -> bool;
+    fn set_volume(&self, volume: f32);
+}
+
+type Open = fn(&Path) -> Result<Box<dyn Engine>, Option<String>>;
+
+/// One after the other, until one can play the file.
+const ENGINES: &[Open] = &[
+    #[cfg(windows)]
+    system::open,
+    mpv::open,
+];
+
 /// A file that is playing.
 pub struct Player {
     pub path: PathBuf,
-    engine: os::Engine,
+    engine: Box<dyn Engine>,
+    /// the place in `ENGINES` of the one to try when this cannot play the file
+    next: usize,
     texture: Option<egui::TextureHandle>,
 }
 
 impl Player {
     /// An error without a text means that the system lacks the parts for it.
-    fn open(path: &Path, volume: f32) -> Result<Self, Option<String>> {
-        let engine = os::Engine::open(path)?;
-        engine.set_volume(volume);
-        Ok(Self { path: path.to_path_buf(), engine, texture: None })
+    fn open(path: &Path, volume: f32, first: usize) -> Result<Self, Option<String>> {
+        let mut told = None;
+        for (index, open) in ENGINES.iter().enumerate().skip(first) {
+            match open(path) {
+                Ok(engine) => {
+                    engine.set_volume(volume);
+                    return Ok(Self { path: path.to_path_buf(), engine, next: index + 1, texture: None });
+                }
+                Err(error) => told = told.or(error),
+            }
+        }
+        Err(told)
     }
 
     pub fn ended(&self) -> bool {
@@ -140,7 +176,7 @@ impl App {
     pub fn show_media(&mut self, path: &Path) {
         self.reset();
         self.error = None;
-        match Player::open(path, self.conf.volume) {
+        match Player::open(path, self.conf.volume, 0) {
             Ok(player) => {
                 self.player = Some(player);
                 if self.screenshot.is_none() {
@@ -152,6 +188,7 @@ impl App {
                 let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
                 self.error = Some(format!("{}\n{error}", path.display()));
                 self.extension = cfg!(windows).then_some(FEATURES);
+                self.unplayable = cfg!(windows);
             }
         }
     }
@@ -179,11 +216,23 @@ impl App {
         }
         let Some(player) = &self.player else { return };
         if let Some(mut error) = player.engine.error() {
-            self.extension = extension_for(&player.path).filter(|_| cfg!(windows));
+            let (path, last) = (player.path.clone(), player.next == ENGINES.len());
+            match Player::open(&path, self.conf.volume, player.next) {
+                Ok(player) => {
+                    self.player = Some(player);
+                    self.ctx.request_repaint();
+                    return;
+                }
+                Err(Some(other)) => error = other,
+                Err(None) => {}
+            }
+            // the last one plays nearly everything, so then something is wrong with the file
+            self.unplayable = !last;
+            self.extension = extension_for(&path).filter(|_| !last);
             if let Some(extension) = self.extension {
                 error = tf("Windows needs an extension from the Microsoft Store for this file: {}", &[&extension.name]);
             }
-            self.error = Some(format!("{}\n{error}", player.path.display()));
+            self.error = Some(format!("{}\n{error}", path.display()));
             self.player = None;
         } else if self.in_thumbs {
             player.pause(true);
@@ -191,6 +240,38 @@ impl App {
             // now and then in a pause too: the picture of a new position comes late
             let still = player.engine.paused() || player.ended();
             self.ctx.request_repaint_after(Duration::from_millis(if still { 200 } else { 10 }));
+        }
+    }
+
+    /// Loads the free library and plays the file with it.
+    fn get_free_player(&mut self) {
+        self.run_in_background(tr("Downloading libmpv …"), || {
+            let done = free::install();
+            Box::new(|app| match done {
+                Ok(()) => app.go_to(app.position),
+                Err(error) => app.error(error),
+            })
+        });
+    }
+
+    /// The ways out when a file cannot be played, below the message.
+    pub fn media_offers(&mut self, ui: &mut egui::Ui, top: egui::Pos2) {
+        if !self.unplayable {
+            return;
+        }
+        let place = |row: f32| Rect::from_center_size(top + vec2(0.0, 40.0 + row * 36.0), vec2(280.0, 28.0));
+        let text = tr("The free libmpv of the mpv project plays nearly every file.");
+        let gray = Color32::from_gray(150);
+        ui.painter().text(top + vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), gray);
+        let free = egui::RichText::new(tr("Download for free (53 MB)")).color(Color32::WHITE);
+        if ui.put(place(0.0), egui::Button::new(free).fill(crate::ui::BLUE)).clicked() {
+            self.get_free_player();
+        }
+        if let Some(extension) = self.extension
+            && ui.put(place(1.0), egui::Button::new(tr(extension.button))).clicked()
+            && let Err(error) = open::that_detached(extension.address)
+        {
+            self.error(error.to_string());
         }
     }
 
@@ -258,7 +339,7 @@ impl App {
 }
 
 #[cfg(windows)]
-mod os {
+mod system {
     use super::{Path, tr};
     use std::sync::OnceLock;
     use windows::Win32::Foundation::{RECT, S_OK};
@@ -307,9 +388,13 @@ mod os {
         images: IWICImagingFactory,
     }
 
+    pub fn open(path: &Path) -> Result<Box<dyn super::Engine>, Option<String>> {
+        Ok(Box::new(Engine::new(path)?))
+    }
+
     impl Engine {
         /// An error without a text means that the system lacks the parts for it.
-        pub fn open(path: &Path) -> Result<Self, Option<String>> {
+        fn new(path: &Path) -> Result<Self, Option<String>> {
             let library = library().ok_or(None)?;
             // SAFETY: the interfaces are used as the documentation says, all on the thread of the window
             let make = || unsafe {
@@ -334,21 +419,23 @@ mod os {
             };
             make().map_err(|error| Some(error.message()))
         }
+    }
 
-        pub fn error(&self) -> Option<String> {
+    impl super::Engine for Engine {
+        fn error(&self) -> Option<String> {
             let error = unsafe { self.engine.GetError() }.ok()?;
             let why = unsafe { error.GetExtendedErrorCode() }.err().map_or(String::new(), |error| error.message());
             Some(format!("{}\n{why}", tr("Windows cannot play this file.")).trim().to_string())
         }
 
-        pub fn size(&self) -> Option<(u32, u32)> {
+        fn size(&self) -> Option<(u32, u32)> {
             let (mut width, mut height) = (0, 0);
             unsafe { self.engine.GetNativeVideoSize(Some(&mut width), Some(&mut height)) }.ok()?;
             Some((width, height))
         }
 
         /// The picture that is due now as RGBA; None while the one before is still right.
-        pub fn frame(&self, [width, height]: [usize; 2], always: bool) -> Option<Vec<u8>> {
+        fn frame(&self, [width, height]: [usize; 2], always: bool) -> Option<Vec<u8>> {
             // SAFETY: the time is written before it returns, and the buffer has the size that the call is told
             unsafe {
                 let mut time = 0;
@@ -370,32 +457,32 @@ mod os {
             }
         }
 
-        pub fn position(&self) -> f64 {
+        fn position(&self) -> f64 {
             unsafe { self.engine.GetCurrentTime() }
         }
 
         /// 0 as long as it is not known.
-        pub fn duration(&self) -> f64 {
+        fn duration(&self) -> f64 {
             Some(unsafe { self.engine.GetDuration() }).filter(|length| length.is_finite()).unwrap_or(0.0)
         }
 
-        pub fn seek(&self, seconds: f64) {
+        fn seek(&self, seconds: f64) {
             let _ = unsafe { self.engine.SetCurrentTime(seconds) };
         }
 
-        pub fn paused(&self) -> bool {
+        fn paused(&self) -> bool {
             unsafe { self.engine.IsPaused() }.as_bool()
         }
 
-        pub fn pause(&self, on: bool) {
+        fn pause(&self, on: bool) {
             let _ = unsafe { if on { self.engine.Pause() } else { self.engine.Play() } };
         }
 
-        pub fn ended(&self) -> bool {
+        fn ended(&self) -> bool {
             unsafe { self.engine.IsEnded() }.as_bool()
         }
 
-        pub fn set_volume(&self, volume: f32) {
+        fn set_volume(&self, volume: f32) {
             let _ = unsafe { self.engine.SetVolume(volume.clamp(0.0, 1.0) as f64) };
         }
     }
@@ -407,12 +494,53 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
-mod os {
-    use super::Path;
+/// The free library that plays what Windows cannot. It is loaded only when the person asks for it.
+mod free {
+    use super::{Path, PathBuf, tr};
+
+    const ADDRESS: &str =
+        "https://github.com/mpv-player/mpv/releases/download/v0.42.0/libmpv-v0.42.0-x86_64-w64-mingw32-lgpl.zip";
+    const CHECKSUM: &str = "sha256:8e5f77430efc53ef175804ba6618527e3af0448a0dcabf04d3cc72659d1a6fce";
+
+    pub fn folder() -> PathBuf {
+        crate::conf::settings_dir().join("libmpv-0.42.0")
+    }
+
+    pub fn install() -> Result<(), String> {
+        let data = crate::update::download(ADDRESS, 15)?;
+        if !crate::update::checksum_matches(&data, CHECKSUM) {
+            return Err(tr("The file loaded is damaged. Nothing was changed.").into());
+        }
+        unpack(&data, &folder()).map_err(|error| error.to_string())
+    }
+
+    /// In a folder beside it first, so that half a library is never taken for a whole one.
+    fn unpack(data: &[u8], to: &Path) -> std::io::Result<()> {
+        let above = to.parent().unwrap_or(to);
+        std::fs::create_dir_all(above)?;
+        let new = tempfile::tempdir_in(above)?;
+        let archive = new.path().join("libmpv.zip");
+        std::fs::write(&archive, data)?;
+        // part of Windows since 10
+        let mut tar = std::process::Command::new(r"C:\Windows\System32\tar.exe");
+        tar.arg("-xf").arg(&archive).arg("-C").arg(new.path()).args(["libmpv-2.dll", "LICENSE.LGPL"]);
+        // no black window
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut tar, 0x0800_0000);
+        let output = tar.output()?;
+        if !output.status.success() {
+            return Err(std::io::Error::other(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        }
+        std::fs::remove_file(archive)?;
+        let _ = std::fs::remove_dir_all(to);
+        std::fs::rename(new.path(), to)
+    }
+}
+
+mod mpv {
+    use super::{Path, PathBuf};
     use std::cell::RefCell;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
-    use std::os::unix::ffi::OsStrExt;
     use std::ptr::{null, null_mut};
     use std::sync::OnceLock;
 
@@ -455,34 +583,49 @@ mod os {
         error: c_int,
     }
 
+    /// The library, once it is there; it can come while the program runs.
     fn mpv() -> Option<&'static Mpv> {
-        static MPV: OnceLock<Option<Mpv>> = OnceLock::new();
-        MPV.get_or_init(|| {
-            ["libmpv.so.2", "libmpv.so.1"].iter().find_map(|name| {
-                // SAFETY: the names and types are those of the header files
-                unsafe {
-                    let library = libloading::Library::new(*name).ok()?;
-                    Some(Mpv {
-                        create: *library.get(b"mpv_create").ok()?,
-                        set_option: *library.get(b"mpv_set_option_string").ok()?,
-                        initialize: *library.get(b"mpv_initialize").ok()?,
-                        command: *library.get(b"mpv_command").ok()?,
-                        get: *library.get(b"mpv_get_property_string").ok()?,
-                        set: *library.get(b"mpv_set_property_string").ok()?,
-                        free: *library.get(b"mpv_free").ok()?,
-                        wait_event: *library.get(b"mpv_wait_event").ok()?,
-                        error_string: *library.get(b"mpv_error_string").ok()?,
-                        destroy: *library.get(b"mpv_terminate_destroy").ok()?,
-                        render_create: *library.get(b"mpv_render_context_create").ok()?,
-                        render_update: *library.get(b"mpv_render_context_update").ok()?,
-                        render: *library.get(b"mpv_render_context_render").ok()?,
-                        render_free: *library.get(b"mpv_render_context_free").ok()?,
-                        _library: library,
-                    })
-                }
-            })
+        static MPV: OnceLock<Mpv> = OnceLock::new();
+        if let Some(mpv) = MPV.get() {
+            return Some(mpv);
+        }
+        let mpv = load()?;
+        Some(MPV.get_or_init(|| mpv))
+    }
+
+    fn load() -> Option<Mpv> {
+        let names = if cfg!(windows) {
+            [super::free::folder().join("libmpv-2.dll")].to_vec()
+        } else {
+            ["libmpv.so.2", "libmpv.so.1"].map(PathBuf::from).to_vec()
+        };
+        names.iter().find_map(|name| {
+            // SAFETY: the names and types are those of the header files
+            unsafe {
+                let library = libloading::Library::new(name).ok()?;
+                Some(Mpv {
+                    create: *library.get(b"mpv_create").ok()?,
+                    set_option: *library.get(b"mpv_set_option_string").ok()?,
+                    initialize: *library.get(b"mpv_initialize").ok()?,
+                    command: *library.get(b"mpv_command").ok()?,
+                    get: *library.get(b"mpv_get_property_string").ok()?,
+                    set: *library.get(b"mpv_set_property_string").ok()?,
+                    free: *library.get(b"mpv_free").ok()?,
+                    wait_event: *library.get(b"mpv_wait_event").ok()?,
+                    error_string: *library.get(b"mpv_error_string").ok()?,
+                    destroy: *library.get(b"mpv_terminate_destroy").ok()?,
+                    render_create: *library.get(b"mpv_render_context_create").ok()?,
+                    render_update: *library.get(b"mpv_render_context_update").ok()?,
+                    render: *library.get(b"mpv_render_context_render").ok()?,
+                    render_free: *library.get(b"mpv_render_context_free").ok()?,
+                    _library: library,
+                })
+            }
         })
-        .as_ref()
+    }
+
+    pub fn open(path: &Path) -> Result<Box<dyn super::Engine>, Option<String>> {
+        Ok(Box::new(Engine::new(path)?))
     }
 
     pub struct Engine {
@@ -494,7 +637,7 @@ mod os {
 
     impl Engine {
         /// An error without a text means that the system lacks the parts for it.
-        pub fn open(path: &Path) -> Result<Self, Option<String>> {
+        fn new(path: &Path) -> Result<Self, Option<String>> {
             let mpv = mpv().ok_or(None)?;
             // SAFETY: all texts end with 0 and live during the calls; what is made here is given back in `drop`
             unsafe {
@@ -521,7 +664,8 @@ mod os {
                 let how = [Param { kind: 1, data: c"sw".as_ptr().cast() }, Param { kind: 0, data: null() }];
                 let made = (mpv.render_create)(&mut player.renderer, handle, how.as_ptr());
                 player.check(made)?;
-                let file = CString::new(path.as_os_str().as_bytes()).map_err(|error| Some(error.to_string()))?;
+                let file =
+                    CString::new(path.as_os_str().as_encoded_bytes()).map_err(|error| Some(error.to_string()))?;
                 let command = [c"loadfile".as_ptr(), file.as_ptr(), null()];
                 player.check((mpv.command)(handle, command.as_ptr()))?;
                 Ok(player)
@@ -561,7 +705,14 @@ mod os {
             }
         }
 
-        pub fn error(&self) -> Option<String> {
+        /// How far to the right a telephone wants its video turned, in degrees.
+        fn turned(&self) -> u32 {
+            self.number(c"current-tracks/video/demux-rotation") as u32
+        }
+    }
+
+    impl super::Engine for Engine {
+        fn error(&self) -> Option<String> {
             const NOTHING: c_int = 0;
             const END_FILE: c_int = 7;
             const BECAUSE_OF_ERROR: c_int = 4;
@@ -582,19 +733,14 @@ mod os {
             self.error.borrow().clone()
         }
 
-        pub fn size(&self) -> Option<(u32, u32)> {
+        fn size(&self) -> Option<(u32, u32)> {
             let size = |name| Some(self.number(name) as u32).filter(|&side| side > 0);
             let (width, height) = (size(c"dwidth")?, size(c"dheight")?);
             Some(if self.turned() % 180 == 90 { (height, width) } else { (width, height) })
         }
 
-        /// How far to the right a telephone wants its video turned, in degrees.
-        fn turned(&self) -> u32 {
-            self.number(c"current-tracks/video/demux-rotation") as u32
-        }
-
         /// The picture that is due now as RGBA; None while the one before is still right.
-        pub fn frame(&self, [width, height]: [usize; 2], always: bool) -> Option<Vec<u8>> {
+        fn frame(&self, [width, height]: [usize; 2], always: bool) -> Option<Vec<u8>> {
             const NEW_FRAME: u64 = 1;
             let turned = self.turned();
             let (width, height) = if turned % 180 == 90 { (height, width) } else { (width, height) };
@@ -628,32 +774,32 @@ mod os {
             }
         }
 
-        pub fn position(&self) -> f64 {
+        fn position(&self) -> f64 {
             self.number(c"time-pos")
         }
 
         /// 0 as long as it is not known.
-        pub fn duration(&self) -> f64 {
+        fn duration(&self) -> f64 {
             self.number(c"duration")
         }
 
-        pub fn seek(&self, seconds: f64) {
+        fn seek(&self, seconds: f64) {
             self.set(c"time-pos", &seconds.to_string());
         }
 
-        pub fn paused(&self) -> bool {
+        fn paused(&self) -> bool {
             self.get(c"pause").as_deref() == Some("yes")
         }
 
-        pub fn pause(&self, on: bool) {
+        fn pause(&self, on: bool) {
             self.set(c"pause", if on { "yes" } else { "no" });
         }
 
-        pub fn ended(&self) -> bool {
+        fn ended(&self) -> bool {
             self.get(c"eof-reached").as_deref() == Some("yes")
         }
 
-        pub fn set_volume(&self, volume: f32) {
+        fn set_volume(&self, volume: f32) {
             self.set(c"volume", &(volume.clamp(0.0, 1.0) * 100.0).to_string());
         }
     }
@@ -686,15 +832,12 @@ mod tests {
     /// Plays a sound that is made here, up to its end. Servers have no parts for it, and that has to be told.
     #[test]
     fn a_sound_plays_to_its_end() {
+        let _one = crate::tests::one_player();
         let dir = tempfile::tempdir().unwrap();
         // letters that mean something in an address
         let path = dir.path().join("50% ä #1.wav");
-        let mut wav =
-            b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0"
-                .to_vec();
-        wav.resize(wav.len() + 8000, 128);
-        std::fs::write(&path, wav).unwrap();
-        let player = match Player::open(&path, 0.0) {
+        std::fs::write(&path, crate::tests::silence()).unwrap();
+        let player = match Player::open(&path, 0.0, 0) {
             Ok(player) => player,
             Err(error) => return assert_eq!(error, None),
         };
@@ -709,6 +852,25 @@ mod tests {
         }
         drop(player);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// In Windows this needs the library in the folder of the settings; without it nothing is said.
+    #[test]
+    fn the_free_library_plays_a_sound() {
+        let _one = crate::tests::one_player();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ä #1.wav");
+        std::fs::write(&path, crate::tests::silence()).unwrap();
+        let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
+            Ok(player) => player,
+            Err(error) => return assert_eq!(error, None),
+        };
+        let start = Instant::now();
+        while !player.ended() {
+            assert_eq!(player.engine.error(), None);
+            assert!(start.elapsed() < Duration::from_secs(20), "it does not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -733,10 +895,11 @@ mod tests {
 
     #[test]
     fn a_file_that_is_no_video_is_told() {
+        let _one = crate::tests::one_player();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.mp4");
         std::fs::write(&path, "nothing").unwrap();
-        let Ok(player) = Player::open(&path, 0.0) else { return };
+        let Ok(player) = Player::open(&path, 0.0, 0) else { return };
         let start = Instant::now();
         while player.engine.error().is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "no error");
