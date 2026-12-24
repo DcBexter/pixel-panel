@@ -3,9 +3,9 @@
   "extends": ["github>DcBexter/.github:rust"],
   "packageRules": [
     {
-      "description": "Pixel Panel bekommt die eigenen Bibliotheken zuerst, die übrigen Programme einen Tag später",
+      "description": "Pixel Panel bekommt die eigenen Bausteine zuerst, die übrigen Programme einen Tag später",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["DcBexter/egui-app-update", "DcBexter/egui-look"],
+      "matchPackageNames": ["DcBexter/rust-bausteine"],
       "minimumReleaseAge": "0 days"
     }
   ]

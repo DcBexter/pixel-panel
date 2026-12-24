@@ -27,4 +27,4 @@ Für Bilder der Oberfläche: `pixel-panel --screenshot bild.png`.
 
 `release.yml` testet, baut, installiert und entfernt jedes Paket (Windows, Ubuntu, Debian, Fedora, openSUSE) und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet macht der Workflow dasselbe ohne Veröffentlichung, sinnvoll nach Änderungen an `packaging/`: `gh workflow run release.yml --ref <Branch>`.
 
-Neue Versionen der eigenen Bibliotheken ([egui-app-update](https://github.com/DcBexter/egui-app-update), [egui-look](https://github.com/DcBexter/egui-look)) bringt Renovate herein. Passt die Schnittstelle noch, erhöht es die Version des Programms gleich mit und merged nach grünen Prüfungen. Die Neuerungen kommen dann aus dem Release der Bibliothek.
+Neue Versionen der gemeinsamen Teile ([rust-bausteine](https://github.com/DcBexter/rust-bausteine)) bringt Renovate herein. Passt die Schnittstelle noch, erhöht es die Version des Programms gleich mit und merged nach grünen Prüfungen. Die Neuerungen kommen dann aus deren Release.
