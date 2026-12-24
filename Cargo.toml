@@ -37,7 +37,6 @@ trash = "5"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
-    "Foundation_Collections",
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",
