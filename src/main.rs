@@ -232,6 +232,43 @@ fn main() {
         std::process::exit(code);
     }
     let conf = if args.screenshot.is_some() { Conf { window_rect: None, maximized: false, ..conf } } else { conf };
+    let mut options = eframe::NativeOptions { viewport: viewport(&conf, &args), ..Default::default() };
+    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
+    if cfg!(windows)
+        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+    {
+        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
+    }
+    // the picture loads while the window opens
+    let (tx, rx) = channel();
+    if let [file] = &args.files[..]
+        && file.is_file()
+        && !media::is_media(file)
+    {
+        load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
+    }
+    let run = eframe::run_native(
+        sys::NAME,
+        options,
+        Box::new(move |creation| {
+            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
+            let problem = problem.filter(|_| app.screenshot.is_none());
+            report_problem(&mut app, problem);
+            Ok(Box::new(app))
+        }),
+    );
+    if let Err(error) = run {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(sys::NAME)
+            .set_description(error.to_string())
+            .show();
+        std::process::exit(1);
+    }
+}
+
+/// The window as the command line and the settings ask for it.
+fn viewport(conf: &Conf, args: &cli::Args) -> egui::ViewportBuilder {
     let mut port = egui::ViewportBuilder::default()
         .with_title(sys::NAME)
         .with_app_id("pixel-panel")
@@ -256,46 +293,20 @@ fn main() {
             port = port.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions { viewport: port, ..Default::default() };
-    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
-    if cfg!(windows)
-        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
-    {
-        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
-    }
-    // the picture loads while the window opens
-    let (tx, rx) = channel();
-    if let [file] = &args.files[..]
-        && file.is_file()
-        && !media::is_media(file)
-    {
-        load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
-    }
-    let run = eframe::run_native(
-        sys::NAME,
-        options,
-        Box::new(move |creation| {
-            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
-            match problem.filter(|_| app.screenshot.is_none()) {
-                Some(Problem::Damaged { kept }) => {
-                    app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
-                }
-                Some(Problem::Unreadable(error)) => app.error(tf(
-                    "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
-                    &[&error],
-                )),
-                None => {}
-            }
-            Ok(Box::new(app))
-        }),
-    );
-    if let Err(error) = run {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title(sys::NAME)
-            .set_description(error.to_string())
-            .show();
-        std::process::exit(1);
+    port
+}
+
+/// Tells the person what could not be read from the settings file.
+fn report_problem(app: &mut App, problem: Option<Problem>) {
+    match problem {
+        Some(Problem::Damaged { kept }) => {
+            app.error(tf("The settings were damaged. The old file is now here: {}", &[&kept.display()]));
+        }
+        Some(Problem::Unreadable(error)) => app.error(tf(
+            "The settings cannot be read. The defaults apply until the next start, changes are not saved: {}",
+            &[&error],
+        )),
+        None => {}
     }
 }
 
