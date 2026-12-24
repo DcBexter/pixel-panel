@@ -840,6 +840,14 @@ mod tests {
         assert!(!crate::img::is_picture(Path::new("a.mp4")));
     }
 
+    /// Only missing parts may end a test early. Past the capture of the tests, or a green one would hide it.
+    fn skipped(error: Option<String>) {
+        use std::io::Write;
+        assert_eq!(error, None);
+        let name = std::thread::current().name().unwrap_or_default().to_string();
+        let _ = writeln!(std::io::stderr(), "{name}: nothing checked, {NEEDED} or libmpv is missing");
+    }
+
     /// Plays a sound that is made here, up to its end. Servers have no parts for it, and that has to be told.
     #[test]
     fn a_sound_plays_to_its_end() {
@@ -850,7 +858,7 @@ mod tests {
         std::fs::write(&path, crate::tests::silence()).unwrap();
         let player = match Player::open(&path, 0.0, 0) {
             Ok(player) => player,
-            Err(error) => return assert_eq!(error, None),
+            Err(error) => return skipped(error),
         };
         let start = Instant::now();
         while !player.ended() && player.engine.error().is_none() {
@@ -865,7 +873,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// In Windows this needs the library in the folder of the settings; without it nothing is said.
+    /// In Windows this needs the library in the folder of the settings; without it the test says so.
     #[test]
     fn the_free_library_plays_a_sound() {
         let _one = crate::tests::one_player();
@@ -874,7 +882,7 @@ mod tests {
         std::fs::write(&path, crate::tests::silence()).unwrap();
         let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
             Ok(player) => player,
-            Err(error) => return assert_eq!(error, None),
+            Err(error) => return skipped(error),
         };
         let start = Instant::now();
         while !player.ended() {
@@ -902,7 +910,7 @@ mod tests {
             std::fs::write(&path, text).unwrap();
             let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
                 Ok(player) => player,
-                Err(error) => return assert_eq!(error, None),
+                Err(error) => return skipped(error),
             };
             let start = Instant::now();
             while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
@@ -938,7 +946,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.mp4");
         std::fs::write(&path, "nothing").unwrap();
-        let Ok(player) = Player::open(&path, 0.0, 0) else { return };
+        let player = match Player::open(&path, 0.0, 0) {
+            Ok(player) => player,
+            Err(error) => return skipped(error),
+        };
         let start = Instant::now();
         while player.engine.error().is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "no error");
