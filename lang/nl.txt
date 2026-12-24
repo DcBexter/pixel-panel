@@ -228,6 +228,7 @@ Name contains=Naam bevat
 Nearest pixel (no smoothing)=Dichtstbijzijnde pixel (geen vloeiend maken)
 Negative=Negatief
 New colour=Nieuwe kleur
+New in {}=Nieuw in {}
 New name=Nieuwe naam
 New picture=Nieuwe afbeelding
 New picture …=Nieuwe afbeelding …

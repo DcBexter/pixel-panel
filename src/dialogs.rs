@@ -2247,9 +2247,9 @@ impl Dialog for Settings {
                         tr("Size of the toolbar"),
                     );
                 });
-                let mut on = !config.update_off;
+                let mut on = !config.update.off;
                 if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
-                    config.update_off = !on;
+                    config.update.off = !on;
                 }
                 ui.add_space(6.0);
                 ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());

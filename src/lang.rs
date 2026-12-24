@@ -127,7 +127,7 @@ pub const fn mark(english: &'static str) -> &'static str {
 pub mod tests {
     use super::*;
 
-    /// Every text given to `tr`, `tf` and `mark` in the source.
+    /// Every text given to `tr`, `tf` and `mark` in the source, and those of the windows for updates.
     fn keys() -> Vec<String> {
         let mut keys = Vec::new();
         for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
@@ -145,6 +145,7 @@ pub mod tests {
                 }
             }
         }
+        keys.extend(egui_app_update::TEXTS.iter().map(|(english, _)| english.to_string()));
         keys.sort_by_key(|key| key.to_lowercase());
         keys.dedup();
         keys

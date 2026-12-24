@@ -507,8 +507,8 @@ mod free {
     }
 
     pub fn install() -> Result<(), String> {
-        let data = crate::update::download(ADDRESS, 15)?;
-        if !crate::update::checksum_matches(&data, CHECKSUM) {
+        let data = egui_app_update::download(&crate::update::PROGRAM, ADDRESS, 15)?;
+        if !egui_app_update::checksum_matches(&data, CHECKSUM) {
             return Err(tr("The file loaded is damaged. Nothing was changed.").into());
         }
         unpack(&data, &folder()).map_err(|error| error.to_string())

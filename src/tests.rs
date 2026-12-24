@@ -360,12 +360,16 @@ fn every_dialog_in_every_language() {
                 continue;
             }
             rig.app().run(command);
-            assert!(rig.app().dialog.is_some(), "{command:?}");
+            assert!(rig.app().dialog.is_some() || rig.app().update.is_open(), "{command:?}");
             rig.h.run_steps(2);
             // every field has a name for programs that read the screen aloud
             assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new(), "{command:?}");
             rig.app().close_dialog();
+            if rig.app().update.is_open() {
+                rig.h.key_press(Key::Escape);
+            }
             rig.h.step();
+            assert!(!rig.app().update.is_open());
         }
     }
     lang::set_language("en");

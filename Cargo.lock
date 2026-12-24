@@ -1114,6 +1114,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-app-update"
+version = "0.1.0"
+source = "git+https://github.com/DcBexter/egui-app-update?tag=v0.1.0#86bb41b2d6009b1ec12f96898b47ba6ef7ca7d94"
+dependencies = [
+ "egui",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "egui-phosphor"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3457,12 +3470,13 @@ dependencies = [
 
 [[package]]
 name = "pixel-panel"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "ab_glyph",
  "chrono",
  "color_quant 2.0.0",
  "eframe",
+ "egui-app-update",
  "egui-phosphor",
  "egui_kittest",
  "fast_image_resize",
@@ -3478,11 +3492,9 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "tiff",
  "trash",
- "ureq",
  "windows",
  "windows-core",
  "windows-sys 0.101.0",
