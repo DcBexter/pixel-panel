@@ -731,17 +731,18 @@ fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
     use egui_kittest::kittest::Queryable;
     let mut rig = Rig::new(3);
     let files = std::mem::take(&mut rig.app().files);
-    for (command, before, after) in [(Command::Info, "1/1", "1/3"), (Command::Slideshow, "p1.png", "p3.png")] {
+    // the place is in the status bar too
+    for (command, text, times) in [(Command::Info, "1/3", 2), (Command::Slideshow, "p3.png", 1)] {
         let (tx, rx) = channel();
         rig.app().files = files[..1].to_vec();
         rig.app().list_rx = Some((files[0].clone(), rx));
         rig.app().run(command);
         rig.h.run_steps(2);
-        let shows = |rig: &Rig, text: &str| rig.h.query_all_by_label_contains(text).count() > 0;
-        assert!(shows(&rig, before) && !shows(&rig, after), "{command:?}");
+        let count = |rig: &Rig| rig.h.query_all_by_label_contains(text).count();
+        assert_eq!(count(&rig), 0, "{command:?}");
         tx.send(files.clone()).unwrap();
         rig.h.run_steps(3);
-        assert!(shows(&rig, after), "{command:?}");
+        assert_eq!(count(&rig), times, "{command:?}");
         rig.app().close_dialog();
         rig.h.step();
     }
