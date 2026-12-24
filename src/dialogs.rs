@@ -891,8 +891,7 @@ impl Dialog for Join {
                     let result = files
                         .iter()
                         .try_for_each(|file| {
-                            cli::load_all_pages(img::load(file, 0, rotate)?, rotate)
-                                .map(|pages| all_pages.extend(pages))
+                            img::all_pages(&img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages))
                         })
                         .and_then(|()| img::save(&all_pages, &to, &opt, None));
                     Box::new(move |app| match result {

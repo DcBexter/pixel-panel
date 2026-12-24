@@ -903,8 +903,10 @@ impl App {
         let (frames, path) = (self.frames.clone(), to.clone());
         self.run_in_background(tr("Saving …"), move || {
             // the other pages of the file must not get lost
-            let result = if doc.pages > 1 && matches!(img::ending(&path).as_str(), "tif" | "tiff") {
-                cli::load_all_pages((*doc).clone(), false).and_then(|mut all| {
+            let result = if let Err(error) = doc.check_whole(&path) {
+                Err(error)
+            } else if doc.pages > 1 && img::is_tiff(&path) {
+                img::all_pages(&doc, false).and_then(|mut all| {
                     all[doc.page] = frames[0].clone();
                     img::save(&all, &path, &options, None)
                 })
@@ -1453,7 +1455,7 @@ impl App {
             let (frames, rotate) = (self.frames.clone(), self.conf.rotate_exif);
             self.run_in_background(tr("Saving …"), move || {
                 let name = doc.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let all = if frames.len() > 1 { Ok(frames) } else { cli::load_all_pages((*doc).clone(), rotate) };
+                let all = if frames.len() > 1 { Ok(frames) } else { img::all_pages(&doc, rotate) };
                 let result = all.and_then(|all| {
                     all.into_iter().enumerate().try_for_each(|(index, frame)| {
                         img::save(

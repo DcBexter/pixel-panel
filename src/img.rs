@@ -7,8 +7,9 @@ use image::{
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -57,6 +58,23 @@ pub struct Doc {
     pub modified: Option<SystemTime>,
     pub exif: Option<Vec<u8>>,
     pub load_ms: u32,
+    /// the animation goes on in the file, but no more of it fits into the memory
+    pub cut_off: bool,
+}
+
+impl Doc {
+    /// Fails when a file with this name would get an animation without its end.
+    pub fn check_whole(&self, to: &Path) -> Result<(), String> {
+        if self.cut_off && can_hold_several(to) {
+            return Err(tr("The animation is too long to be saved as a whole.").into());
+        }
+        Ok(())
+    }
+}
+
+/// The formats that are written with all pages or frames.
+pub fn can_hold_several(path: &Path) -> bool {
+    is_tiff(path) || ending(path) == "gif"
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -96,9 +114,44 @@ pub fn is_picture(path: &Path) -> bool {
 }
 
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
+    load_up_to(LIMIT, path, page, rotate)
+}
+
+/// All pages of a file with several, or the frames of an animation.
+pub fn all_pages(doc: &Doc, rotate: bool) -> Result<crate::Frames, String> {
+    map_pages(doc, rotate, |_, img, millis| Ok((img, millis)))
+}
+
+/// Works on each page of a file with several, or on each frame of an animation. The results come in their order.
+pub fn map_pages<T: Send>(
+    doc: &Doc,
+    rotate: bool,
+    work: impl Fn(usize, Arc<RgbaImage>, u32) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    if doc.pages < 2 {
+        return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
+    }
+    let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
+    let page = |index| {
+        let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
+        work(index, img, millis)
+    };
+    // several at once, but no more than half a gigabyte of them
+    let at_once = ((512 << 20) / doc.frames[0].0.len().max(1)).clamp(1, rayon::current_num_threads());
+    let mut results = Vec::new();
+    for first in (0..doc.pages).step_by(at_once) {
+        let some: Result<Vec<T>, String> =
+            (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect();
+        results.append(&mut some?);
+    }
+    Ok(results)
+}
+
+/// `budget`: an animation ends when its frames take more bytes; 0 reads only the first one.
+fn load_up_to(budget: u64, path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     let start = Instant::now();
     let data = std::fs::read(path).map_err(|error| error.to_string())?;
-    let mut doc = decode(&data, path, page, rotate)?;
+    let mut doc = decode_up_to(budget, &data, path, page, rotate)?;
     doc.bytes = data.len() as u64;
     doc.modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
     doc.load_ms = start.elapsed().as_millis() as u32;
@@ -106,6 +159,10 @@ pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
 }
 
 pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
+    decode_up_to(LIMIT, data, path, page, rotate)
+}
+
+fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     let mut doc = Doc {
         path: path.to_path_buf(),
         frames: Vec::new(),
@@ -117,6 +174,7 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
         modified: None,
         exif: None,
         load_ms: 0,
+        cut_off: false,
     };
     if data.starts_with(b"%PDF") || ending(path) == "pdf" {
         let (picture, page, pages) = pdf_page(data, page)?;
@@ -135,29 +193,36 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     let format = format
         .or_else(|| ImageFormat::from_path(path).ok())
         .ok_or_else(|| tr("This file is no picture the program knows.").to_string())?;
-    doc.format = match format {
-        ImageFormat::Jpeg => "JPEG".into(),
-        ImageFormat::WebP => "WebP".into(),
-        other_format => format!("{other_format:?}").to_uppercase(),
-    };
-    let text = |error: image::ImageError| error.to_string();
-    if let Some(frames) = animation(data, format).map_err(text)? {
-        doc.pages = 1;
-        doc.frames = frames;
+    doc.format = format_name(format);
+    if let Some((frames, cut_off)) = animation(data, format, budget).map_err(|error| error.to_string())? {
+        (doc.frames, doc.cut_off) = (frames, cut_off);
         return Ok(doc);
     }
-    let mut patched = Vec::new();
-    let mut bytes = data;
     if format == ImageFormat::Tiff {
         let page_offsets = tiff_page_offsets(data);
         doc.pages = page_offsets.len().max(1);
         doc.page = page.min(doc.pages - 1);
         if doc.page > 0 {
-            patched = with_page_first(data, page_offsets[doc.page]);
-            bytes = &patched;
+            decode_still(TiffPage::new(data, page_offsets[doc.page]), format, &mut doc, rotate)?;
+            return Ok(doc);
         }
     }
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    decode_still(Cursor::new(data), format, &mut doc, rotate)?;
+    Ok(doc)
+}
+
+fn format_name(format: ImageFormat) -> String {
+    match format {
+        ImageFormat::Jpeg => "JPEG".into(),
+        ImageFormat::WebP => "WebP".into(),
+        other_format => format!("{other_format:?}").to_uppercase(),
+    }
+}
+
+/// Reads a picture that stands still into `doc`.
+fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc, rotate: bool) -> Result<(), String> {
+    let text = |error: image::ImageError| error.to_string();
+    let mut reader = ImageReader::with_format(source, format);
     let mut limits = image::Limits::no_limits();
     limits.max_alloc = Some(LIMIT);
     reader.limits(limits);
@@ -169,7 +234,6 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
     let icc = decoder.icc_profile().ok().flatten();
     let turn = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(text)?;
-    drop(patched);
     if let Some(turn) = turn.filter(|_| rotate) {
         img.apply_orientation(turn);
         if let Some(exif) = &mut doc.exif {
@@ -184,7 +248,40 @@ pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc
         to_srgb(&mut img, &icc);
     }
     doc.frames.push((Arc::new(img), 0));
-    Ok(doc)
+    Ok(())
+}
+
+/// What the beginning of a file tells about the picture, without reading its pixels.
+pub struct Header {
+    pub format: String,
+    pub size: (u32, u32),
+    pub bpp: u32,
+    pub bytes: u64,
+}
+
+/// None for files with several pictures, for damaged ones and for those of plugins: they have to be read.
+pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
+    let open = || Some(std::io::BufReader::new(std::fs::File::open(path).ok()?));
+    let format = ImageReader::new(open()?).with_guessed_format().ok()?.format()?;
+    let several = match format {
+        ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Qoi => false,
+        ImageFormat::Png => png::PngDecoder::new(open()?).ok()?.is_apng().ok()?,
+        ImageFormat::WebP => webp::WebPDecoder::new(open()?).ok()?.has_animation(),
+        _ => true,
+    };
+    if several {
+        return None;
+    }
+    let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    check_size(width, height).ok()?;
+    let on_its_side = rotate && decoder.orientation().is_ok_and(|turn| turn.to_exif() > 4);
+    Some(Header {
+        format: format_name(format),
+        size: if on_its_side { (height, width) } else { (width, height) },
+        bpp: decoder.original_color_type().bits_per_pixel() as u32,
+        bytes: std::fs::metadata(path).ok()?.len(),
+    })
 }
 
 /// A page of a PDF with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture,
@@ -224,8 +321,8 @@ fn check_decoder_size<D: ImageDecoder>(decoder: D) -> image::ImageResult<D> {
     check_size(width, height).map(|()| decoder)
 }
 
-/// The frames of an animated file, None for a picture that stands still.
-fn animation(data: &[u8], format: ImageFormat) -> image::ImageResult<Option<crate::Frames>> {
+/// The frames of an animated file, None for a picture that stands still. True: the file has more than `budget` lets in.
+fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResult<Option<(crate::Frames, bool)>> {
     let cursor = Cursor::new(data);
     let frames = match format {
         ImageFormat::Gif => check_decoder_size(gif::GifDecoder::new(cursor)?)?.into_frames(),
@@ -247,6 +344,9 @@ fn animation(data: &[u8], format: ImageFormat) -> image::ImageResult<Option<crat
     };
     let (mut list, mut size) = (Vec::new(), 0);
     for frame in frames {
+        if size > budget {
+            return Ok(Some((list, true)));
+        }
         let frame = match frame {
             Ok(frame) => frame,
             // a damaged end still leaves the frames before
@@ -259,11 +359,8 @@ fn animation(data: &[u8], format: ImageFormat) -> image::ImageResult<Option<crat
         size += img.len() as u64;
         // browsers show 0 and 10 ms as 100 ms, and files are made for that
         list.push((Arc::new(img), if millis <= 10 { 100 } else { millis }));
-        if size > LIMIT {
-            break;
-        }
     }
-    Ok(Some(list).filter(|list| !list.is_empty()))
+    Ok(Some((list, false)).filter(|(list, _)| !list.is_empty()))
 }
 
 /// Converts to the colours of the screen when the file brings another profile.
@@ -311,16 +408,51 @@ fn tiff_page_offsets(data: &[u8]) -> Vec<u64> {
     pages
 }
 
-/// The file with another page as its first one, which is the one decoders read.
-fn with_page_first(data: &[u8], page_offset: u64) -> Vec<u8> {
-    let mut copy = data.to_vec();
-    let little = copy.starts_with(b"II");
-    let (at, len) = if read_number(&copy, 2, 2, little) == Some(43) { (8, 8) } else { (4, 4) };
-    for i in 0..len {
-        let shift = if little { i } else { len - 1 - i };
-        copy[at + i] = (page_offset >> (8 * shift)) as u8;
+/// A TIFF file with another page as its first one, which is the one decoders read. Only the head is a copy.
+struct TiffPage<'a> {
+    head: Vec<u8>,
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> TiffPage<'a> {
+    fn new(data: &'a [u8], page_offset: u64) -> Self {
+        let little = data.starts_with(b"II");
+        let (at, len) = if read_number(data, 2, 2, little) == Some(43) { (8, 8) } else { (4, 4) };
+        let offset = if little {
+            page_offset.to_le_bytes()[..len].to_vec()
+        } else {
+            page_offset.to_be_bytes()[8 - len..].to_vec()
+        };
+        Self { head: [&data[..at], &offset].concat(), data, at: 0 }
     }
-    copy
+}
+
+impl BufRead for TiffPage<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Ok(self.head.get(self.at..).filter(|rest| !rest.is_empty()).or(self.data.get(self.at..)).unwrap_or_default())
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.at += amount;
+    }
+}
+
+impl Read for TiffPage<'_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.fill_buf()?.read(out)?;
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+impl Seek for TiffPage<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        let mut place = Cursor::new(self.data);
+        place.set_position(self.at as u64);
+        self.at = place.seek(to)? as usize;
+        Ok(self.at as u64)
+    }
 }
 
 pub fn is_opaque(img: &RgbaImage) -> bool {
@@ -368,6 +500,10 @@ pub enum JpegTurn {
     Half,
     FlipH,
     FlipV,
+}
+
+pub fn is_tiff(path: &Path) -> bool {
+    matches!(ending(path).as_str(), "tif" | "tiff")
 }
 
 pub fn is_jpeg(path: &Path) -> bool {
@@ -491,9 +627,9 @@ pub fn encode(
     let solid = is_opaque(img);
     let raw = || {
         if solid {
-            (rgb_on_white(img), ExtendedColorType::Rgb8)
+            (Cow::Owned(rgb_on_white(img)), ExtendedColorType::Rgb8)
         } else {
-            (img.as_raw().clone(), ExtendedColorType::Rgba8)
+            (Cow::Borrowed(img.as_raw().as_slice()), ExtendedColorType::Rgba8)
         }
     };
     let exif = exif.filter(|_| opt.keep_exif).map(<[u8]>::to_vec);
@@ -563,8 +699,10 @@ fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Resul
 }
 
 fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
-    let (width, height) = frames[0].0.dimensions();
-    let (Ok(width), Ok(height)) = (u16::try_from(width), u16::try_from(height)) else {
+    // the pages of a file can have different sizes
+    let most = |side: fn(&RgbaImage) -> u32| frames.iter().map(|(img, _)| side(img)).max().unwrap_or(0);
+    let (Ok(width), Ok(height)) = (u16::try_from(most(RgbaImage::width)), u16::try_from(most(RgbaImage::height)))
+    else {
         return Err("a GIF can be 65535 × 65535 pixels at most".into());
     };
     // where a frame can be seen through, the one before it must be gone
@@ -678,7 +816,7 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     {
         return Ok(r);
     }
-    let doc = load(path, 0, rotate)?;
+    let doc = load_up_to(0, path, 0, rotate)?;
     let img = &doc.frames[0].0;
     Ok((crate::ops::shrink(img, side), img.dimensions()))
 }
@@ -799,6 +937,22 @@ mod tests {
         let doc =
             decode(&encode(&same, "gif", &SaveOptions::default(), None).unwrap(), Path::new("x.gif"), 0, true).unwrap();
         assert_eq!((doc.frames.len(), doc.frames[1].1), (3, 70));
+        // pages of different sizes all fit into the GIF
+        let doc = decode(&encode(&pages, "gif", &SaveOptions::default(), None).unwrap(), Path::new("x.gif"), 0, true);
+        assert_eq!(doc.unwrap().frames[2].0.dimensions(), (30, 31));
+    }
+
+    #[test]
+    fn a_long_animation_is_not_replaced_by_its_beginning() {
+        let frames: Vec<_> = (0..5).map(|_| (Arc::new(sample(12, 12)), 70)).collect();
+        let data = encode(&frames, "gif", &SaveOptions::default(), None).unwrap();
+        // room for two frames
+        let doc = decode_up_to(12 * 12 * 4 + 1, &data, Path::new("x.gif"), 0, true).unwrap();
+        assert_eq!((doc.frames.len(), doc.cut_off), (2, true));
+        assert!(doc.check_whole(Path::new("x.gif")).is_err() && doc.check_whole(Path::new("x.jpg")).is_ok());
+        let whole = decode(&data, Path::new("x.gif"), 0, true).unwrap();
+        assert!(whole.frames.len() == 5 && whole.check_whole(Path::new("x.gif")).is_ok());
+        assert_eq!(decode_up_to(0, &data, Path::new("x.gif"), 0, true).unwrap().frames.len(), 1);
     }
 
     #[test]

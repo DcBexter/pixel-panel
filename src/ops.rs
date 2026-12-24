@@ -6,6 +6,7 @@ use image::{Rgba, RgbaImage, imageops};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// left, top, width, height in pixels
 pub type Rect = [u32; 4];
@@ -335,7 +336,7 @@ impl Op {
             Op::Half => imageops::rotate180_in_place(img),
             Op::FlipH => imageops::flip_horizontal_in_place(img),
             Op::FlipV => imageops::flip_vertical_in_place(img),
-            Op::Turn { degrees, back } => *img = rotate_by_degrees(img, *degrees, *back),
+            Op::Turn { degrees, back } => *img = rotate_by_degrees(img, *degrees, *back)?,
             Op::Resize(settings) => {
                 let (width, height) = settings.target(img.width(), img.height());
                 if (width, height) != img.dimensions() {
@@ -380,7 +381,7 @@ impl Op {
             }
             Op::Text(text) => write_text(img, text)?,
             Op::Overlay { file, corner, at, percent } => {
-                let mut overlay_image = (*crate::img::load(file, 0, true)?.frames[0].0).clone();
+                let mut overlay_image = Arc::unwrap_or_clone(crate::img::load(file, 0, true)?.frames.swap_remove(0).0);
                 for_each_pixel(&mut overlay_image, |[r, g, b, a]| [r, g, b, (a as u32 * *percent as u32 / 100) as u8]);
                 let [x, y] = place_in_corner(img.dimensions(), overlay_image.dimensions(), *corner, *at);
                 imageops::overlay(img, &overlay_image, x as i64, y as i64);
@@ -1164,12 +1165,13 @@ fn box_mean(patch: &RgbaImage, (x, y): (i32, i32), margin: i32, (x0, y0): (i32, 
 }
 
 /// Turns to the right by any angle. The picture gets larger so that nothing is cut off.
-fn rotate_by_degrees(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> RgbaImage {
+fn rotate_by_degrees(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> Result<RgbaImage, String> {
     let (sin, cos) = degrees.to_radians().sin_cos();
     let (width, height) = (img.width() as f32, img.height() as f32);
     let size = |value: f32| (value - 0.01).ceil().clamp(1.0, 60_000.0) as u32;
     let (new_width, new_height) =
         (size(width * cos.abs() + height * sin.abs()), size(width * sin.abs() + height * cos.abs()));
+    check_size(new_width, new_height)?;
     let mut rotated = RgbaImage::new(new_width, new_height);
     let get = |x: f32, y: f32| {
         if x < 0.0 || y < 0.0 || x >= width || y >= height { back } else { img.get_pixel(x as u32, y as u32).0 }
@@ -1193,7 +1195,7 @@ fn rotate_by_degrees(img: &RgbaImage, degrees: f32, back: [u8; 4]) -> RgbaImage 
             });
         }
     });
-    rotated
+    Ok(rotated)
 }
 
 /// What is inside a border that has the colour of the first pixel.

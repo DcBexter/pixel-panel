@@ -260,6 +260,14 @@ mod os {
         if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
     }
 
+    /// In bytes.
+    pub fn free_memory() -> Option<u64> {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: the structure tells its own size
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+    }
+
     pub fn print_file(file: &Path) -> Result<(), String> {
         let path = to_wide(&file.display().to_string());
         let status = unsafe {
@@ -526,6 +534,13 @@ mod os {
         // the picture for the dark look came later and is missing in older versions
         let _ = set("picture-uri-dark", &uri);
         Ok(())
+    }
+
+    /// In bytes.
+    pub fn free_memory() -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+        Some(line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()? * 1024)
     }
 
     pub fn print_file(file: &Path) -> Result<(), String> {

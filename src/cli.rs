@@ -1,7 +1,7 @@
 //! The command line: `/convert=…` or `--convert=…`. What needs no window is done here.
 use crate::batch::{self, FileFacts, fill_pattern};
 use crate::img::{self, SaveOptions};
-use crate::lang::tf;
+use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
 use image::RgbaImage;
 use rayon::prelude::*;
@@ -16,6 +16,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /slideshow=folder or list.txt  /closeslideshow
 /filelist=list.txt  /file=name  /page=N
 /convert=pattern     save as; the ending gives the format, e.g. /convert=D:\\out\\*.png
+                     replaces files that are there; TIFF keeps all pages
                      * and $N name, ### number, $W $H size, $D folder, $T(%Y-%m-%d) date
 /resize=(w,h)  /resize=(50p,50p)  /resize_long=N  /resize_short=N  /aspectratio  /resample
 /crop=(x,y,w,h,corner)  /canvas=(left,top,right,bottom)  /autocrop
@@ -60,8 +61,8 @@ pub struct Args {
     pub silent: bool,
     pub exit: bool,
     pub help: bool,
-    pub register: Option<bool>,
     pub version: bool,
+    pub register: Option<bool>,
     pub defaults: bool,
     pub updated: bool,
     pub screenshot: Option<PathBuf>,
@@ -99,8 +100,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let bad = || format!("{arg}?");
         let text = || value.clone().ok_or_else(bad);
         let num = || value.as_deref().and_then(|value| value.parse::<f32>().ok()).ok_or_else(bad);
-        match name.to_lowercase().as_str() {
         let side = || num().and_then(|length| if length >= 1.0 { Ok(length) } else { Err(bad()) });
+        match name.to_lowercase().as_str() {
             "fs" | "one_fs" => parsed.fullscreen = true,
             "thumbs" => parsed.thumbs = true,
             "title" => parsed.title = Some(text()?),
@@ -155,10 +156,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "noresample" => nearest = true,
             "crop" => {
                 let [x, y, width, height, corner] = parse_numbers(&text()?).ok_or_else(bad)?;
-                parsed.ops.push(Op::CropAt {
                 if width < 1.0 || height < 1.0 {
                     return Err(bad());
                 }
+                parsed.ops.push(Op::CropAt {
                     size: [width as u32, height as u32],
                     at: [x as i32, y as i32],
                     corner: corner as u8,
@@ -209,8 +210,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "cmdexit" | "killmesoftly" => parsed.exit = true,
             "one" => {}
             "?" | "help" => parsed.help = true,
-            "register" => parsed.register = Some(true),
             "version" => parsed.version = true,
+            "register" => parsed.register = Some(true),
             "unregister" => parsed.register = Some(false),
             "defaults" => parsed.defaults = true,
             "updated" => parsed.updated = true,
@@ -236,12 +237,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(parsed)
 }
 
-/// "(first,file,file…)": adds the files and returns the first.
 /// "/home/me/a.jpg" or "/a.jpg", but not "/convert=/home/me/*.jpg"
 fn is_path(arg: &str) -> bool {
     Path::new(arg).exists() || arg.split('=').next().unwrap_or(arg)[1..].contains('/')
 }
 
+/// "(first,file,file…)": adds the files and returns the first.
 fn first_and_files(files: &mut Vec<PathBuf>, value: &str) -> String {
     let parts = split_list(value);
     files.extend(parts[1..].iter().flat_map(|file| expand_wildcards(Path::new(file))));
@@ -330,11 +331,11 @@ impl Args {
             println!("{HELP}");
             return Some(0);
         }
-        if let Some(enabled) = self.register {
         if self.version {
             println!("Pixel Panel {}", env!("CARGO_PKG_VERSION"));
             return Some(0);
         }
+        if let Some(enabled) = self.register {
             return Some(exit_code(
                 self.silent,
                 if enabled { crate::sys::register() } else { crate::sys::unregister() },
@@ -351,6 +352,9 @@ impl Args {
             .iter()
             .flat_map(|file| if file.is_dir() { crate::list_folder(file) } else { vec![file.clone()] })
             .collect();
+        if files.is_empty() && !self.exit {
+            return Some(exit_code(self.silent, Err(tr("No picture was found.").into())));
+        }
         let sources = files.iter().map(|file| batch::same_file(file)).collect();
         let job = Job { rotate, sources, count: files.len(), written: Mutex::default() };
         let (mut code, found) = self.run_all(&files, &job);
@@ -376,9 +380,13 @@ impl Args {
             let Some(to) = to else { continue };
             let mut pages = Vec::new();
             if append && to.exists() {
-                pages = img::load(to, 0, false).and_then(|doc| load_all_pages(doc, false))?;
+                pages = img::load(to, 0, false).and_then(|doc| img::all_pages(&doc, false))?;
             }
             pages.append(&mut collected);
+            if pages.is_empty() {
+                // each picture that could not be read has been told
+                return Ok(1);
+            }
             code = code.max(exit_code(self.silent, img::save(&pages, to, &self.save_options, None)) * 2);
         }
         Ok(code)
@@ -404,32 +412,51 @@ impl Args {
             );
             return (code, all);
         }
+        let only_info = self.info.is_some()
+            && self.ops.is_empty()
+            && self.convert.is_none()
+            && self.extract.is_none()
+            && self.multitif.is_none()
+            && self.append.is_none();
         let run = |(index, file): (usize, &PathBuf)| {
+            if let Some(header) = only_info.then_some(file).and_then(|file| img::read_header(file, job.rotate)) {
+                return Ok(Collected { infos: describe_picture(file, &header, 1), ..Default::default() });
+            }
             let doc =
                 img::load(file, self.page, job.rotate).map_err(|error| (1, format!("{}: {error}", file.display())))?;
             self.run_one(index, doc, job).map_err(|error| (2, error))
         };
         // all at once, but what they have to say comes in the order of the files
-        let results: Vec<_> = files.par_iter().enumerate().with_max_len(1).map(run).collect();
-        results.into_iter().for_each(take);
+        let size = if only_info { files.len().max(1) } else { batch::group_size(files) };
+        for (group, some) in files.chunks(size).enumerate() {
+            let numbered = some.par_iter().enumerate().with_max_len(1);
+            let results: Vec<_> = numbered.map(|(place, file)| run((group * size + place, file))).collect();
+            results.into_iter().for_each(&mut take);
+        }
         (code, all)
     }
 
     /// Everything that is asked for one picture; `i` is its place in the list.
     fn run_one(&self, index: usize, mut doc: img::Doc, job: &Job) -> Result<Collected, String> {
         let mut found = Collected::default();
-        batch::apply_ops(&mut doc, &self.ops)?;
+        batch::apply_ops(&mut doc.frames, &self.ops)?;
         if let Some(pattern) = &self.convert {
             self.convert_to(pattern, index, &doc, job)?;
         }
         if self.info.is_some() {
-            found.infos = describe_picture(&doc);
+            let header = img::Header {
+                format: doc.format.clone(),
+                size: doc.frames[0].0.dimensions(),
+                bpp: doc.bpp,
+                bytes: doc.bytes,
+            };
+            found.infos = describe_picture(&doc.path, &header, doc.pages.max(doc.frames.len()));
         }
         if let Some((dir, end)) = &self.extract {
-            self.extract_to(dir, end, &doc, job.rotate)?;
+            self.extract_to(dir, end, &doc, job)?;
         }
         if self.multitif.is_some() || self.append.is_some() {
-            found.pages = load_all_pages(doc, job.rotate)?;
+            found.pages = batch::frames_for("all.tif".as_ref(), &doc, &self.ops, job.rotate)?;
         }
         Ok(found)
     }
@@ -439,31 +466,32 @@ impl Args {
         if to.extension().is_none() {
             to.set_extension("png");
         }
-        // a.png must not become a.jpg when that one is still to be converted itself
-        let id = batch::same_file(&to);
-        let is_source = id != batch::same_file(&doc.path) && job.sources.contains(&id);
-        // a.png and a.gif would both become a.jpg
-        if is_source || !job.written.lock().unwrap().insert(id) {
-            return Err(tf("There is already a file with the name {}.", &[&to.display()]));
-        }
+        job.claim(&to, &doc.path)?;
         if let Some(dir) = to.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         }
-        img::save(&doc.frames, &to, &self.save_options, doc.exif.as_deref())
+        // a page that was asked for goes alone
+        let frames = if self.page > 0 {
+            doc.check_whole(&to).map(|()| doc.frames.clone())
+        } else {
+            batch::frames_for(&to, doc, &self.ops, job.rotate)
+        };
+        img::save(&frames?, &to, &self.save_options, doc.exif.as_deref())
     }
 
-    fn extract_to(&self, dir: &Path, end: &str, doc: &img::Doc, rotate: bool) -> Result<(), String> {
+    fn extract_to(&self, dir: &Path, end: &str, doc: &img::Doc, job: &Job) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
-        for page in 0..doc.pages.max(doc.frames.len()) {
-            let frame = if doc.pages > 1 {
-                img::load(&doc.path, page, rotate)?.frames[0].clone()
-            } else {
-                doc.frames[page].clone()
-            };
-            img::save(&[frame], &dir.join(format!("{stem}_{:03}.{end}", page + 1)), &self.save_options, None)?;
-        }
-        Ok(())
+        // the changes are made already to what is in `doc`, but not to pages that are still to be read
+        let ops = if doc.pages > 1 { &self.ops[..] } else { &[] };
+        let write = |page, img, millis| {
+            let to = dir.join(format!("{stem}_{:03}.{end}", page + 1));
+            job.claim(&to, &doc.path)?;
+            let mut frames = vec![(img, millis)];
+            batch::apply_ops(&mut frames, ops)?;
+            img::save(&frames, &to, &self.save_options, None)
+        };
+        img::map_pages(doc, job.rotate, write).map(|_| ())
     }
 }
 
@@ -475,6 +503,20 @@ struct Job {
     written: Mutex<HashSet<PathBuf>>,
 }
 
+impl Job {
+    /// Keeps a name for the picture made from `source`. Fails when another picture of this run has it.
+    fn claim(&self, to: &Path, source: &Path) -> Result<(), String> {
+        let id = batch::same_file(to);
+        // a.png must not become a.jpg when that one is still to be converted itself
+        let is_source = id != batch::same_file(source) && self.sources.contains(&id);
+        // a.png and a.gif would both become a.jpg
+        if is_source || !self.written.lock().unwrap().insert(id) {
+            return Err(tf("There is already a file with the name {}.", &[&to.display()]));
+        }
+        Ok(())
+    }
+}
+
 /// What is collected from the pictures before it is written.
 #[derive(Default)]
 struct Collected {
@@ -482,15 +524,11 @@ struct Collected {
     infos: String,
 }
 
-fn describe_picture(doc: &img::Doc) -> String {
-    let (width, height) = doc.frames[0].0.dimensions();
-    let pages = doc.pages.max(doc.frames.len());
+fn describe_picture(path: &Path, header: &img::Header, pages: usize) -> String {
+    let img::Header { format, size: (width, height), bpp, bytes } = header;
     format!(
-        "[{}]\nFormat = {}\nSize = {width} x {height}, {} BPP\nPages = {pages}\nBytes = {}\n\n",
-        doc.path.display(),
-        doc.format,
-        doc.bpp,
-        doc.bytes
+        "[{}]\nFormat = {format}\nSize = {width} x {height}, {bpp} BPP\nPages = {pages}\nBytes = {bytes}\n\n",
+        path.display()
     )
 }
 
@@ -504,23 +542,19 @@ fn exit_code(silent: bool, result: Result<(), String>) -> i32 {
     0
 }
 
-/// All pages of a file with several.
-pub fn load_all_pages(doc: img::Doc, rotate: bool) -> Result<crate::Frames, String> {
-    if doc.pages < 2 {
-        return Ok(doc.frames);
-    }
-    (0..doc.pages).map(|page| Ok(img::load(&doc.path, page, rotate)?.frames.swap_remove(0))).collect()
-}
-
 pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<RgbaImage, String> {
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
         .map(|file| {
-            Ok((*img::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?.frames[0].0)
-                .clone())
+            let mut doc = img::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?;
+            Ok(Arc::unwrap_or_clone(doc.frames.swap_remove(0).0))
         })
         .collect();
-    crate::ops::panorama(&list?, down).ok_or_else(|| "0".into())
+    let list = list?;
+    if list.is_empty() {
+        return Err(tr("No picture was found.").into());
+    }
+    crate::ops::panorama(&list, down).ok_or_else(|| tr("The picture would be too large.").into())
 }
 
 /// A picture that is in no file yet.
@@ -536,6 +570,7 @@ pub fn doc_without_file(picture: RgbaImage, name: &str) -> img::Doc {
         modified: None,
         exif: None,
         load_ms: 0,
+        cut_off: false,
     }
 }
 
@@ -617,9 +652,37 @@ mod tests {
         // two pictures with one new name: the second is told and not lost without a word
         let code = run([both.to_vec(), vec!["--silent".into(), opt("convert", format!("{folder}/same.bmp"))]].concat());
         assert_eq!((code, at("same.bmp").exists()), (Some(2), true));
+        // two files with one name do not take the pages from each other, and each page gets the changes
+        for folder in ["one", "two"] {
+            std::fs::create_dir(at(folder)).unwrap();
+            std::fs::copy(at("m.tif"), at(folder).join("m.tif")).unwrap();
+        }
+        let page = |name: &str, page| img::load(&at(name), page, true).unwrap();
+        let one = at("one/m.tif").display().to_string();
+        let extract = opt("extract", format!("({folder}/y,png)"));
+        let twice = vec![one.clone(), at("two/m.tif").display().to_string(), "--silent".into(), extract];
+        assert_eq!(run(twice), Some(2));
+        let half = "--resize=(50p,50p)".to_string();
+        assert_eq!(run(vec![one.clone(), half.clone(), opt("extract", format!("({folder}/z,png)"))]), Some(0));
+        assert_eq!(page("z/m_002.png", 0).frames[0].0.dimensions(), (20, 10));
+        // a file with pages keeps them all when it is written over itself, or only the one that was asked for
+        assert_eq!(run(vec![one.clone(), half, opt("convert", format!("{folder}/one/*.tif"))]), Some(0));
+        assert_eq!((page("one/m.tif", 1).pages, page("one/m.tif", 1).frames[0].0.dimensions()), (3, (20, 10)));
+        assert_eq!(run(vec![one, "--page=2".into(), opt("convert", format!("{folder}/second.tif"))]), Some(0));
+        assert_eq!((page("second.tif", 0).pages, page("second.tif", 0).frames[0].0.dimensions()), (1, (20, 10)));
+        // nothing found is no success
+        let none = at("*.xyz").display().to_string();
+        assert_eq!(run(vec![none, "--silent".into(), opt("convert", format!("{folder}/w/*.jpg"))]), Some(1));
         // the order stays that of the files
         run([both.to_vec(), vec![opt("info", format!("{folder}/order.txt"))]].concat());
         let text = std::fs::read_to_string(at("order.txt")).unwrap();
         assert!(text.find("a.png").unwrap() < text.find("a.jpg").unwrap());
+        // what is read from the beginning of a file is what reading all of it tells
+        for file in ["a.png", "a.jpg", "same.bmp"] {
+            let (header, doc) = (img::read_header(&at(file), true).unwrap(), page(file, 0));
+            let size = doc.frames[0].0.dimensions();
+            assert_eq!((header.format, header.size, header.bpp, header.bytes), (doc.format, size, doc.bpp, doc.bytes));
+        }
+        assert!(img::read_header(&at("m.tif"), true).is_none());
     }
 }
