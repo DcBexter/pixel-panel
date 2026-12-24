@@ -84,7 +84,7 @@ fn parse_numbers<const N: usize>(value: &str) -> Option<[f32; N]> {
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut parsed = Args { save_options: SaveOptions { ..Default::default() }, ..Default::default() };
+    let mut parsed = Args::default();
     let mut colors = Colors::NONE;
     let (mut aspect, mut nearest) = (false, false);
     let mut args = args.into_iter();
