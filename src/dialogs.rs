@@ -206,9 +206,7 @@ impl Dialog for Rename {
                 if to == self.path {
                     return false;
                 }
-                // another spelling of the same name is no other file
-                let same = to.to_string_lossy().to_lowercase() == self.path.to_string_lossy().to_lowercase();
-                if to.exists() && !same {
+                if batch::is_taken(&to, &self.path) {
                     app.error(tf("There is already a file with the name {}.", &[&new_name]));
                     return true;
                 }

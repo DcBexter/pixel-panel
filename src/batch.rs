@@ -328,6 +328,15 @@ pub fn same_file(path: &Path) -> PathBuf {
     if cfg!(windows) { full.to_string_lossy().to_lowercase().into() } else { full }
 }
 
+/// Another file has the name `to` already. `file` itself can have it in another spelling.
+pub fn is_taken(to: &Path, file: &Path) -> bool {
+    let real = |path| std::fs::canonicalize(path).ok();
+    // Windows keeps some letters apart which are the same in lower case, such as ẞ and ß. The real path alone would not
+    // do: that of a link is the file it leads to.
+    let same = same_file(to) == same_file(file) && (!cfg!(windows) || real(to) == real(file));
+    !same && to.exists()
+}
+
 impl Batch {
     /// The new name of a file.
     pub fn target(&self, path: &Path, doc: Option<&Doc>, size: (u32, u32), index: usize, count: usize) -> PathBuf {
@@ -517,7 +526,7 @@ fn chains(files: &[PathBuf], wanted: &[Option<PathBuf>]) -> Vec<Vec<usize>> {
 
 /// Gives a file its new name, unless another one has it. `now` is where the file is at the moment.
 fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
-    let result = if to.exists() && same_file(&to) != same_file(file) {
+    let result = if is_taken(&to, now) {
         Err(tf("There is already a file with the name {}.", &[&to.display()]))
     } else {
         std::fs::create_dir_all(to.parent().unwrap_or(Path::new("")))
@@ -706,6 +715,27 @@ mod tests {
             assert_eq!(std::fs::read(back).unwrap(), b"a");
             assert!(!aside.exists() && std::fs::read(&taken).unwrap() == b"b");
         }
+    }
+
+    #[test]
+    fn a_name_is_taken_by_another_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // the second is the sign for Kelvin, a file of its own on every system
+        let [small, kelvin, large] = ["k.png", "\u{212a}.png", "K.png"].map(|name| dir.path().join(name));
+        std::fs::write(&small, "k").unwrap();
+        assert!(!is_taken(&kelvin, &small) && !is_taken(&large, &small), "free, or the same file on Windows");
+        std::fs::write(&kelvin, "kelvin").unwrap();
+        assert!(rename(&small, &small, kelvin.clone()).is_err());
+        assert_eq!(std::fs::read(&kelvin).unwrap(), b"kelvin");
+        #[cfg(not(windows))]
+        {
+            std::fs::write(&large, "large").unwrap();
+            assert!(is_taken(&large, &small));
+            std::fs::remove_file(&large).unwrap();
+        }
+        rename(&small, &small, large.clone()).unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert!(names.contains(&"K.png".into()) && !names.contains(&"k.png".into()), "{names:?}");
     }
 
     #[test]

@@ -578,6 +578,37 @@ fn moving_asks_before_unsaved_changes_are_lost() {
 }
 
 #[test]
+fn renaming_replaces_no_other_file() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let mut picture = rig.file("p1.png");
+    // the sign for Kelvin is a k in lower case, but a letter of its own in the name of a file
+    for (new, taken) in [("k", false), ("K", cfg!(not(windows))), ("\u{212a}", true)] {
+        let to = rig.file(&format!("{new}.png"));
+        if taken {
+            std::fs::write(&to, "other").unwrap();
+        }
+        rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
+        rig.h.run_steps(2);
+        rig.h.event(egui::Event::Text(new.into()));
+        rig.h.run_steps(2);
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").click();
+        rig.h.run_steps(2);
+        assert_eq!((rig.app().message.is_some(), rig.app().dialog.is_some()), (taken, taken), "{new}");
+        if taken {
+            assert_eq!(std::fs::read(&to).unwrap(), b"other");
+        } else {
+            picture = to;
+        }
+        assert_eq!(rig.app().files, [picture.clone()]);
+        rig.app().message = None;
+        rig.app().close_dialog();
+        rig.h.step();
+    }
+}
+
+#[test]
 fn an_empty_or_slashed_name_gets_a_message_and_keeps_the_window() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
