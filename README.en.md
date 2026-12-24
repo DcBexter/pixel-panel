@@ -44,11 +44,11 @@ View pictures, PDFs, videos and music, draw on pictures, crop, improve and conve
 
 **Formats:** JPG, PNG, GIF, WebP, BMP, TIFF (also multi-page), ICO, TGA, QOI and PNM. Open only: DDS, EXR, HDR, Farbfeld, PDF, SVG with the bundled plugin, plus videos (MP4, MOV, MKV, WebM, AVI …) and sound (MP3, M4A, FLAC, WAV …).
 
-**Command line:** `pixel-panel *.png /resize_long=1600 /convert=small\*.jpg` converts without a window. `pixel-panel --help` shows all options.
+**Command line:** `pixel-panel *.png /resize_long=1600 /convert=small/*.jpg` converts without a window. `pixel-panel --help` shows all options.
 
 ## Good to know
 
-- **Updates:** When a new version is available, a blue button appears at the top right. One click shows what is new and installs it if you wish. If it causes problems, **Help → About Pixel Panel → Another version …** takes you back to any earlier one.
+- **Updates:** When a new version is available, a window shows once after the start what is new and installs it if you wish. After that the blue button at the top right leads there. If it causes problems, **Help → About Pixel Panel → Another version …** takes you back to any earlier one.
 - **Plugins:** Further formats and effects are single files in the `Plugins` folder. [How to make your own](plugins/README.md).
 - **Video and sound** are played by the system. If Windows cannot play a file, such as a phone video in HEVC, the program offers to download the free `libmpv` from the [mpv project](https://github.com/mpv-player/mpv) (53 MB; it is then stored in the settings folder). For HEVC, AV1, VP9, MPEG-2 and Ogg a second button leads to the extension in the Microsoft Store. Linux needs `libmpv` from the package manager.
 - **Scanning** is under **File → Scan**; several pages can be saved as one TIFF file. Linux needs `scanimage` (SANE) and uses the first scanner, one page at a time.
