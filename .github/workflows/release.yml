@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   version:
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@b82d81c4f2fee2865acde25cb49039785db5a457
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
 
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
@@ -27,7 +27,7 @@ jobs:
   pakete:
     needs: version
     if: needs.version.outputs.bauen == 'true'
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@b82d81c4f2fee2865acde25cb49039785db5a457
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
     with:
       name: Pixel Panel
       programm: pixel-panel
@@ -45,7 +45,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@b82d81c4f2fee2865acde25cb49039785db5a457
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
     with:
       name: Pixel Panel
       tag: ${{ needs.version.outputs.tag }}
