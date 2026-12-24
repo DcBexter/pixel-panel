@@ -5,7 +5,7 @@ use crate::img::JpegTurn;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, Vec2, pos2, vec2};
 use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -548,11 +548,19 @@ impl App {
 
     // ---- bars ----
 
+    fn icon_size(&self) -> f32 {
+        self.conf.icon_size.clamp(12.0, 64.0)
+    }
+
+    fn tool_size(&self) -> Vec2 {
+        Vec2::splat(self.icon_size()) + vec2(12.0, 14.0)
+    }
+
     fn tool(&mut self, ui: &mut egui::Ui, sign: &str, text: &str, command: Command) {
-        let (icon_size, text) = (self.conf.icon_size.clamp(12.0, 64.0), text.trim_end_matches(" …"));
-        let tool_button = egui::Button::new(RichText::new(sign).size(icon_size))
+        let text = text.trim_end_matches(" …");
+        let tool_button = egui::Button::new(RichText::new(sign).size(self.icon_size()))
             .frame_when_inactive(false)
-            .min_size(vec2(icon_size + 12.0, icon_size + 14.0));
+            .min_size(self.tool_size());
         let response = with_spoken_name(ui.add_enabled(self.allowed(command), tool_button), text);
         let tip = self.conf.keys.text(command).map_or(text.to_string(), |shortcut| format!("{text}  ({shortcut})"));
         if response.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
@@ -561,7 +569,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().button_padding = egui::Vec2::splat(step::XS);
+        ui.spacing_mut().button_padding = Vec2::splat(step::XS);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
             self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
@@ -593,6 +601,8 @@ impl App {
         // unlike a button it would not go to the next line by itself
         if ui.available_size_before_wrap().x < WIDTH + 2.0 * step::XS {
             ui.end_row();
+            // as high as the buttons that follow, or it would stand above their middle
+            ui.allocate_space(vec2(0.0, self.tool_size().y));
         }
         ui.add_space(step::XS);
         let combo = ui.add_enabled_ui(open, |ui| {

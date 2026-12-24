@@ -482,6 +482,9 @@ fn a_narrow_window_shows_the_whole_toolbar() {
             let right = rig.h.get_by_label(name).rect().right();
             assert!(right <= width, "{name} ends at {right} of {width}");
         }
+        let middle = |name| rig.h.get_by_label(name).rect().center().y;
+        // at 430 the line breaks between the two
+        assert!(width == 430.0 || (middle("Zoom") - middle("Zoom in")).abs() < 2.0, "not in line at {width}");
     }
 }
 
