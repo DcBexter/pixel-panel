@@ -1402,6 +1402,10 @@ impl App {
     fn toggle_thumbs(&mut self) {
         if self.in_thumbs {
             self.in_thumbs = false;
+            if self.files.is_empty() {
+                // a folder was opened and no picture yet: browsing goes on in it
+                self.files.clone_from(&self.thumbs.files);
+            }
             return;
         }
         let now = self.path().map(Path::to_path_buf);

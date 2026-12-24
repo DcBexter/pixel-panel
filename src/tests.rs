@@ -707,3 +707,20 @@ fn a_list_on_its_way_is_read_again_after_renaming() {
     rig.wait(|app| app.list_rx.is_none());
     assert_eq!(rig.app().files, [first, new]);
 }
+
+#[test]
+fn browsing_goes_on_in_a_folder_that_was_opened() {
+    let mut rig = Rig::new(0);
+    for name in ["a.png", "b.png"] {
+        RgbaImage::new(20, 20).save(rig.file(name)).unwrap();
+    }
+    rig.h.step();
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_args(&cli::Args { files: vec![folder], ..Default::default() });
+    rig.wait(|app| app.thumbs.files.len() == 2);
+    rig.key(NONE, Key::T);
+    assert!(!rig.app().in_thumbs && rig.app().allowed(Command::Next));
+    rig.key(NONE, Key::Space);
+    let second = rig.file("b.png");
+    assert_eq!(rig.app().path(), Some(&*second));
+}
