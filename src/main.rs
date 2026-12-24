@@ -1567,8 +1567,8 @@ impl App {
                 // the system reports Ctrl+C and Ctrl+X like this
                 egui::Event::Copy => self.key_press(Key::C, egui::Modifiers::CTRL),
                 egui::Event::Cut => self.key_press(Key::X, egui::Modifiers::CTRL),
-                egui::Event::PasteImage(picture) => self.paste_image(&picture),
-                egui::Event::Paste(text) => self.paste_text(&text),
+                egui::Event::PasteImage(picture) if self.job.is_none() => self.paste_image(&picture),
+                egui::Event::Paste(text) if self.job.is_none() => self.paste_text(&text),
                 egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
                 _ => {}
             }
@@ -1756,11 +1756,18 @@ impl App {
     /// One frame: what happened, then the window.
     pub fn step_and_draw(&mut self, ui: &mut egui::Ui) {
         self.finish_job();
-        self.load_step();
+        // while a job runs, its result must land on the picture it started with
+        if self.job.is_none() {
+            self.load_step();
+        }
         self.keys();
-        self.dropped();
+        if self.job.is_none() {
+            self.dropped();
+        }
         self.media_step();
-        self.show_step();
+        if self.job.is_none() {
+            self.show_step();
+        }
         self.animate();
         self.draw(ui);
         self.window_title();

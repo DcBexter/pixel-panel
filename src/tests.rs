@@ -479,6 +479,22 @@ fn sorting_keeps_the_picture_shown() {
 }
 
 #[test]
+fn a_running_job_keeps_the_picture_it_started_with() {
+    let mut rig = Rig::new(2);
+    // loaded ahead, so nothing but the job holds it back
+    rig.wait(|app| app.loaded.iter().any(|loaded| loaded.0.ends_with("p2.png")));
+    rig.app().run_in_background("Working …", || {
+        std::thread::sleep(Duration::from_millis(300));
+        Box::new(|_| {})
+    });
+    let second = rig.file("p2.png");
+    rig.app().open(&second);
+    rig.h.run_steps(5);
+    assert!(rig.app().job.is_some() && rig.size() == (100, 80), "the second picture waits for the job");
+    rig.wait(|app| app.job.is_none() && app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[test]
 fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();
