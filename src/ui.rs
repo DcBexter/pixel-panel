@@ -6,11 +6,9 @@ use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
 use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, pos2, vec2};
-use egui_phosphor::regular as icon;
+use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-pub const BLUE: Color32 = Color32::from_rgb(0, 103, 192);
 
 const CTRL: u8 = 1;
 const SHIFT: u8 = 2;
@@ -185,53 +183,11 @@ pub fn key_text(command: Command) -> Option<String> {
 }
 
 pub fn style(ctx: &egui::Context, conf: &Conf) {
-    let mut fonts = egui::FontDefinitions::default();
-    // the letters of Windows itself; they also have those of all languages here
-    if cfg!(windows)
-        && let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf")
-    {
-        fonts.font_data.insert("ui".into(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui".into());
-    }
-    // for file names in letters the built-in font does not have
-    for (index, font) in ["dejavu/DejaVuSans.ttf", "noto/NotoSans-Regular.ttf"].iter().enumerate() {
-        if cfg!(target_os = "linux")
-            && let Ok(bytes) = std::fs::read(format!("/usr/share/fonts/truetype/{font}"))
-        {
-            fonts.font_data.insert(format!("more{index}"), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().push(format!("more{index}"));
-        }
-    }
-    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
-    ctx.set_fonts(fonts);
-    ctx.all_styles_mut(|egui_style| {
-        use egui::TextStyle::{Body, Button, Heading, Monospace, Small};
-        egui_style.text_styles = [(Small, 11.0), (Body, 13.5), (Button, 13.5), (Heading, 19.0)]
-            .into_iter()
-            .map(|(text_style, size)| (text_style, FontId::proportional(size)))
-            .collect();
-        egui_style.text_styles.insert(Monospace, FontId::monospace(12.5));
-        egui_style.spacing.button_padding = vec2(8.0, 4.0);
-        egui_style.spacing.item_spacing = vec2(8.0, 6.0);
-        egui_style.spacing.interact_size.y = 24.0;
-        egui_style.interaction.selectable_labels = false;
-    });
-    // what counts when the system does not say; on Linux the window library never knows
-    ctx.options_mut(|options| options.fallback_theme = egui::Theme::Light);
-    #[cfg(not(windows))]
-    {
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            if crate::sys::dark() {
-                ctx.options_mut(|options| options.fallback_theme = egui::Theme::Dark);
-                ctx.request_repaint();
-            }
-        });
-    }
-    look(ctx, conf.look);
+    look::set_up(ctx, look::Density::Compact);
+    choose_look(ctx, conf.look);
 }
 
-pub fn look(ctx: &egui::Context, look: Look) {
+pub fn choose_look(ctx: &egui::Context, look: Look) {
     ctx.set_theme(match look {
         Look::System => egui::ThemePreference::System,
         Look::Light => egui::ThemePreference::Light,
@@ -241,14 +197,21 @@ pub fn look(ctx: &egui::Context, look: Look) {
 
 /// The button Enter presses.
 pub fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
-    let button_widget =
-        egui::Button::new(RichText::new(text).color(Color32::WHITE)).fill(BLUE).min_size(vec2(96.0, 28.0));
-    // in a row of its own the text stays in the middle
-    ui.horizontal(|ui| ui.add(button_widget).clicked()).inner
+    look::main_button(ui, text).clicked()
 }
 
 pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
-    ui.add(egui::Button::new(text).min_size(vec2(80.0, 28.0))).clicked()
+    look::button(ui, text).clicked()
+}
+
+/// A button that shows a colour, with a line around it: white is not to be seen on white otherwise.
+pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+    ui.scope(|ui| {
+        // egui paints the line with the fill
+        let inactive = &mut ui.visuals_mut().widgets.inactive;
+        inactive.bg_fill = inactive.bg_stroke.color;
+        with_spoken_name(add(ui), name);
+    });
 }
 
 /// Gives a field a name for programs that read the screen aloud.
@@ -289,11 +252,12 @@ impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
         if !self.fullscreen {
             if self.conf.menu_bar {
-                let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(6, 0));
+                let frame =
+                    egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(step::XS as i8, 0));
                 egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
             }
             if self.conf.toolbar {
-                let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(2, 3));
+                let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(step::XS as i8));
                 egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
             }
             if self.paint.is_some() && !self.in_thumbs {
@@ -326,7 +290,9 @@ impl App {
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             let area = ctx.content_rect();
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            // look: a shade over the whole window
             painter.rect_filled(area, 0.0, Color32::from_black_alpha(150));
+            // look: on that shade
             painter.text(
                 area.center(),
                 Align2::CENTER_CENTER,
@@ -341,7 +307,7 @@ impl App {
     fn job_overlay(&mut self, ctx: &egui::Context) {
         if let Some(job) = self.job.as_ref().filter(|job| job.since.elapsed() > Duration::from_millis(250)) {
             let mut stop = false;
-            egui::Modal::new(egui::Id::unique("job")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("job")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(300.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -373,7 +339,8 @@ impl App {
             let place = ctx.content_rect();
             let (pivot, position) = Self::dialog_spot(dialog.at_side(), place);
             let max_size = vec2((place.width() - 40.0).max(200.0), (place.height() - 90.0).max(120.0));
-            egui::Window::new(RichText::new(&title).strong())
+            egui::Window::new(RichText::new(&title).font(look::bold(16.0))) // look: beside the cross
+                .frame(egui::Frame::window(&ctx.global_style()).inner_margin(step::M))
                 .id(egui::Id::unique(("dialog", &title)))
                 .open(&mut open)
                 .collapsible(false)
@@ -411,13 +378,13 @@ impl App {
     fn message_box(&mut self, ctx: &egui::Context) {
         if let Some((title, text)) = self.message.clone() {
             let mut close = ctx.input(|input| input.key_pressed(Key::Enter));
-            let response = egui::Modal::new(egui::Id::unique("message")).show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.heading(title);
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(text));
-                ui.add_space(8.0);
-                close |= main_button(ui, tr("OK"));
-            });
+            let response =
+                egui::Modal::new(egui::Id::unique("message")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
+                    ui.set_width(400.0);
+                    ui.heading(title);
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(text));
+                    look::buttons(ui, |ui| close |= main_button(ui, tr("OK")));
+                });
             if close || response.should_close() {
                 self.message = None;
             }
@@ -447,9 +414,7 @@ impl App {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().interact_size.y = 20.0;
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.spacing_mut().button_padding.y = 0.0;
+        look::menu_bar(ui, |ui| {
             menu(ui, tr("File"), |ui| self.menu_file(ui));
             menu(ui, tr("Edit"), |ui| self.menu_edit(ui));
             menu(ui, tr("Image"), |ui| self.menu_image(ui));
@@ -727,9 +692,9 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().button_padding = vec2(4.0, 2.0);
+        ui.spacing_mut().button_padding = egui::Vec2::splat(step::XS);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
             self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
             self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
             self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
@@ -756,21 +721,14 @@ impl App {
         let open = !self.frames.is_empty() && !self.in_thumbs;
         ui.add_enabled_ui(open, |ui| {
             let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
-            ui.add_space(4.0);
-            // a white field, so that it does not look like a button
-            let visuals = ui.visuals_mut();
-            for widget in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.open] {
-                widget.weak_bg_fill = visuals.extreme_bg_color;
-                widget.bg_stroke = visuals.widgets.noninteractive.bg_stroke;
-            }
-            ui.spacing_mut().interact_size.y = 32.0;
+            ui.add_space(step::XS);
             let combo = egui::ComboBox::from_id_salt("zoom")
                 .width(72.0)
                 .selected_text(now)
                 .height(500.0)
                 .show_ui(ui, |ui| self.zoom_menu(ui));
             with_spoken_name(combo.response, tr("Zoom"));
-            ui.add_space(4.0);
+            ui.add_space(step::XS);
         });
     }
 
@@ -793,7 +751,7 @@ impl App {
 
     fn status(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = step::XS;
             let parts = self.status_parts();
             for (index, part) in parts.iter().enumerate() {
                 if index > 0 {
@@ -874,8 +832,10 @@ impl App {
         let font = FontId::proportional(15.0);
         // readable on bright and dark pictures
         for offset in [vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
+            // look: on the picture
             ui.painter().text(top_left + offset, Align2::LEFT_TOP, &text, font.clone(), Color32::from_black_alpha(200));
         }
+        // look: on the picture
         ui.painter().text(top_left, Align2::LEFT_TOP, &text, font, Color32::from_rgb(120, 230, 120));
     }
 }

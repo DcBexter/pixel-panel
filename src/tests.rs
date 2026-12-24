@@ -402,7 +402,12 @@ fn the_look_follows_the_system() {
         assert_eq!(rig.app().ctx.theme(), theme);
     }
     let ctx = rig.app().ctx.clone();
-    ui::look(&ctx, conf::Look::Dark);
+    ui::choose_look(&ctx, conf::Look::Dark);
     rig.h.step();
     assert_eq!(ctx.theme(), egui::Theme::Dark);
+}
+
+#[test]
+fn distances_and_colours_come_from_the_shared_look() {
+    rust_bausteine::look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
 }

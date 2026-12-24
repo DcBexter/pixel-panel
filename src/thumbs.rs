@@ -4,7 +4,7 @@ use crate::{App, Command, compare_natural, img, ui};
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use egui_phosphor::regular as icon;
+use rust_bausteine::look::{icon, slider, step};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -242,7 +242,7 @@ impl App {
         self.folder_panel(ui, &mut target_folder);
         egui::CentralPanel::default().show(ui, |ui| {
             self.thumbs_bar(ui, &mut target_folder);
-            ui.add_space(2.0);
+            ui.add_space(step::XS);
             self.grid(ui);
         });
         if let Some(folder) = target_folder {
@@ -284,6 +284,7 @@ impl App {
     fn folder_panel(&mut self, ui: &mut egui::Ui, target_folder: &mut Option<PathBuf>) {
         egui::Panel::left("folders").default_size(240.0).size_range(150.0..=500.0).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+                // look: the lines of the tree
                 ui.spacing_mut().item_spacing.y = 1.0;
                 for root in crate::sys::root_folders() {
                     self.folder_row(ui, &root, 0, target_folder);
@@ -309,8 +310,8 @@ impl App {
                 self.in_thumbs = false;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let slider = egui::Slider::new(&mut self.conf.thumb_size, 80.0..=320.0).step_by(20.0).show_value(false);
-                ui::with_spoken_name(ui.add(slider), tr("Size of the thumbnails"))
+                let size = egui::Slider::new(&mut self.conf.thumb_size, 80.0..=320.0).step_by(20.0).show_value(false);
+                ui::with_spoken_name(slider(ui, size), tr("Size of the thumbnails"))
                     .on_hover_text(tr("Size of the thumbnails"));
                 let path = RichText::new(self.thumbs.folder.display().to_string()).strong();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -358,7 +359,9 @@ impl App {
         target_folder: &mut Option<PathBuf>,
     ) -> Rect {
         let line = ui.horizontal(|ui| {
+            // look: one level of the tree
             ui.add_space(depth as f32 * 14.0);
+            // look: the caret belongs to its folder
             ui.spacing_mut().item_spacing.x = 2.0;
             Self::folder_caret(ui, id, open);
             let sign = if depth == 0 { icon::HARD_DRIVE } else { icon::FOLDER };

@@ -1115,15 +1115,25 @@ dependencies = [
 
 [[package]]
 name = "egui-app-update"
-version = "0.2.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
+version = "0.3.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.0#109aa063173ce65fcf7e26cd8d776d8e47ab52b2"
 dependencies = [
  "egui",
+ "egui-look",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "egui-look"
+version = "0.3.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.0#109aa063173ce65fcf7e26cd8d776d8e47ab52b2"
+dependencies = [
+ "egui",
+ "egui-phosphor",
 ]
 
 [[package]]
@@ -3476,7 +3486,6 @@ dependencies = [
  "chrono",
  "color_quant 2.0.0",
  "eframe",
- "egui-phosphor",
  "egui_kittest",
  "fast_image_resize",
  "gif",
@@ -3968,10 +3977,11 @@ dependencies = [
 
 [[package]]
 name = "rust-bausteine"
-version = "0.2.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.2.0#97fc3135d0e08635129e8be989bb10fca672dca3"
+version = "0.3.0"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.3.0#109aa063173ce65fcf7e26cd8d776d8e47ab52b2"
 dependencies = [
  "egui-app-update",
+ "egui-look",
 ]
 
 [[package]]
