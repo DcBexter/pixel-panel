@@ -663,12 +663,19 @@ mod mpv {
                     // without a sound card the video still runs
                     (c"audio-fallback-to-null", c"yes"),
                     (c"ytdl", c"no"),
-                    // a list or a film of parts under the name of a video would open web addresses by itself
-                    (c"access-references", c"no"),
                     // it stops the program when it has to turn a picture in the memory, so that is done here
                     (c"video-rotate", c"no"),
                 ] {
                     (mpv.set_option)(handle, name.as_ptr(), value.as_ptr());
+                }
+                // a library that lacks one of these must not play: files could go online by themselves
+                for (name, value) in [
+                    // a list or a film of parts under the name of a video would open web addresses
+                    (c"access-references", c"no"),
+                    // and the description of a broadcast (SDP) a connection of its own, past the option above
+                    (c"demuxer-lavf-o", c"protocol_whitelist=file"),
+                ] {
+                    player.check((mpv.set_option)(handle, name.as_ptr(), value.as_ptr()))?;
                 }
                 player.check((mpv.initialize)(handle))?;
                 // MPV_RENDER_PARAM_API_TYPE: into the memory
@@ -900,11 +907,15 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = format!("http://{}/a.mp4", listener.local_addr().unwrap());
+        // free again after this line, for whoever listens to the broadcast
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let broadcast = "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n";
         for (name, text) in [
             ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
             ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
             ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
             ("edl.mp4", format!("# mpv EDL v0\n{address}\n")),
+            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n")),
         ] {
             let path = dir.path().join(name);
             std::fs::write(&path, text).unwrap();
@@ -917,6 +928,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(listener.accept().is_err(), "{name} opens the address");
+            assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
         }
     }
 
