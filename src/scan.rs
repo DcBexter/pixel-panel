@@ -15,7 +15,7 @@ impl App {
         });
     }
 
-    /// One picture, or the pages of a feeder; saved as TIFF they stay together. None when the person has cancelled.
+    /// One picture, or the pages of a feeder; saved as TIFF they stay together. Nothing happens when there is none.
     fn show_scanned(&mut self, pages: Vec<RgbaImage>) {
         let mut pages = pages.into_iter();
         let Some(first) = pages.next() else { return };
@@ -95,8 +95,8 @@ mod os {
                     if error.code() == WIA_S_NO_DEVICE_AVAILABLE { no_scanner() } else { error.message() }
                 },
             )?;
-            let files = (0..if names.is_null() { 0 } else { count as usize }).map(|index| names.add(index).read());
-            let files = files.collect();
+            let files: Vec<BSTR> =
+                (0..if names.is_null() { 0 } else { count as usize }).map(|index| names.add(index).read()).collect();
             CoTaskMemFree(Some(names.cast_const().cast()));
             files
         };
