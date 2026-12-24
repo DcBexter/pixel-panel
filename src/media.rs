@@ -910,7 +910,12 @@ mod tests {
         // free again after this line, for whoever listens to the broadcast
         let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let broadcast = "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n";
+        let manifest = "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT1S\" \
+            profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period><AdaptationSet mimeType=\"video/mp4\">\
+            <Representation id=\"1\" bandwidth=\"1\">";
+        let manifest_end = "</Representation></AdaptationSet></Period></MPD>";
         for (name, text) in [
+            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}")),
             ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
             ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
             ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
