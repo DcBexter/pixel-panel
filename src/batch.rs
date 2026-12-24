@@ -540,13 +540,11 @@ mod tests {
             ("$N $Wx$H #", "sea side 640x480 7".into()),
             ("100$$ $q $", "100$ $q $".into()),
             ("$T(%Y)", String::new()),
-            ("$U(%Q", "x".into()),
         ] {
-            let got = fill_pattern(pattern, &about(&path));
-            if want != "x" {
-                assert_eq!(got, want, "{pattern}");
-            }
+            assert_eq!(fill_pattern(pattern, &about(&path)), want, "{pattern}");
         }
+        // without the closing bracket the text stays as it is
+        assert!(fill_pattern("$U(%Q", &about(&path)).ends_with("(%Q"));
         assert_eq!(fill_pattern("$U(%Y)", &about(&path)), Local::now().format("%Y").to_string());
         assert_eq!(fill_pattern("$U(%&)", &about(&path)), "%&");
         assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
