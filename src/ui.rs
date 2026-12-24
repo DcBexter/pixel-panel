@@ -1,117 +1,14 @@
-//! The window around the picture: menus, toolbar, status bar, keys.
+//! The window around the picture: menus, toolbar, status bar.
 use crate::batch::{FileFacts, fill_pattern};
 use crate::conf::{Conf, Fit, Look, Sort};
 use crate::img::JpegTurn;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Modifiers, RichText, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, pos2, vec2};
 use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-const CTRL: u8 = 1;
-const SHIFT: u8 = 2;
-const ALT: u8 = 4;
-
-/// The keys. The first one for a command is shown in the menu.
-pub const KEYS: &[(u8, Key, Command)] = &[
-    (0, Key::O, Command::Open),
-    (SHIFT, Key::R, Command::Reopen),
-    (0, Key::T, Command::Thumbs),
-    (0, Key::W, Command::Slideshow),
-    (CTRL, Key::W, Command::SlideshowNow),
-    (0, Key::B, Command::Batch),
-    (CTRL, Key::F, Command::Search),
-    (0, Key::F2, Command::Rename),
-    (0, Key::F7, Command::MoveTo),
-    (0, Key::F8, Command::CopyTo),
-    (0, Key::Delete, Command::Delete),
-    (CTRL, Key::S, Command::Save),
-    (0, Key::S, Command::SaveAs),
-    (CTRL, Key::P, Command::Print),
-    (CTRL | SHIFT, Key::C, Command::Wall(WallpaperMode::Center)),
-    (CTRL | SHIFT, Key::T, Command::Wall(WallpaperMode::Tile)),
-    (CTRL | SHIFT, Key::S, Command::Wall(WallpaperMode::Stretch)),
-    (CTRL | SHIFT, Key::X, Command::Wall(WallpaperMode::Fit)),
-    (CTRL | SHIFT, Key::F, Command::Wall(WallpaperMode::Fill)),
-    (CTRL | SHIFT, Key::P, Command::Wall(WallpaperMode::Previous)),
-    (0, Key::Escape, Command::Exit),
-    (CTRL, Key::Z, Command::Undo),
-    (CTRL, Key::J, Command::Redo),
-    (SHIFT, Key::C, Command::CustomSelection),
-    (CTRL, Key::A, Command::SelectAll),
-    (CTRL, Key::T, Command::InsertText),
-    (0, Key::F12, Command::Paint),
-    (CTRL, Key::X, Command::Cut),
-    (CTRL, Key::Y, Command::Crop),
-    (CTRL | SHIFT, Key::Y, Command::Trim),
-    (CTRL, Key::C, Command::Copy),
-    (CTRL, Key::V, Command::Paste),
-    (0, Key::D, Command::Clear),
-    (0, Key::I, Command::Info),
-    (SHIFT, Key::H, Command::Histogram),
-    (SHIFT, Key::N, Command::New),
-    (0, Key::L, Command::Left),
-    (0, Key::R, Command::Right),
-    (CTRL, Key::U, Command::Turn),
-    (0, Key::V, Command::FlipV),
-    (0, Key::H, Command::FlipH),
-    (CTRL | SHIFT, Key::L, Command::Lossless(JpegTurn::Left)),
-    (CTRL | SHIFT, Key::R, Command::Lossless(JpegTurn::Right)),
-    (CTRL, Key::R, Command::Resize),
-    (SHIFT, Key::V, Command::Canvas),
-    (CTRL, Key::D, Command::Frame),
-    (CTRL, Key::G, Command::Gray),
-    (CTRL | SHIFT, Key::N, Command::Negative(None)),
-    (SHIFT, Key::G, Command::Colors),
-    (SHIFT, Key::U, Command::Auto),
-    (SHIFT, Key::S, Command::Sharpen),
-    (SHIFT, Key::Y, Command::RedEye),
-    (CTRL, Key::E, Command::Effects),
-    (0, Key::P, Command::Settings),
-    (0, Key::C, Command::Capture),
-    (0, Key::F9, Command::Ocr),
-    (0, Key::F3, Command::Hex),
-    (ALT | SHIFT, Key::S, Command::Status),
-    (ALT | SHIFT, Key::T, Command::Toolbar),
-    (ALT | SHIFT, Key::M, Command::Menu),
-    (0, Key::F, Command::Fit(Fit::Window)),
-    (SHIFT, Key::F, Command::Fit(Fit::Height)),
-    (SHIFT, Key::W, Command::Fit(Fit::Width)),
-    (SHIFT, Key::O, Command::Fit(Fit::OnlyBig)),
-    (0, Key::Enter, Command::Fullscreen),
-    (0, Key::Plus, Command::ZoomIn),
-    (0, Key::Equals, Command::ZoomIn),
-    (SHIFT, Key::Plus, Command::ZoomIn),
-    (SHIFT, Key::Equals, Command::ZoomIn),
-    (CTRL, Key::Plus, Command::ZoomIn),
-    (0, Key::Minus, Command::ZoomOut),
-    (CTRL, Key::Minus, Command::ZoomOut),
-    (CTRL, Key::H, Command::Original),
-    (CTRL, Key::Num0, Command::Original),
-    (SHIFT, Key::L, Command::LockZoom),
-    (0, Key::Space, Command::Next),
-    (0, Key::ArrowRight, Command::Next),
-    (0, Key::PageDown, Command::Next),
-    (0, Key::Backspace, Command::Previous),
-    (0, Key::ArrowLeft, Command::Previous),
-    (0, Key::PageUp, Command::Previous),
-    (CTRL, Key::Home, Command::First),
-    (CTRL, Key::End, Command::Last),
-    (CTRL, Key::M, Command::Random),
-    (CTRL, Key::PageDown, Command::NextPage),
-    (CTRL, Key::PageUp, Command::PreviousPage),
-    (SHIFT, Key::Home, Command::FirstPage),
-    (SHIFT, Key::End, Command::LastPage),
-    (0, Key::G, Command::Play),
-    (SHIFT, Key::A, Command::AutoView),
-    (0, Key::M, Command::Minimize),
-    (0, Key::F5, Command::Refresh),
-    (0, Key::U, Command::Refresh),
-    (0, Key::F1, Command::Help),
-    (0, Key::A, Command::About),
-];
 
 /// The windows that can be named on the command line for a picture of them.
 pub const MENU_COMMANDS: &[Command] = &[
@@ -143,44 +40,6 @@ pub const MENU_COMMANDS: &[Command] = &[
     Command::CommandLine,
     Command::About,
 ];
-
-pub fn command(key: Key, modifiers: Modifiers, show: bool) -> Option<Command> {
-    let mods = if modifiers.ctrl || modifiers.command { CTRL } else { 0 }
-        | if modifiers.shift { SHIFT } else { 0 }
-        | if modifiers.alt { ALT } else { 0 };
-    if show && mods == 0 && matches!(key, Key::P | Key::Pause) {
-        return Some(Command::Play);
-    }
-    KEYS.iter().find(|entry| entry.0 == mods && entry.1 == key).map(|entry| entry.2)
-}
-
-/// "Ctrl+Shift+Y" in the chosen language.
-pub fn key_text(command: Command) -> Option<String> {
-    let (modifiers, key, _) = KEYS.iter().find(|entry| entry.2 == command)?;
-    let mut text = String::new();
-    for (bit, name) in [(CTRL, tr("Ctrl")), (ALT, "Alt"), (SHIFT, tr("Shift"))] {
-        if modifiers & bit != 0 {
-            text += name;
-            text.push('+');
-        }
-    }
-    Some(
-        text + match key {
-            Key::Escape => "Esc",
-            Key::Delete => tr("Del"),
-            Key::Enter => tr("Enter"),
-            Key::Space => tr("Space"),
-            Key::Backspace => tr("Backspace"),
-            Key::PageDown => tr("PgDn"),
-            Key::PageUp => tr("PgUp"),
-            Key::Home => tr("Home"),
-            Key::End => tr("End"),
-            Key::Plus => "+",
-            Key::Minus => "−",
-            key => key.name(),
-        },
-    )
-}
 
 pub fn style(ctx: &egui::Context, conf: &Conf) {
     look::set_up(ctx, look::Density::Compact);
@@ -409,7 +268,7 @@ impl App {
             None => text.to_string(),
         };
         let mut item_button = egui::Button::new(text);
-        if let Some(shortcut) = key_text(command) {
+        if let Some(shortcut) = self.conf.keys.text(command) {
             item_button = item_button.shortcut_text(shortcut);
         }
         if ui.add_enabled(self.allowed(command), item_button).clicked() {
@@ -690,7 +549,7 @@ impl App {
             .frame_when_inactive(false)
             .min_size(vec2(icon_size + 12.0, icon_size + 14.0));
         let response = with_spoken_name(ui.add_enabled(self.allowed(command), tool_button), text);
-        let tip = key_text(command).map_or(text.to_string(), |shortcut| format!("{text}  ({shortcut})"));
+        let tip = self.conf.keys.text(command).map_or(text.to_string(), |shortcut| format!("{text}  ({shortcut})"));
         if response.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
             self.run(command);
         }
@@ -857,18 +716,4 @@ pub fn effects() -> Vec<(String, ops::Op, i32, i32)> {
 /// A short name for a list.
 pub fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_key_does_two_things() {
-        for (index, a) in KEYS.iter().enumerate() {
-            assert!(!KEYS[index + 1..].iter().any(|b| (a.0, a.1) == (b.0, b.1)), "{a:?}");
-        }
-        assert_eq!(command(Key::Y, Modifiers::CTRL | Modifiers::SHIFT, false), Some(Command::Trim));
-        assert_eq!(command(Key::Y, Modifiers::NONE, false), None);
-    }
 }

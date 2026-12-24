@@ -346,9 +346,13 @@ fn overview() {
     assert_eq!(rig.size(), (140, 80));
 }
 
+/// The language is one for all tests: held by those that change it or look for texts.
+static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Opens every window in every language. The test library stops at letters the font does not have.
 #[test]
 fn every_dialog_in_every_language() {
+    let _language = LANGUAGE.lock();
     let mut rig = Rig::new(2);
     rig.app().conf.batch.changes =
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
@@ -410,4 +414,46 @@ fn the_look_follows_the_system() {
 #[test]
 fn distances_and_colours_come_from_the_shared_look() {
     rust_bausteine::look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+}
+
+/// A click on a key in the list, then the new key: Esc and Enter reach the list and do not close the window.
+#[test]
+fn a_key_is_changed_by_clicks() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let click = |rig: &mut Rig, name: &str| {
+        rig.h.run_steps(3);
+        rig.h.get_by_label(name).click();
+        rig.h.run_steps(2);
+    };
+    rig.key(NONE, Key::F1);
+    // Esc ends the waiting only
+    click(&mut rig, "Open …: O");
+    rig.h.key_press(Key::Escape);
+    rig.h.run_steps(2);
+    assert!(rig.app().dialog.is_some() && !rig.app().conf.keys.is_changed(Command::Open));
+    // Enter belongs to the full screen before
+    click(&mut rig, "Thumbnails: T");
+    rig.h.key_press(Key::Enter);
+    rig.h.run_steps(2);
+    assert!(rig.app().dialog.is_some() && !rig.app().in_thumbs);
+    assert_eq!(rig.app().conf.keys.text(Command::Thumbs).as_deref(), Some("Enter"));
+    assert_eq!(rig.app().conf.keys.text(Command::Fullscreen), None);
+    // a key more, and one less
+    click(&mut rig, "Reopen: Add a key");
+    rig.h.key_press(Key::K);
+    click(&mut rig, "Reopen: Shift+R");
+    click(&mut rig, "Reopen: Remove");
+    assert_eq!(rig.app().conf.keys.text(Command::Reopen).as_deref(), Some("K"));
+    rig.h.key_press(Key::Escape);
+    rig.h.run_steps(2);
+    assert!(rig.app().dialog.is_none());
+    rig.key(NONE, Key::T);
+    assert!(!rig.app().in_thumbs);
+    rig.key(NONE, Key::Enter);
+    assert!(rig.app().in_thumbs && !rig.app().fullscreen);
+    rig.key(NONE, Key::F1);
+    click(&mut rig, "Reset all keys");
+    assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }

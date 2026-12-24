@@ -1,11 +1,9 @@
-## Neu in 0.5.0
+## Neu in 0.5.1
 
-- **Einheitliches Aussehen:** Farben, Schrift, Knöpfe und Abstände sind jetzt wie in den anderen Programmen von DcBexter, hell wie dunkel.
-- **Besser zu sehen:** Kästchen, Felder und weiße Farbfelder haben einen Rand. Schieberegler zeigen den eingestellten Teil in Blau.
-- **Zeichnen:** Alle Werkzeuge passen in der üblichen Fenstergröße in eine Zeile.
+- **Tasten ändern:** **Hilfe → Tasten und Maus** (F1) zeigt jetzt alle Befehle mit ihren Tasten. Ein Klick auf eine Taste ändert sie, ein Befehl kann auch mehrere haben.
+- **Schon vergeben?** Die Taste wechselt zum neuen Befehl, und das Fenster sagt, zu welchem sie bisher gehörte. Alles lässt sich zurücksetzen.
 
-## New in 0.5.0
+## New in 0.5.1
 
-- **Consistent look:** Colours, font, buttons and spacing are now the same as in the other programs by DcBexter, in light and dark mode.
-- **Easier to see:** Checkboxes, fields and white colour fields have a border. Sliders show the chosen part in blue.
-- **Drawing:** At the usual window size all tools fit into one row.
+- **Change the keys:** **Help → Keys and mouse** (F1) now shows all commands with their keys. A click on a key changes it, and a command can have several.
+- **Already in use?** The key moves to the new command, and the window says which one had it before. Everything can be reset.

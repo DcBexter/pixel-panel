@@ -263,7 +263,10 @@ impl App {
         let text = match self.failed() {
             Some(error) => error.to_string(),
             None if self.loading() => return,
-            None => crate::tr("Drop a picture here, or press O to open one").to_string(),
+            None => {
+                let key = self.conf.keys.text(crate::Command::Open).unwrap_or(crate::tr("Open …").into());
+                crate::lang::tf("Drop a picture here, or press {} to open one", &[&key])
+            }
         };
         // look: on the ground the person has chosen for pictures
         let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
