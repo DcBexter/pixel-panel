@@ -37,7 +37,7 @@ struct Release {
 #[derive(Default)]
 pub struct State {
     started: bool,
-    rx: Option<Receiver<Result<Option<String>, String>>>,
+    rx: Option<Receiver<Result<Found, String>>>,
 }
 
 /// How this program got here.
@@ -128,11 +128,65 @@ fn github_api(what: &str) -> Result<Value, String> {
         .map_err(|error| format!("{} {error}", tr("Unexpected answer from GitHub:")))
 }
 
-/// The newer version, when there is one.
-fn find_newer_version() -> Result<Option<String>, String> {
+/// The newer version and what is new since this one, when there is one.
+type Found = Option<(String, String)>;
+
+fn find_newer_version(language: &str) -> Result<Found, String> {
     let latest_release = github_api("releases/latest")?;
     let version = latest_release["tag_name"].as_str().unwrap_or_default().trim_start_matches('v').to_string();
-    Ok(is_newer(&version, VERSION).then_some(version))
+    if !is_newer(&version, VERSION) {
+        return Ok(None);
+    }
+    // the versions left out in between too; if that fails, the newest is enough
+    let all = github_api("releases?per_page=100").unwrap_or_else(|_| vec![latest_release].into());
+    let notes = whats_new(&all, VERSION, &version, language);
+    Ok(Some((version, notes)))
+}
+
+/// The news of all versions after `from` up to `to`. They are written in German and English, each under a heading
+/// of its own, see packaging/neuerungen.md.
+fn whats_new(releases: &Value, from: &str, to: &str, language: &str) -> String {
+    let heading = if language == "de" { "## Neu in " } else { "## New in " };
+    let mut text = String::new();
+    for release in releases.as_array().into_iter().flatten() {
+        let version = release["tag_name"].as_str().unwrap_or_default();
+        if !is_newer(version, from) || is_newer(version, to) {
+            continue;
+        }
+        let lines = release["body"].as_str().unwrap_or_default().lines();
+        let mut lines = lines.skip_while(|line| !line.starts_with(heading));
+        for line in lines.next().into_iter().chain(lines.take_while(|line| !line.starts_with("## "))) {
+            text += &format!("{}\n", line.trim_end());
+        }
+    }
+    text
+}
+
+/// Shows such a text.
+// ponytail: headings, lists and bold only; nothing else is in the news
+fn show_notes(ui: &mut egui::Ui, text: &str) {
+    let paragraph = |ui: &mut egui::Ui, line: &str| {
+        let mut job = egui::text::LayoutJob::default();
+        // every other part stands between two **
+        for (index, part) in line.replace('`', "").split("**").enumerate() {
+            let part = if index % 2 == 1 { RichText::new(part).strong() } else { RichText::new(part) };
+            part.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::BOTTOM);
+        }
+        ui.add(egui::Label::new(job).wrap());
+    };
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if line.starts_with('#') {
+            ui.add_space(4.0);
+            ui.label(RichText::new(line.trim_start_matches('#').trim()).strong().size(16.0));
+        } else if let Some(point) = line.strip_prefix("- ") {
+            ui.horizontal_top(|ui| {
+                ui.label("•");
+                paragraph(ui, point);
+            });
+        } else {
+            paragraph(ui, line);
+        }
+    }
 }
 
 /// All versions for this system, the newest first.
@@ -295,10 +349,10 @@ impl App {
         if !std::mem::replace(&mut self.update.started, true) {
             clean_up();
             if !self.conf.update_off && is_due(self.conf.update_last, chrono::Utc::now().timestamp()) {
-                let ((tx, rx), ctx) = (channel(), self.ctx.clone());
+                let ((tx, rx), ctx, language) = (channel(), self.ctx.clone(), self.conf.language());
                 self.update.rx = Some(rx);
                 std::thread::spawn(move || {
-                    let _ = tx.send(find_newer_version());
+                    let _ = tx.send(find_newer_version(&language));
                     ctx.request_repaint();
                 });
             }
@@ -312,20 +366,21 @@ impl App {
         }
     }
 
-    fn update_note(&mut self, found: Option<String>) {
+    fn update_note(&mut self, found: Found) {
         self.conf.update_last = chrono::Utc::now().timestamp();
-        self.conf.update_found = found.unwrap_or_default();
+        (self.conf.update_found, self.conf.update_notes) = found.unwrap_or_default();
         self.conf.store();
     }
 
     pub fn look_for_update(&mut self) {
-        self.run_in_background(tr("Looking for updates"), || {
-            let result = find_newer_version();
+        let language = self.conf.language();
+        self.run_in_background(tr("Looking for updates"), move || {
+            let result = find_newer_version(&language);
             Box::new(move |app| match result {
                 Ok(found) => {
                     app.update_note(found.clone());
                     match found {
-                        Some(version) => app.open_dialog(NewVersion(version)),
+                        Some((version, _)) => app.open_dialog(NewVersion(version)),
                         None => {
                             app.message =
                                 Some((tr("Up to date").into(), tf("Version {} is the newest one.", &[&VERSION])))
@@ -381,6 +436,16 @@ impl Dialog for NewVersion {
     fn show(&mut self, app: &mut App, ui: &mut egui::Ui) -> bool {
         ui.label(tf("Installed is version {}.", &[&VERSION]));
         ui.label(tr("The program loads the new version and then starts again by itself. All settings are kept."));
+        let notes = &app.conf.update_notes;
+        if !notes.is_empty() {
+            ui.add_space(8.0);
+            egui::Frame::new().fill(ui.visuals().extreme_bg_color).corner_radius(6).inner_margin(12).show(ui, |ui| {
+                // in a small window the buttons below have to stay in sight
+                let height = (ui.ctx().content_rect().height() - 340.0).clamp(80.0, 300.0);
+                let area = egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]);
+                area.show(ui, |ui| show_notes(ui, notes));
+            });
+        }
         ui.add_space(10.0);
         let mut stay = true;
         ui.horizontal(|ui| {
@@ -389,7 +454,8 @@ impl Dialog for NewVersion {
                 stay = false;
             }
             stay &= !button(ui, tr("Later"));
-            if button(ui, tr("What is new?")) {
+            // found by a version before 0.4.2, which did not load the news
+            if app.conf.update_notes.is_empty() && button(ui, tr("What is new?")) {
                 app.web(&format!("{REPO}/releases"));
             }
         });
@@ -543,6 +609,28 @@ mod tests {
         assert_eq!((parsed.version.as_str(), parsed.date.as_str()), ("0.3.0", "02.01.2027"));
         assert_eq!(parse_release(&release, "Pixel-Panel-Linux-amd64.deb"), None);
         assert_eq!(parse_release(&serde_json::json!({ "message": "Not Found" }), "Pixel-Panel.exe"), None);
+    }
+
+    #[test]
+    fn the_news_of_all_versions_since() {
+        let news = |version: &str| {
+            format!(
+                "## Neu in {version}\r\n\r\n- **A:** de{version}\r\n\r\n## New in {version}\r\n\r\n- en{version}\r\n\r\n## What's Changed\r\n* x"
+            )
+        };
+        let release = |version: &str| serde_json::json!({ "tag_name": format!("v{version}"), "body": news(version) });
+        let mut all = serde_json::json!([release("1.4.0"), release("1.3.0"), release("1.2.0"), release("1.1.0")]);
+        all[2]["body"] = Value::Null;
+        assert_eq!(whats_new(&all, "1.1.0", "1.3.0", "de").trim(), "## Neu in 1.3.0\n\n- **A:** de1.3.0");
+        let two = whats_new(&all, "1.1.0", "1.4.0", "fr");
+        assert_eq!(
+            two.split_whitespace().collect::<Vec<_>>().join(" "),
+            "## New in 1.4.0 - en1.4.0 ## New in 1.3.0 - en1.3.0"
+        );
+        assert_eq!(whats_new(&Value::Null, "1.1.0", "1.4.0", "de"), "");
+        // and the ones that go out next are found
+        let next = serde_json::json!([{ "tag_name": "v99.0.0", "body": include_str!("../packaging/neuerungen.md") }]);
+        assert!(["de", "en"].iter().all(|language| whats_new(&next, VERSION, "99.0.0", language).contains("\n- ")));
     }
 
     #[test]
