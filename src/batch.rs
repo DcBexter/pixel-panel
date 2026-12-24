@@ -347,7 +347,7 @@ impl Batch {
             }
             let result = self.process_file(file, index, &run);
             let line = match result {
-                Ok(to) => format!("{} {} {}", file.display(), egui_phosphor::regular::ARROW_RIGHT, to.display()),
+                Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to.display()),
                 Err(error) => {
                     progress.failed.fetch_add(1, Relaxed);
                     format!("{} {}: {error}", tr("Error:"), file.display())

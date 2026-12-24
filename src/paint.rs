@@ -3,9 +3,9 @@ use crate::lang::{mark, tr};
 use crate::ui::{self, with_spoken_name};
 use crate::{App, Command};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
-use egui_phosphor::regular as icon;
 use image::{Pixel, Rgba, RgbaImage};
 use rayon::prelude::*;
+use rust_bausteine::look::{icon, slider};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -225,10 +225,10 @@ impl App {
                 }
             }
             ui.separator();
-            with_spoken_name(ui.color_edit_button_srgba_unmultiplied(&mut paint.color), tr("Colour"));
+            ui::color_field(ui, tr("Colour"), |ui| ui.color_edit_button_srgba_unmultiplied(&mut paint.color));
             ui.label(tr("Width"));
-            let slider = egui::Slider::new(&mut paint.width, 1.0..=200.0).logarithmic(true).fixed_decimals(0);
-            with_spoken_name(ui.add(slider), tr("Width"));
+            let width = egui::Slider::new(&mut paint.width, 1.0..=200.0).logarithmic(true).fixed_decimals(0);
+            with_spoken_name(slider(ui, width), tr("Width"));
             ui.add_enabled(
                 matches!(paint.tool, Tool::Rectangle | Tool::Ellipse),
                 egui::Checkbox::new(&mut paint.filled, tr("Filled")),

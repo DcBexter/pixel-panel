@@ -7,7 +7,7 @@ use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, file_name, main_button, with_spoken_name};
 use crate::{App, Command, Then, cli, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
-use egui_phosphor::regular as icon;
+use rust_bausteine::look::{icon, slider, step};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -33,7 +33,7 @@ pub trait Dialog {
 
 /// The two buttons at the end: None while neither is pressed. Enter is the first one.
 fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
-    ui.add_space(8.0);
+    ui.add_space(step::S);
     let enter = ui.input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().any_popup_open();
     ui.horizontal(|ui| {
         let ok = main_button(ui, yes) || enter;
@@ -44,7 +44,7 @@ fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
 }
 
 fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) {
-    with_spoken_name(ui.color_edit_button_srgba_unmultiplied(color), name);
+    crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color));
 }
 
 fn number_field<N: egui::emath::Numeric>(
@@ -128,7 +128,7 @@ impl Dialog for Unsaved {
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         ui.label(tr("Do you want to save the changes?"));
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         let mut stay = true;
         ui.horizontal(|ui| {
             if main_button(ui, tr("Save as …")) || ui.input(|input| input.key_pressed(Key::Enter)) {
@@ -223,7 +223,7 @@ impl Dialog for Transfer {
             [file] => file_name(file),
             list => tf("Files: {}", &[&list.len()]),
         });
-        ui.add_space(4.0);
+        ui.add_space(step::XS);
         // folders used before are one click away
         for folder in &app.conf.recent_folders {
             ui.radio_value(&mut self.to, Some(folder.clone()), folder.display().to_string());
@@ -297,7 +297,7 @@ fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
         "jpg" => {
             ui.horizontal(|ui| {
                 ui.label(tr("Quality"));
-                with_spoken_name(ui.add(Slider::new(&mut options.quality, 1..=100)), tr("Quality"));
+                with_spoken_name(slider(ui, Slider::new(&mut options.quality, 1..=100)), tr("Quality"));
             });
         }
         "png" => choice(
@@ -409,7 +409,7 @@ impl Files {
 
     fn show(&mut self, ui: &mut Ui, height: f32) {
         ui.label(tf("Files: {}", &[&self.list.len()]));
-        egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
+        egui::Frame::group(ui.style()).inner_margin(step::XS).show(ui, |ui| {
             ui.set_width(ui.available_width());
             self.list_ui(ui, height);
         });
@@ -770,7 +770,7 @@ fn report_ui(ui: &mut Ui, report: &Arc<Mutex<Vec<String>>>) -> bool {
             ui.label(line);
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(step::S);
     !main_button(ui, tr("Close"))
 }
 
@@ -1054,7 +1054,7 @@ impl Dialog for Search {
             self.start(&app.ctx.clone());
         }
         self.found.show(ui, 220.0);
-        ui.add_space(6.0);
+        ui.add_space(step::S);
         self.buttons_ui(app, ui)
     }
 }
@@ -1116,7 +1116,7 @@ impl Dialog for Info {
             ui.add(egui::Label::new(value).wrap().selectable(true));
             ui.end_row();
         };
-        Grid::new("facts").num_columns(2).spacing([20.0, 5.0]).max_col_width(350.0).show(ui, |ui| {
+        Grid::new("facts").num_columns(2).spacing([step::L, step::XS]).max_col_width(350.0).show(ui, |ui| {
             for (key, value) in &self.facts {
                 row(ui, key, value);
             }
@@ -1140,7 +1140,7 @@ impl Dialog for Info {
                 });
             });
         }
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         !main_button(ui, tr("Close")) && !ui.input(|input| input.key_pressed(Key::Enter) || input.key_pressed(Key::I))
     }
 }
@@ -1171,7 +1171,9 @@ impl Dialog for Histogram {
     fn show(&mut self, _: &mut App, ui: &mut Ui) -> bool {
         let (rect, response) = ui.allocate_exact_size(vec2(512.0, 220.0), Sense::hover());
         let painter = ui.painter_at(rect);
+        // look: the curves need a dark ground
         painter.rect_filled(rect, 4.0, Color32::from_gray(24));
+        // look: the colours of the channels
         let colors = [
             Color32::from_rgb(230, 60, 60),
             Color32::from_rgb(60, 200, 80),
@@ -1206,7 +1208,7 @@ impl Dialog for Histogram {
                 ui.checkbox(&mut self.shown[i], label);
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(step::S);
         !main_button(ui, tr("Close"))
     }
 }
@@ -1250,7 +1252,7 @@ impl Dialog for Hex {
                 }
             },
         );
-        ui.add_space(6.0);
+        ui.add_space(step::S);
         !main_button(ui, tr("Close"))
     }
 }
@@ -1272,7 +1274,7 @@ impl Dialog for FoundText {
             let field = TextEdit::multiline(&mut self.0).desired_rows(12).desired_width(f32::INFINITY);
             with_spoken_name(ui.add(field), tr("Text"));
         });
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         ui.horizontal(|ui| {
             if main_button(ui, tr("Copy")) {
                 app.ctx.copy_text(self.0.clone());
@@ -1299,7 +1301,7 @@ impl Dialog for Help {
         if self.0 {
             ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
         } else {
-            Grid::new("keys").num_columns(2).striped(true).spacing([24.0, 5.0]).show(ui, |ui| {
+            Grid::new("keys").num_columns(2).striped(true).spacing([step::XL, step::XS]).show(ui, |ui| {
                 for (label, command) in [
                     (tr("Next file"), Command::Next),
                     (tr("Previous file"), Command::Previous),
@@ -1323,12 +1325,12 @@ impl Dialog for Help {
                     (tr("Slideshow …"), Command::Slideshow),
                     (tr("Delete"), Command::Delete),
                 ] {
-                    ui.strong(crate::ui::key_text(command).unwrap_or_default());
+                    ui.label(crate::ui::bold(crate::ui::key_text(command).unwrap_or_default()));
                     ui.label(label);
                     ui.end_row();
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(step::S);
             ui.label(tr("The other keys stand beside the commands in the menus."));
             ui.separator();
             for text in [
@@ -1341,7 +1343,7 @@ impl Dialog for Help {
                 ui.label(text);
             }
         }
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         !main_button(ui, tr("Close"))
     }
 }
@@ -1470,7 +1472,7 @@ impl Dialog for InsertText {
     fn show(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         text_ui(ui, &mut self.0);
         // in the text Enter begins a new line
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         let done = ui
             .horizontal(|ui| {
                 if main_button(ui, tr("Insert")) { Some(true) } else { button(ui, tr("Cancel")).then_some(false) }
@@ -1522,7 +1524,7 @@ impl Dialog for Overlay {
         });
         ui.horizontal(|ui| {
             ui.label(tr("Opacity"));
-            with_spoken_name(ui.add(Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
+            with_spoken_name(slider(ui, Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
         });
         let done = answer(ui, tr("Insert"));
         if done == Some(true) && self.file.as_os_str().is_empty() {
@@ -1619,7 +1621,7 @@ impl Dialog for Turn {
         let back = self.back.get_or_insert([255; 4]);
         ui.horizontal(|ui| {
             with_spoken_name(
-                ui.add(Slider::new(&mut self.degrees, -180.0..=180.0).suffix("°").max_decimals(2)),
+                slider(ui, Slider::new(&mut self.degrees, -180.0..=180.0).suffix("°").max_decimals(2)),
                 tr("Angle"),
             );
             ui.label(tr("Background"));
@@ -1758,7 +1760,7 @@ impl Dialog for ResizeDialog {
         ui.separator();
         resize_ui(ui, &mut self.resize, Some(self.now));
         let (new_width, new_height) = self.resize.target(width, height);
-        ui.label(RichText::new(tf("New: {}", &[&format!("{new_width} × {new_height}")])).strong());
+        ui.label(crate::ui::bold(tf("New: {}", &[&format!("{new_width} × {new_height}")])));
         let done = answer(ui, tr("Resize"));
         if done == Some(true) {
             app.conf.resize = self.resize.clone();
@@ -1870,12 +1872,12 @@ impl Dialog for Depth {
 }
 
 fn colors_ui(ui: &mut Ui, colors: &mut Colors) {
-    Grid::new("colors").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+    Grid::new("colors").num_columns(2).spacing([step::M, step::XS]).show(ui, |ui| {
         ui.spacing_mut().slider_width = 190.0;
         let mut row = |label: &str, value: &mut i32, limit: i32| {
             ui.label(label);
             // a double click goes back
-            if with_spoken_name(ui.add(Slider::new(value, -limit..=limit)), label).double_clicked() {
+            if with_spoken_name(slider(ui, Slider::new(value, -limit..=limit)), label).double_clicked() {
                 *value = 0;
             }
             ui.end_row();
@@ -1887,7 +1889,7 @@ fn colors_ui(ui: &mut Ui, colors: &mut Colors) {
         row(tr("Green"), &mut colors.channels[1], 255);
         row(tr("Blue"), &mut colors.channels[2], 255);
         ui.label(tr("Gamma"));
-        if with_spoken_name(ui.add(Slider::new(&mut colors.gamma, 0.01..=6.99).max_decimals(2)), tr("Gamma"))
+        if with_spoken_name(slider(ui, Slider::new(&mut colors.gamma, 0.01..=6.99).max_decimals(2)), tr("Gamma"))
             .double_clicked()
         {
             colors.gamma = 1.0;
@@ -1972,7 +1974,7 @@ impl Dialog for Effects {
             && low < high
         {
             ui.label(tr("Strength"));
-            with_spoken_name(ui.add(Slider::new(strength, *low..=*high)), tr("Strength"));
+            with_spoken_name(slider(ui, Slider::new(strength, *low..=*high)), tr("Strength"));
         }
         let op = op.clone();
         let before = ui.button(tr("Hold to compare")).is_pointer_button_down_on();
@@ -2025,7 +2027,7 @@ impl Dialog for Replace {
             color_field(ui, tr("New colour"), &mut self.to);
         });
         ui.label(tr("Also similar colours"));
-        with_spoken_name(ui.add(Slider::new(&mut self.near, 0..=255)), tr("Also similar colours"));
+        with_spoken_name(slider(ui, Slider::new(&mut self.near, 0..=255)), tr("Also similar colours"));
         let op = Op::Replace {
             from: [self.from[0], self.from[1], self.from[2]],
             to: [self.to[0], self.to[1], self.to[2]],
@@ -2186,7 +2188,9 @@ impl Dialog for Settings {
                 ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
                 ui.horizontal(|ui| {
                     ui.label(tr("Background"));
-                    with_spoken_name(ui.color_edit_button_srgb(&mut config.background), tr("Background"));
+                    crate::ui::color_field(ui, tr("Background"), |ui| {
+                        ui.color_edit_button_srgb(&mut config.background)
+                    });
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Zoom step in percent (0: fixed steps)"));
@@ -2221,7 +2225,7 @@ impl Dialog for Settings {
                     number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
                 });
                 ui.separator();
-                ui.label(RichText::new(tr("For saving with Ctrl+S")).strong());
+                ui.label(crate::ui::bold(tr("For saving with Ctrl+S")));
                 for extension in ["jpg", "png", "tif"] {
                     ui.horizontal(|ui| {
                         ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
@@ -2237,13 +2241,13 @@ impl Dialog for Settings {
                     ui.radio_value(&mut config.look, Look::Light, tr("Light"));
                     ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
                     if old != config.look {
-                        crate::ui::look(&app.ctx, config.look);
+                        crate::ui::choose_look(&app.ctx, config.look);
                     }
                 });
                 ui.horizontal(|ui| {
                     ui.label(tr("Size of the toolbar"));
                     with_spoken_name(
-                        ui.add(Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
+                        slider(ui, Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
                         tr("Size of the toolbar"),
                     );
                 });
@@ -2251,14 +2255,14 @@ impl Dialog for Settings {
                 if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
                     config.update.off = !on;
                 }
-                ui.add_space(6.0);
+                ui.add_space(step::S);
                 ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
             }
         }
         if before != (app.conf.rotate_exif, app.conf.smooth) {
             app.view.changed();
         }
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         let close = main_button(ui, tr("Close"));
         if close {
             app.conf.store();
@@ -2319,14 +2323,14 @@ impl Dialog for Types {
         } else {
             tr("One click makes Pixel Panel the default program for all these types.")
         });
-        ui.add_space(4.0);
+        ui.add_space(step::XS);
         let all = if cfg!(windows) { tr("Open the Windows settings") } else { tr("Make it the default for all") };
         if main_button(ui, all)
             && let Err(error) = sys::choose_defaults()
         {
             app.error(error);
         }
-        ui.add_space(6.0);
+        ui.add_space(step::S);
         ui.label(tr("Or for single types:"));
         if let Some(file_type) = type_buttons(ui, &self.list) {
             // the window of the system waits for an answer
@@ -2336,7 +2340,7 @@ impl Dialog for Types {
             });
             self.asked = 0.0;
         }
-        ui.add_space(8.0);
+        ui.add_space(step::S);
         ui.horizontal(|ui| {
             let close = main_button(ui, tr("Close"));
             if button(ui, tr("Remove from the lists of the system"))
@@ -2356,10 +2360,7 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
     let mut on = !app.conf.plugins_off.contains(&key);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui
-            .checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong())
-            .changed()
-        {
+        if ui.checkbox(&mut on, crate::ui::bold(format!("{}  {}", tr_any(&plugin.name), plugin.version))).changed() {
             app.conf.plugins_off.retain(|disabled| *disabled != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());

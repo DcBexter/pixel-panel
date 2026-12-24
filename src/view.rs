@@ -199,11 +199,8 @@ impl App {
 
     pub fn canvas(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
-        let back = if self.fullscreen {
-            Color32::BLACK
-        } else {
-            Color32::from_rgb(self.conf.background[0], self.conf.background[1], self.conf.background[2])
-        };
+        let [r, g, b] = if self.fullscreen { [0; 3] } else { self.conf.background };
+        let back = Color32::from_rgb(r, g, b);
         ui.painter().rect_filled(area, 0.0, back);
         if self.player.is_some() {
             self.media_canvas(ui, area);
@@ -250,6 +247,7 @@ impl App {
             // whole pixels, or a picture at 100 % would be blurred
             let whole = |point: Pos2| (point.to_vec2() * pixels_per_point).round() / pixels_per_point;
             on_screen = Rect::from_min_size(whole(on_screen.min).to_pos2(), whole(on_screen.size().to_pos2()));
+            // look: white leaves the picture as it is
             painter.image(
                 texture.handle.id(),
                 on_screen,
@@ -267,6 +265,7 @@ impl App {
             None if self.loading() => return,
             None => crate::tr("Drop a picture here, or press O to open one").to_string(),
         };
+        // look: on the ground the person has chosen for pictures
         let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
         let galley = ui.painter().layout(text, egui::FontId::proportional(15.0), gray, area.width() - 40.0);
         let start = self.failed().is_none();
@@ -602,6 +601,7 @@ impl App {
             self.to_screen(pos2(x as f32, y as f32)),
             self.to_screen(pos2((x + width) as f32, (y + height) as f32)),
         );
+        // look: on the picture
         let shade = Color32::from_black_alpha(110);
         let area = self.view.area;
         for band in [
@@ -620,8 +620,10 @@ impl App {
                 painter.rect_filled(band, 0.0, shade);
             }
         }
+        // look: on the picture
         painter.rect_stroke(selection_rect, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Outside);
         // thirds help to cut photos well
+        // look: on the picture
         let line = Stroke::new(0.5, Color32::from_white_alpha(70));
         for i in 1..3 {
             let (grid_x, grid_y) = (
@@ -642,6 +644,7 @@ impl App {
                 selection_rect.center_bottom(),
                 selection_rect.right_bottom(),
             ] {
+                // look: on the picture
                 painter.rect(
                     Rect::from_center_size(corner, Vec2::splat(7.0)),
                     1.5,
@@ -656,6 +659,7 @@ impl App {
 
 fn checkers(painter: &egui::Painter, all: Rect) {
     let cell_size = 10.0;
+    // look: the squares behind transparent parts
     painter.rect_filled(all, 0.0, Color32::from_gray(205));
     let mut mesh = egui::Mesh::default();
     for row in 0..(all.height() / cell_size).ceil() as i32 {
@@ -665,6 +669,7 @@ fn checkers(painter: &egui::Painter, all: Rect) {
                 Vec2::splat(cell_size),
             )
             .intersect(all);
+            // look: the squares behind transparent parts
             mesh.add_colored_rect(cell, Color32::from_gray(160));
         }
     }

@@ -5,7 +5,7 @@ use crate::lang::{mark, tf, tr};
 use crate::ui::with_spoken_name;
 use crate::{App, Command};
 use eframe::egui::{self, Align, Color32, ColorImage, FontId, Layout, Rect, Sense, Slider, Vec2, pos2, vec2};
-use egui_phosphor::regular as icon;
+use rust_bausteine::look::{button, icon, icon_button, main_button, slider, step};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -261,14 +261,22 @@ impl App {
         }
         let place = |row: f32| Rect::from_center_size(top + vec2(0.0, 40.0 + row * 36.0), vec2(280.0, 28.0));
         let text = tr("The free libmpv of the mpv project plays nearly every file.");
+        // look: on the ground the person has chosen for pictures
         let gray = Color32::from_gray(150);
         ui.painter().text(top + vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), gray);
-        let free = egui::RichText::new(tr("Download for free (53 MB)")).color(Color32::WHITE);
-        if ui.put(place(0.0), egui::Button::new(free).fill(crate::ui::BLUE)).clicked() {
+        let mut at = |row: f32, add: fn(&mut egui::Ui, &str) -> egui::Response, text: &str| {
+            ui.scope_builder(
+                egui::UiBuilder::new().max_rect(place(row)).layout(Layout::top_down_justified(Align::Center)),
+                |ui| add(ui, text),
+            )
+            .inner
+            .clicked()
+        };
+        if at(0.0, main_button, tr("Download for free (53 MB)")) {
             self.get_free_player();
         }
         if let Some(extension) = self.extension
-            && ui.put(place(1.0), egui::Button::new(tr(extension.button))).clicked()
+            && at(1.0, button, tr(extension.button))
             && let Err(error) = open::that_detached(extension.address)
         {
             self.error(error.to_string());
@@ -286,6 +294,7 @@ impl App {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), Rect::from_center_size(area.center(), size), whole, Color32::WHITE);
         } else {
+            // look: on the ground the person has chosen for pictures
             let (center, gray) = (area.center(), Color32::from_gray(150));
             let middle = egui::Align2::CENTER_CENTER;
             ui.painter().text(center - vec2(0.0, 24.0), middle, sign(&player.path), FontId::proportional(72.0), gray);
@@ -315,22 +324,22 @@ impl App {
         let (now, length) = (engine.position(), engine.duration());
         ui.horizontal(|ui| {
             let (sign, name) = if still { (icon::PLAY, mark("Play")) } else { (icon::PAUSE, mark("Pause")) };
-            let button = egui::Button::new(egui::RichText::new(sign).size(18.0)).min_size(vec2(32.0, 28.0));
-            if with_spoken_name(ui.add(button), tr(name)).on_hover_text(tr(name)).clicked() {
+            if icon_button(ui, sign, tr(name)).clicked() {
                 player.toggle();
             }
             ui.label(format!("{} / {}", time_text(now), time_text(length)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().slider_width = 90.0;
-                let volume = ui.add(Slider::new(&mut self.conf.volume, 0.0..=1.0).show_value(false));
+                let volume = slider(ui, Slider::new(&mut self.conf.volume, 0.0..=1.0).show_value(false));
                 if with_spoken_name(volume, tr("Volume")).on_hover_text(tr("Volume")).changed() {
                     engine.set_volume(self.conf.volume);
                 }
                 ui.label(icon::SPEAKER_HIGH);
-                ui.spacing_mut().slider_width = (ui.available_width() - 16.0).max(40.0);
+                ui.spacing_mut().slider_width = (ui.available_width() - step::L).max(40.0);
                 let mut target = now;
-                let slider = Slider::new(&mut target, 0.0..=length.max(0.1)).show_value(false).trailing_fill(true);
-                if with_spoken_name(ui.add_enabled(length > 0.0, slider), tr("Position")).changed() {
+                let place = Slider::new(&mut target, 0.0..=length.max(0.1)).show_value(false);
+                let place = ui.add_enabled_ui(length > 0.0, |ui| slider(ui, place)).inner;
+                if with_spoken_name(place, tr("Position")).changed() {
                     engine.seek(target);
                 }
             });
