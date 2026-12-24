@@ -511,6 +511,23 @@ fn moving_asks_before_unsaved_changes_are_lost() {
 }
 
 #[test]
+fn an_empty_or_slashed_name_gets_a_message_and_keeps_the_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let picture = rig.file("p1.png");
+    rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
+    rig.h.run_steps(2);
+    // the stem is selected when the window opens: a slash replaces it
+    rig.h.event(egui::Event::Text("/".into()));
+    rig.h.run_steps(2);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Rename").click();
+    rig.h.run_steps(2);
+    assert!(rig.app().message.is_some() && rig.app().dialog.is_some(), "the window stays with a message");
+    assert!(picture.exists());
+}
+
+#[test]
 fn an_animation_is_not_saved_over_as_one_picture() {
     let mut rig = Rig::new(1);
     let picture = rig.app().image().unwrap().clone();

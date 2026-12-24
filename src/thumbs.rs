@@ -351,11 +351,7 @@ impl App {
     fn thumbs_bar(&mut self, ui: &mut egui::Ui, target_folder: &mut Option<PathBuf>) {
         ui.horizontal(|ui| {
             let up = self.thumbs.folder.parent().map(Path::to_path_buf);
-            if ui
-                .add_enabled(up.is_some(), egui::Button::new(icon::ARROW_UP))
-                .on_hover_text(tr("Folder above"))
-                .clicked()
-            {
+            if ui::sign_button(ui, up.is_some(), icon::ARROW_UP, tr("Folder above")) {
                 *target_folder = up;
             }
             if self.path().is_some()

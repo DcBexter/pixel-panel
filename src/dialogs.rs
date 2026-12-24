@@ -4,7 +4,7 @@ use crate::conf::{Advance, Fit, Look, SlideshowOptions};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
-use crate::ui::{button, file_name, main_button, with_spoken_name};
+use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rust_bausteine::look::{icon, slider, step};
@@ -33,10 +33,23 @@ pub trait Dialog {
 
 /// The two buttons at the end: None while neither is pressed. Enter is the first one.
 fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
+    answer_if(ui, yes, None)
+}
+
+/// Like `answer`; while `blocked` says why, the yes button is off and shows the reason on hover, Enter too.
+fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> {
     ui.add_space(step::S);
     let enter = ui.input(|input| input.key_pressed(Key::Enter)) && !ui.ctx().any_popup_open();
     ui.horizontal(|ui| {
-        let ok = main_button(ui, yes) || enter;
+        let ok = match blocked {
+            None => main_button(ui, yes) || enter,
+            Some(reason) => {
+                ui.add_enabled_ui(false, |ui| rust_bausteine::look::main_button(ui, yes))
+                    .inner
+                    .on_disabled_hover_text(reason);
+                false
+            }
+        };
         let no = button(ui, tr("Cancel"));
         if ok { Some(true) } else { no.then_some(false) }
     })
@@ -185,9 +198,13 @@ impl Dialog for Rename {
             Some(false) => false,
             Some(true) => {
                 let new_name = self.name.trim();
+                if new_name.is_empty() || new_name.contains(['/', '\\']) {
+                    app.error(tr("The name cannot be empty and cannot contain a slash or backslash."));
+                    return true;
+                }
                 let to = self.path.with_file_name(new_name);
-                if new_name.is_empty() || new_name.contains(['/', '\\']) || to == self.path {
-                    return to != self.path;
+                if to == self.path {
+                    return false;
                 }
                 // another spelling of the same name is no other file
                 let same = to.to_string_lossy().to_lowercase() == self.path.to_string_lossy().to_lowercase();
@@ -235,7 +252,8 @@ impl Dialog for Transfer {
             app.conf.recent_folders.insert(0, folder.clone());
             self.to = Some(folder);
         }
-        match (answer(ui, if self.copy { tr("Copy") } else { tr("Move") }), self.to.clone()) {
+        let blocked = self.to.is_none().then(|| tr("Pick a folder first."));
+        match (answer_if(ui, if self.copy { tr("Copy") } else { tr("Move") }, blocked), self.to.clone()) {
             (Some(false), _) => false,
             (Some(true), Some(to)) => {
                 let (files, copy) = (std::mem::take(&mut self.files), self.copy);
@@ -471,13 +489,13 @@ impl Files {
     /// The buttons that move or remove the selected file.
     fn edit_ui(&mut self, ui: &mut Ui) {
         let on = self.current.filter(|&index| index < self.list.len());
-        if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_UP)).on_hover_text(tr("Up")).clicked()
+        if sign_button(ui, on.is_some(), icon::ARROW_UP, tr("Up"))
             && let Some(index) = on.filter(|&index| index > 0)
         {
             self.list.swap(index, index - 1);
             self.current = Some(index - 1);
         }
-        if ui.add_enabled(on.is_some(), egui::Button::new(icon::ARROW_DOWN)).on_hover_text(tr("Down")).clicked()
+        if sign_button(ui, on.is_some(), icon::ARROW_DOWN, tr("Down"))
             && let Some(index) = on.filter(|&index| index + 1 < self.list.len())
         {
             self.list.swap(index, index + 1);
@@ -558,7 +576,8 @@ impl Dialog for SlideshowDialog {
         ui.checkbox(&mut options.fullscreen, tr("Full screen"));
         ui.checkbox(&mut options.show_text, tr("Show the file name"));
         ui.label(RichText::new(tr("P stops and goes on, Esc ends it.")).weak());
-        match answer(ui, tr("Start")) {
+        let blocked = self.files.list.is_empty().then(|| tr("Pick at least one picture first."));
+        match answer_if(ui, tr("Start"), blocked) {
             None => true,
             Some(yes) => {
                 app.conf.slideshow = self.show.clone();
@@ -758,7 +777,8 @@ impl Dialog for BatchDialog {
         if self.batch.mode != Mode::Rename {
             self.options_ui(ui);
         }
-        match answer(ui, tr("Start")) {
+        let blocked = self.files.list.is_empty().then(|| tr("Pick at least one picture first."));
+        match answer_if(ui, tr("Start"), blocked) {
             None => true,
             Some(yes) => {
                 app.conf.batch = self.batch.clone();
@@ -833,9 +853,7 @@ fn folder_ui(ui: &mut Ui, folder: &mut PathBuf) {
         {
             *folder = chosen;
         }
-        if !folder.as_os_str().is_empty()
-            && ui.button(icon::X).on_hover_text(tr("Use the folder of each file")).clicked()
-        {
+        if !folder.as_os_str().is_empty() && sign_button(ui, true, icon::X, tr("Use the folder of each file")) {
             *folder = PathBuf::new();
         }
     });
@@ -868,10 +886,10 @@ impl Dialog for Join {
         ui.radio_value(&mut self.layout, 0, tr("Side by side in one picture"));
         ui.radio_value(&mut self.layout, 1, tr("Below each other in one picture"));
         ui.radio_value(&mut self.layout, 2, tr("As pages of one TIFF file"));
-        match answer(ui, tr("Join")) {
+        let blocked = (self.files.list.len() < 2).then(|| tr("Pick at least two pictures first."));
+        match answer_if(ui, tr("Join"), blocked) {
             None => true,
             Some(false) => false,
-            Some(true) if self.files.list.len() < 2 => true,
             Some(true) => {
                 let (files, how, rotate, opt) =
                     (self.files.list.clone(), self.layout, app.conf.rotate_exif, app.conf.save_options.clone());
@@ -925,6 +943,10 @@ impl Search {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
+        // a search still running is stopped, or its names would mix into this one
+        if let Some((stop, _)) = self.running.take() {
+            stop.store(true, Relaxed);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.found = Files::default();
@@ -1622,10 +1644,8 @@ impl Dialog for Overlay {
             ui.label(tr("Opacity"));
             with_spoken_name(slider(ui, Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
         });
-        let done = answer(ui, tr("Insert"));
-        if done == Some(true) && self.file.as_os_str().is_empty() {
-            return true;
-        }
+        let blocked = self.file.as_os_str().is_empty().then(|| tr("Pick a picture first."));
+        let done = answer_if(ui, tr("Insert"), blocked);
         finish(app, done, || Op::Overlay {
             file: self.file.clone(),
             corner: self.corner,
@@ -1660,6 +1680,10 @@ impl Dialog for NewPicture {
         });
         match answer(ui, tr("OK")) {
             Some(true) => {
+                if let Err(error) = img::check_size(self.size[0], self.size[1]) {
+                    app.error(error.to_string());
+                    return true;
+                }
                 let picture = image::RgbaImage::from_pixel(self.size[0], self.size[1], image::Rgba(self.back));
                 app.save_changes_then(move |app| app.show_unsaved_picture(picture, "new"));
                 false

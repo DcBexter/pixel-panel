@@ -84,6 +84,11 @@ pub fn with_spoken_name(response: egui::Response, name: &str) -> egui::Response 
     response
 }
 
+/// A framed button that is only a sign; `name` is its tooltip, and what programs that read the screen say.
+pub fn sign_button(ui: &mut egui::Ui, on: bool, sign: &str, name: &str) -> bool {
+    with_spoken_name(ui.add_enabled(on, egui::Button::new(sign)), name).on_hover_text(name).clicked()
+}
+
 /// A menu of the menu bar, also for programs that read the screen aloud.
 fn menu(ui: &mut egui::Ui, name: &str, content: impl FnOnce(&mut egui::Ui)) {
     let response = ui.menu_button(name, content).response;
