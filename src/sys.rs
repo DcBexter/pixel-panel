@@ -56,24 +56,31 @@ const PRINTED: &str = "pixel-panel-";
 pub fn print(img: &RgbaImage) -> Result<(), String> {
     remove_printed(&std::env::temp_dir());
     let data = crate::img::encode(&[(std::sync::Arc::new(img.clone()), 0)], "png", &Default::default(), None)?;
-    // a name nobody can guess, readable only for this person: on Linux all share the folder
-    let mut file =
-        tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile().map_err(|error| error.to_string())?;
+    let mut file = printed_file(&std::env::temp_dir()).map_err(|error| error.to_string())?;
     std::io::Write::write_all(&mut file, &data).map_err(|error| error.to_string())?;
     // it stays, because printing goes on after this
     let (_, path) = file.keep().map_err(|error| error.to_string())?;
     print_file(&path)
 }
 
+/// A name nobody can guess, readable only for this person: on Linux all share the folder.
+fn printed_file(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+    tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile_in(folder)
+}
+
 /// Pictures printed an hour ago and more are not needed any longer.
 fn remove_printed(folder: &Path) {
+    // only names as `print` makes them: other files can begin like this too
+    let own = |name: &str| {
+        let random = name.strip_prefix(PRINTED).and_then(|rest| rest.strip_suffix(".png"));
+        random.is_some_and(|random| random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    };
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
         let old = || {
             let changed = entry.metadata().and_then(|metadata| metadata.modified()).ok();
             changed.and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= 3600)
         };
-        if name.starts_with(PRINTED) && name.ends_with(".png") && old() {
+        if own(&entry.file_name().to_string_lossy()) && old() {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -602,12 +609,13 @@ mod tests {
     fn printed_pictures_go_after_an_hour() {
         let dir = tempfile::tempdir().unwrap();
         let hours = |count: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(count * 3600);
-        for (name, age) in [("pixel-panel-old.png", 2), ("pixel-panel-new.png", 0), ("other.png", 2)] {
-            std::fs::write(dir.path().join(name), "").unwrap();
-            crate::img::set_date(&dir.path().join(name), hours(age));
-        }
+        let printed = || super::printed_file(dir.path()).unwrap().keep().unwrap().1;
+        let (old, new) = (printed(), printed());
+        let others = ["pixel-panel-logo.png", "pixel-panel-my logo.png", "other.png"].map(|name| dir.path().join(name));
+        others.iter().for_each(|path| std::fs::write(path, "").unwrap());
+        others.iter().chain([&old]).for_each(|path| crate::img::set_date(path, hours(2)));
         super::remove_printed(dir.path());
-        let left = |name: &str| dir.path().join(name).exists();
-        assert!(!left("pixel-panel-old.png") && left("pixel-panel-new.png") && left("other.png"));
+        assert!(!old.exists() && new.exists());
+        assert!(others.iter().all(|path| path.exists()), "files of the person stay");
     }
 }
