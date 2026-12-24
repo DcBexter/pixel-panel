@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    (/option or --option)
 
+/help  /version
 /fs  /thumbs  /title=text  /pos=(x,y,w,h)     how the window opens
 /slideshow=folder or list.txt  /closeslideshow
 /filelist=list.txt  /file=name  /page=N
@@ -60,6 +61,7 @@ pub struct Args {
     pub exit: bool,
     pub help: bool,
     pub register: Option<bool>,
+    pub version: bool,
     pub defaults: bool,
     pub updated: bool,
     pub screenshot: Option<PathBuf>,
@@ -87,7 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         // on Linux a slash begins a path
-        let opt = arg.strip_prefix("--").or_else(|| arg.strip_prefix('/').filter(|_| cfg!(windows)));
+        let opt = arg.strip_prefix("--").or_else(|| arg.strip_prefix('/').filter(|_| cfg!(windows) || !is_path(&arg)));
         let Some(opt) = opt else {
             parsed.files.extend(expand_wildcards(Path::new(&arg)));
             continue;
@@ -98,6 +100,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         let text = || value.clone().ok_or_else(bad);
         let num = || value.as_deref().and_then(|value| value.parse::<f32>().ok()).ok_or_else(bad);
         match name.to_lowercase().as_str() {
+        let side = || num().and_then(|length| if length >= 1.0 { Ok(length) } else { Err(bad()) });
             "fs" | "one_fs" => parsed.fullscreen = true,
             "thumbs" => parsed.thumbs = true,
             "title" => parsed.title = Some(text()?),
@@ -142,10 +145,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 }));
             }
             "resize_long" => {
-                parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Long, ..Default::default() }))
+                parsed.ops.push(Op::Resize(Resize { width: side()?, side: Side::Long, ..Default::default() }))
             }
             "resize_short" => {
-                parsed.ops.push(Op::Resize(Resize { width: num()?, side: Side::Short, ..Default::default() }))
+                parsed.ops.push(Op::Resize(Resize { width: side()?, side: Side::Short, ..Default::default() }))
             }
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
@@ -153,6 +156,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "crop" => {
                 let [x, y, width, height, corner] = parse_numbers(&text()?).ok_or_else(bad)?;
                 parsed.ops.push(Op::CropAt {
+                if width < 1.0 || height < 1.0 {
+                    return Err(bad());
+                }
                     size: [width as u32, height as u32],
                     at: [x as i32, y as i32],
                     corner: corner as u8,
@@ -169,9 +175,8 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "hflip" => parsed.ops.push(Op::FlipH),
             "vflip" => parsed.ops.push(Op::FlipV),
             "gray" => parsed.ops.push(Op::Gray),
-            "invert" => parsed.ops.push(Op::Negative(None)),
+            "invert" | "swap_bw" => parsed.ops.push(Op::Negative(None)),
             "auto" => parsed.ops.push(Op::Auto),
-            "swap_bw" => parsed.ops.push(Op::Negative(None)),
             "bright" => colors.brightness = num()? as i32,
             "contrast" => colors.contrast = num()? as i32,
             "gamma" => colors.gamma = num()?,
@@ -185,11 +190,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 let effect = serde_json::from_value(name.trim().into()).map_err(|_| bad())?;
                 parsed.ops.push(Op::Effect(effect, strength.trim().parse().map_err(|_| bad())?));
             }
-            "bpp" => {
-                if let bits @ (1 | 4 | 8) = num()? as u32 {
-                    parsed.ops.push(Op::Depth { colors: 1 << bits, dither: true, gray: false });
-                }
-            }
+            "bpp" => match num()? as u32 {
+                bits @ (1 | 4 | 8) => parsed.ops.push(Op::Depth { colors: 1 << bits, dither: true, gray: false }),
+                // what pictures have anyway
+                24 | 32 => {}
+                _ => return Err(bad()),
+            },
             "jpgq" => parsed.save_options.quality = num()? as u8,
             "tifc" => parsed.save_options.tiff_packing = num()? as u8,
             "dpi" => parsed.save_options.dpi = num()? as u16,
@@ -204,13 +210,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "one" => {}
             "?" | "help" => parsed.help = true,
             "register" => parsed.register = Some(true),
+            "version" => parsed.version = true,
             "unregister" => parsed.register = Some(false),
             "defaults" => parsed.defaults = true,
             "updated" => parsed.updated = true,
             "screenshot" => parsed.screenshot = Some(value.or_else(|| args.next()).ok_or_else(bad)?.into()),
             "show" => parsed.show_command = value,
             // a file from the root folder, e.g. "/picture.jpg"
-            _ if Path::new(&arg).exists() => parsed.files.push(arg.into()),
+            _ if Path::new(&arg).exists() || cfg!(not(windows)) && arg.starts_with('/') => {
+                parsed.files.extend(expand_wildcards(Path::new(&arg)));
+            }
             _ => return Err(bad()),
         }
     }
@@ -228,6 +237,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 }
 
 /// "(first,file,file…)": adds the files and returns the first.
+/// "/home/me/a.jpg" or "/a.jpg", but not "/convert=/home/me/*.jpg"
+fn is_path(arg: &str) -> bool {
+    Path::new(arg).exists() || arg.split('=').next().unwrap_or(arg)[1..].contains('/')
+}
+
 fn first_and_files(files: &mut Vec<PathBuf>, value: &str) -> String {
     let parts = split_list(value);
     files.extend(parts[1..].iter().flat_map(|file| expand_wildcards(Path::new(file))));
@@ -317,6 +331,10 @@ impl Args {
             return Some(0);
         }
         if let Some(enabled) = self.register {
+        if self.version {
+            println!("Pixel Panel {}", env!("CARGO_PKG_VERSION"));
+            return Some(0);
+        }
             return Some(exit_code(
                 self.silent,
                 if enabled { crate::sys::register() } else { crate::sys::unregister() },
@@ -545,9 +563,13 @@ mod tests {
         assert!(matches!(&p(&["--crop=(1,2,30,40,3)"]).ops[0], Op::CropAt { size: [30, 40], at: [1, 2], corner: 3 }));
         assert_eq!(p(&["--screenshot", "x.png"]).screenshot, Some("x.png".into()));
         assert_eq!(p(&["--page=3"]).page, 2);
-        assert!(parse(["--nonsense".to_string()]).is_err() && parse(["--resize=(a,b)".to_string()]).is_err());
-        #[cfg(windows)]
-        assert!(p(&["/hflip", "/fs"]).fullscreen);
+        let bad = ["--nonsense", "--resize=(a,b)", "--crop=(10,10)", "--resize_long=0", "--bpp=2"]
+            .map(|arg| (arg, parse([arg.to_string()])));
+        assert!(bad.iter().all(|(_, args)| args.is_err()), "{bad:?}");
+        assert!(p(&["/hflip", "/fs"]).fullscreen && p(&["--version"]).version);
+        assert_eq!(p(&["/convert=/out/*.png"]).convert.as_deref(), Some("/out/*.png"));
+        #[cfg(not(windows))]
+        assert_eq!(p(&["/gone.jpg", "/home/gone.jpg"]).files.len(), 2);
     }
 
     #[test]
