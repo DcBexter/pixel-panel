@@ -534,7 +534,7 @@ impl App {
         for name in names.split(',') {
             let found = ui::MENU_COMMANDS
                 .iter()
-                .chain(&[Command::Paint, Command::Ocr, Command::Scan])
+                .chain(&[Command::Paint, Command::Ocr, Command::Scan, Command::Update])
                 .find(|command| format!("{command:?}").eq_ignore_ascii_case(name))
                 .copied();
             if let Some(command) = found {

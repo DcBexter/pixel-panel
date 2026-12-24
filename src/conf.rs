@@ -110,6 +110,8 @@ pub struct Conf {
     pub update_off: bool,
     pub update_last: i64,
     pub update_found: String,
+    /// what is new in it, as Markdown
+    pub update_notes: String,
 }
 
 impl Default for Conf {
@@ -152,6 +154,7 @@ impl Default for Conf {
             update_off: false,
             update_last: 0,
             update_found: String::new(),
+            update_notes: String::new(),
         }
     }
 }
