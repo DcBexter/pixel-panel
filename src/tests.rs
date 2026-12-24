@@ -649,3 +649,61 @@ fn pictures_too_large_to_keep_together_are_not_loaded_again_and_again() {
     assert_eq!(rig.app().loaded.len(), 1);
     assert!(rig.app().loading.is_empty(), "the one that went is not loaded again");
 }
+
+#[test]
+fn a_file_that_is_gone_does_not_come_back_into_the_list() {
+    let mut rig = Rig::new(4);
+    rig.key(NONE, Key::Space);
+    std::fs::remove_file(rig.file("p2.png")).unwrap();
+    rig.key(NONE, Key::F5);
+    rig.wait(|app| app.list_rx.is_none());
+    let left = ["p1.png", "p3.png", "p4.png"].map(|name| rig.file(name));
+    let app = rig.app();
+    assert_eq!((&app.files[..], app.position), (&left[..], 1));
+    // the next one is that behind it, though it has its place already
+    rig.key(NONE, Key::Space);
+    assert_eq!((rig.size(), rig.app().position), ((120, 80), 1));
+    // a name that does not say that it is a picture still counts while the file is there
+    let odd = rig.file("p1.odd");
+    std::fs::rename(rig.file("p1.png"), &odd).unwrap();
+    rig.app().open(&odd);
+    rig.wait(|app| app.list_rx.is_none());
+    let app = rig.app();
+    assert_eq!((app.files.len(), &app.files[0]), (3, &odd));
+}
+
+#[test]
+fn a_damaged_file_that_is_renamed_or_deleted_does_not_come_back() {
+    let mut rig = Rig::new(3);
+    let (old, new) = (rig.file("p2.png"), rig.file("q.png"));
+    std::fs::write(&old, "damaged").unwrap();
+    rig.app().loaded.clear();
+    rig.key(NONE, Key::Space);
+    assert!(rig.app().failed().is_some());
+    std::fs::rename(&old, &new).unwrap();
+    rig.app().files_changed(&[], &[(old, new.clone())]);
+    assert_eq!(rig.app().failed().map(|failed| &failed.0), Some(&new));
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.list_rx.is_none());
+    let all = ["q.png", "p3.png", "p1.png"].map(|name| rig.file(name));
+    let app = rig.app();
+    assert_eq!((&app.files[..], app.position), (&all[..], 0));
+    std::fs::remove_file(&new).unwrap();
+    rig.app().files_changed(&[new], &[]);
+    rig.wait(|app| app.doc.is_some());
+    assert_eq!((rig.size(), rig.app().files.len()), ((120, 80), 2));
+    assert_eq!(rig.app().failed(), None);
+}
+
+#[test]
+fn a_list_on_its_way_is_read_again_after_renaming() {
+    let mut rig = Rig::new(2);
+    let (first, old, new) = (rig.file("p1.png"), rig.file("p2.png"), rig.file("q.png"));
+    let (tx, rx) = channel();
+    tx.send(rig.app().files.clone()).unwrap();
+    rig.app().list_rx = Some((first.clone(), rx));
+    std::fs::rename(&old, &new).unwrap();
+    rig.app().files_changed(&[], &[(old, new.clone())]);
+    rig.wait(|app| app.list_rx.is_none());
+    assert_eq!(rig.app().files, [first, new]);
+}

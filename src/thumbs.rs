@@ -357,6 +357,7 @@ impl App {
     fn reload_thumbs(&mut self) {
         let rx = crate::list_sorted_in_back(
             self.thumbs.folder.clone(),
+            None,
             self.conf.sort,
             self.conf.sort_descending,
             self.ctx.clone(),

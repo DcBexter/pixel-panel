@@ -396,12 +396,22 @@ pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path))
 }
 
-/// The viewable files of a folder, sorted, read on a thread: a network folder takes long.
-pub fn list_sorted_in_back(dir: PathBuf, key: Sort, down: bool, ctx: egui::Context) -> Receiver<Vec<PathBuf>> {
+/// The viewable files of a folder, sorted, read on a thread: a network folder takes long. `shown` is in the list even
+/// when its name does not say that it is a picture, as long as the file is there.
+pub fn list_sorted_in_back(
+    dir: PathBuf,
+    shown: Option<PathBuf>,
+    key: Sort,
+    down: bool,
+    ctx: egui::Context,
+) -> Receiver<Vec<PathBuf>> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut list = list_viewable(&dir);
         sort(&mut list, key, down);
+        if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
+            list.insert(0, path);
+        }
         let _ = tx.send(list);
         ctx.request_repaint();
     });
@@ -632,6 +642,12 @@ impl App {
         shown.map(PathBuf::as_path).filter(|path| path.is_absolute() || path.exists())
     }
 
+    /// The file that is shown or on its way, also when it cannot be shown.
+    fn current(&self) -> Option<&Path> {
+        let wanted = self.wanted.as_ref().map(|wanted| wanted.0.as_path());
+        wanted.or(self.path()).or(self.error.as_ref().map(|failed| failed.0.as_path()))
+    }
+
     pub fn image(&self) -> Option<&Arc<RgbaImage>> {
         self.frames.get(self.frame).or(self.frames.first()).map(|frame| &frame.0)
     }
@@ -668,7 +684,8 @@ impl App {
 
     fn read_folder(&mut self, path: &Path) {
         let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
-        let rx = list_sorted_in_back(dir, self.conf.sort, self.conf.sort_descending, self.ctx.clone());
+        let shown = Some(path.to_path_buf());
+        let rx = list_sorted_in_back(dir, shown, self.conf.sort, self.conf.sort_descending, self.ctx.clone());
         self.list_rx = Some((path.to_path_buf(), rx));
     }
 
@@ -694,13 +711,15 @@ impl App {
             return;
         }
         self.browsing_forward = step > 0;
-        let to = self.position as isize + step;
+        // the file shown is gone, and the next one has its place already
+        let gone = self.current().is_some_and(|path| self.files.get(self.position).is_none_or(|file| file != path));
+        let to = self.position as isize + if gone && step > 0 { step - 1 } else { step };
         let to = if self.conf.loop_folder || self.slideshow.is_some() {
             to.rem_euclid(count)
         } else {
             to.clamp(0, count - 1)
         };
-        if to != self.position as isize {
+        if gone || to != self.position as isize {
             self.go_to(to as usize);
         }
     }
@@ -771,24 +790,15 @@ impl App {
 
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
-        if let Some((path, list)) =
-            self.list_rx.as_ref().and_then(|(path, rx)| Some((path.clone(), rx.try_recv().ok()?)))
-        {
-            self.list_rx = None;
-            if !self.files_are_own_list && !list.is_empty() {
-                // the file shown stays in the list even when its name does not say that it is a picture
-                self.files = list;
-                let failed = self.error.as_ref().map(|failed| &failed.0);
-                let shown = self.wanted.as_ref().map(|wanted| wanted.0.as_path()).or(self.path());
-                let now = shown.or(failed.map(PathBuf::as_path)).map_or(path, Path::to_path_buf);
-                match self.files.iter().position(|file| *file == now) {
-                    Some(index) => self.position = index,
-                    None => {
-                        self.files.insert(0, now);
-                        self.position = 0;
-                    }
-                }
-            }
+        let Some((path, rx)) = &self.list_rx else { return };
+        let Ok(list) = rx.try_recv() else { return };
+        let now = self.current().unwrap_or(path);
+        let place = list.iter().position(|file| file == now);
+        self.list_rx = None;
+        if !self.files_are_own_list && !list.is_empty() {
+            // a file that is gone leaves its place to the next one
+            self.position = place.unwrap_or(self.position.min(list.len() - 1));
+            self.files = list;
         }
     }
 
@@ -1017,10 +1027,14 @@ impl App {
             if let Some(doc) = self.doc.as_mut().filter(|doc| doc.path == *old_path) {
                 Arc::make_mut(doc).path = new_path.clone();
             }
+            if let Some(failed) = self.error.as_mut().filter(|failed| failed.0 == *old_path) {
+                failed.0 = new_path.clone();
+            }
         }
         if !gone.is_empty() {
             let playing = self.player.as_ref().map(|player| &player.path).or(self.released.as_ref());
-            let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing);
+            let failed = self.error.as_ref().map(|failed| &failed.0);
+            let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing).or(failed);
             let shown_gone = shown.is_some_and(|path| gone.contains(path));
             let before =
                 self.files[..self.position.min(self.files.len())].iter().filter(|file| gone.contains(file)).count();
@@ -1028,7 +1042,7 @@ impl App {
             self.position = (self.position - before).min(self.files.len().saturating_sub(1));
             gone.iter().for_each(|path| self.forget_loaded(path));
             if shown_gone {
-                self.dirty = false;
+                (self.dirty, self.error) = (false, None);
                 if self.files.is_empty() {
                     self.reset()
                 } else {
@@ -1039,7 +1053,8 @@ impl App {
         self.thumbs.files_changed(gone, renamed);
         // a list on its way may still have the old names
         if let Some((path, _)) = self.list_rx.take() {
-            self.read_folder(&path);
+            let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
+            self.read_folder(new_path.unwrap_or(&path));
         }
     }
 
