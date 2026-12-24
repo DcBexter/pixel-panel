@@ -208,6 +208,8 @@ pub struct App {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     list_rx: Option<(PathBuf, Receiver<Vec<PathBuf>>)>,
+    /// dropped on the window, but not opened yet
+    dropped: Vec<PathBuf>,
     closing: bool,
     last_title: String,
     shown_ms: u128,
@@ -508,6 +510,7 @@ impl App {
             tx,
             rx,
             list_rx: None,
+            dropped: Vec::new(),
             closing: false,
             last_title: String::new(),
             shown_ms: 0,
@@ -1739,9 +1742,18 @@ impl App {
     }
 
     fn dropped(&mut self) {
-        let files: Vec<PathBuf> = self
+        let new: Vec<PathBuf> = self
             .ctx
             .input(|input| input.raw.dropped_files.iter().map(|dropped| dropped.path().to_path_buf()).collect());
+        let waited = new.is_empty();
+        if !waited {
+            self.dropped = new;
+        }
+        // what came during a job also waits for the window with its report, or a question could take that one's place
+        if self.job.is_some() || (waited && self.dialog.is_some()) {
+            return;
+        }
+        let files = std::mem::take(&mut self.dropped);
         if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&files)) {
             return;
         }
@@ -1777,9 +1789,7 @@ impl App {
             self.load_step();
         }
         self.keys();
-        if self.job.is_none() {
-            self.dropped();
-        }
+        self.dropped();
         self.media_step();
         if self.job.is_none() {
             self.show_step();

@@ -495,6 +495,36 @@ fn a_running_job_keeps_the_picture_it_started_with() {
 }
 
 #[test]
+fn a_file_dropped_during_a_job_opens_after_its_report() {
+    #[derive(Debug)]
+    struct Dropped(PathBuf);
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            Err("only the name counts".into())
+        }
+    }
+    let mut rig = Rig::new(2);
+    let (finish, finished) = channel::<()>();
+    rig.app().run_in_background("Working …", move || {
+        let _ = finished.recv();
+        Box::new(|app| app.open_dialog(dialogs::Unsaved(None)))
+    });
+    let second = rig.file("p2.png");
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(second)));
+    rig.h.run_steps(3);
+    finish.send(()).unwrap();
+    rig.wait(|app| app.job.is_none());
+    rig.h.run_steps(3);
+    assert!(rig.app().dialog.is_some() && rig.size() == (100, 80), "the report stays, the file waits");
+    rig.app().close_dialog();
+    rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[test]
 fn moving_asks_before_unsaved_changes_are_lost() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
