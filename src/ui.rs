@@ -589,20 +589,20 @@ impl App {
     fn zoom_box(&mut self, ui: &mut egui::Ui) {
         let open = !self.frames.is_empty() && !self.in_thumbs;
         let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
+        const WIDTH: f32 = 72.0;
+        // unlike a button it would not go to the next line by itself
+        if ui.available_size_before_wrap().x < WIDTH + 2.0 * step::XS {
+            ui.end_row();
+        }
         ui.add_space(step::XS);
-        // added like a button, so that the line breaks around it as around the buttons
-        let combo = ui.add(|ui: &mut egui::Ui| {
-            ui.add_enabled_ui(open, |ui| {
-                egui::ComboBox::from_id_salt("zoom")
-                    .width(72.0)
-                    .selected_text(now)
-                    .height(500.0)
-                    .show_ui(ui, |ui| self.zoom_menu(ui))
-                    .response
-            })
-            .inner
+        let combo = ui.add_enabled_ui(open, |ui| {
+            egui::ComboBox::from_id_salt("zoom")
+                .width(WIDTH)
+                .selected_text(now)
+                .height(500.0)
+                .show_ui(ui, |ui| self.zoom_menu(ui))
         });
-        with_spoken_name(combo, tr("Zoom"));
+        with_spoken_name(combo.inner.response, tr("Zoom"));
         ui.add_space(step::XS);
     }
 

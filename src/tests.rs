@@ -471,6 +471,21 @@ fn zoom_shows_the_old_picture_until_it_rests() {
 }
 
 #[test]
+fn a_narrow_window_shows_the_whole_toolbar() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    for width in [330.0, 390.0, 430.0, 1000.0] {
+        rig.h.set_size(vec2(width, 700.0));
+        rig.h.run_steps(3);
+        for name in ["Zoom", "Zoom in", "Image information", "About Pixel Panel"] {
+            let right = rig.h.get_by_label(name).rect().right();
+            assert!(right <= width, "{name} ends at {right} of {width}");
+        }
+    }
+}
+
+#[test]
 fn sorting_keeps_the_picture_shown() {
     let mut rig = Rig::new(3);
     rig.app().run(Command::SortDown);
