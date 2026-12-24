@@ -269,6 +269,12 @@ fn a_jpg_file_is_turned_from_the_keys() {
     assert_eq!((rig.size(), rig.app().dirty), ((32, 64), false));
 }
 
+/// Held while a test plays something: without a sound card libmpv tries SDL, which cannot start twice at once.
+pub fn one_player() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// A second of silence as a WAV file.
 pub fn silence() -> Vec<u8> {
     let mut wav =
@@ -280,6 +286,7 @@ pub fn silence() -> Vec<u8> {
 /// A server plays nothing. There the message takes the place of the sound, and everything else is the same.
 #[test]
 fn a_sound_between_pictures() {
+    let _one = one_player();
     let mut rig = Rig::new(2);
     let (sound, moved) = (rig.file("p1a.wav"), rig.file("p3.wav"));
     std::fs::write(&sound, silence()).unwrap();

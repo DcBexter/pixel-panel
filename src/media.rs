@@ -832,6 +832,7 @@ mod tests {
     /// Plays a sound that is made here, up to its end. Servers have no parts for it, and that has to be told.
     #[test]
     fn a_sound_plays_to_its_end() {
+        let _one = crate::tests::one_player();
         let dir = tempfile::tempdir().unwrap();
         // letters that mean something in an address
         let path = dir.path().join("50% ä #1.wav");
@@ -856,6 +857,7 @@ mod tests {
     /// In Windows this needs the library in the folder of the settings; without it nothing is said.
     #[test]
     fn the_free_library_plays_a_sound() {
+        let _one = crate::tests::one_player();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ä #1.wav");
         std::fs::write(&path, crate::tests::silence()).unwrap();
@@ -893,6 +895,7 @@ mod tests {
 
     #[test]
     fn a_file_that_is_no_video_is_told() {
+        let _one = crate::tests::one_player();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.mp4");
         std::fs::write(&path, "nothing").unwrap();
