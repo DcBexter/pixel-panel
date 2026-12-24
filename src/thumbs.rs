@@ -35,14 +35,29 @@ struct Wanted {
     list: Vec<PathBuf>,
     side: u32,
     rotate: bool,
-    /// in the hands of a thread
+    /// in the hands of a thread, or finished and not taken in yet
     busy: std::collections::HashSet<PathBuf>,
     stop: bool,
 }
 
+/// The picture, the side it was made for, and what came out.
+type Finished = (PathBuf, u32, ThumbResult);
+
 struct Workers {
     wanted: Arc<(Mutex<Wanted>, Condvar)>,
-    rx: Receiver<(PathBuf, u32, ThumbResult)>,
+    rx: Receiver<Finished>,
+}
+
+impl Workers {
+    /// Only what is taken in here can be wanted again: what is finished a moment later would be made twice.
+    fn take_finished(&self) -> Vec<Finished> {
+        let finished: Vec<_> = self.rx.try_iter().collect();
+        let mut wanted = self.wanted.0.lock().unwrap();
+        for (path, ..) in &finished {
+            wanted.busy.remove(path);
+        }
+        finished
+    }
 }
 
 impl Drop for Workers {
@@ -263,14 +278,13 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 }
 
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
-fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<(PathBuf, u32, ThumbResult)>, ctx: &egui::Context) {
+fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<Finished>, ctx: &egui::Context) {
     while let Some((path, side, rotate)) = next_job(wanted) {
         let result =
             std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
-        if tx.send((path.clone(), side, result)).is_err() {
+        if tx.send((path, side, result)).is_err() {
             return;
         }
-        wanted.0.lock().unwrap().busy.remove(&path);
         ctx.request_repaint();
     }
 }
@@ -287,9 +301,7 @@ impl App {
             self.thumbs.textures.clear();
         }
         let ctx = self.ctx.clone();
-        let mut got: Vec<_> = self.thumbs.workers(&ctx).rx.try_iter().collect();
-        for (path, thumb_side, result) in got.drain(..).filter(|job| job.1 == side) {
-            debug_assert_eq!(thumb_side, side);
+        for (path, _, result) in self.thumbs.workers(&ctx).take_finished().into_iter().filter(|job| job.1 == side) {
             let thumb = Self::thumb_from(&ctx, result);
             self.thumbs.textures.insert(path, thumb);
         }
@@ -639,6 +651,24 @@ mod tests {
         let mut thumbs = Thumbs { listing: Some(rx), ..Default::default() };
         thumbs.take_listing();
         assert!(!thumbs.loading());
+    }
+
+    #[test]
+    fn a_finished_thumbnail_is_not_made_again_before_it_is_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbaImage::new(8, 8).save(&path).unwrap();
+        let (ctx, (tx, finished)) = (egui::Context::default(), channel());
+        ctx.set_request_repaint_callback(move |_| _ = tx.send(()));
+        let mut thumbs = Thumbs::default();
+        let workers = thumbs.workers(&ctx);
+        let state = || workers.wanted.0.lock().unwrap();
+        (state().list, state().side) = (vec![path.clone()], 8);
+        workers.wanted.1.notify_all();
+        finished.recv().unwrap();
+        assert!(state().busy.contains(&path));
+        assert_eq!(workers.take_finished().len(), 1);
+        assert!(state().busy.is_empty());
     }
 
     #[test]
