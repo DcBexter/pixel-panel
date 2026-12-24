@@ -6,9 +6,11 @@ use eframe::egui::{
 };
 use rust_bausteine::look::{icon, slider, step};
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
 
@@ -16,6 +18,9 @@ type ThumbResult = Result<(image::RgbaImage, (u32, u32)), String>;
 const MAX_TEXTURES: usize = 1500;
 /// The memory the textures may take; a big thumbnail on a big screen takes much of it.
 const MAX_TEXTURE_BYTES: usize = 512 << 20;
+
+/// Most folders are read in this time: waiting for them is quicker than a frame without pictures.
+const SHORT_WAIT: Duration = Duration::from_millis(30);
 
 enum Thumb {
     Ready(egui::TextureHandle, (u32, u32)),
@@ -95,9 +100,10 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
+        // the listing knows the type already; only a link has to be looked at
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir()))
         .filter(|entry| !hidden(entry))
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
         .collect();
     folders.sort_by(|a, b| compare_natural(&ui::file_name(a), &ui::file_name(b)));
     folders
@@ -157,15 +163,15 @@ impl Thumbs {
         self.files = files;
     }
 
-    /// Takes in the folder listing once the background has read it.
-    fn take_listing(&mut self) {
-        match self.listing.as_ref().map(Receiver::try_recv) {
+    /// Takes in the folder listing once the background has read it, which may take a moment.
+    fn take_listing(&mut self, wait: Duration) {
+        match self.listing.as_ref().map(|rx| rx.recv_timeout(wait)) {
             Some(Ok(files)) => {
                 self.set_files(files);
                 (self.wanted, self.listing) = (None, None);
             }
             // the thread is gone
-            Some(Err(TryRecvError::Disconnected)) => self.listing = None,
+            Some(Err(RecvTimeoutError::Disconnected)) => self.listing = None,
             _ => {}
         }
     }
@@ -173,6 +179,30 @@ impl Thumbs {
     /// The folder is still being listed.
     pub fn loading(&self) -> bool {
         self.reload || self.listing.is_some()
+    }
+
+    /// Keeps the textures within their limits. The nearest to what is seen stay, up to three quarters of the limits, so
+    /// that not every new one brings the next round; what is seen always does.
+    fn drop_far_textures(&mut self, seen: &Range<usize>) {
+        let bytes: usize = self.textures.values().map(texture_bytes).sum();
+        if self.textures.len() <= MAX_TEXTURES && bytes <= MAX_TEXTURE_BYTES {
+            return;
+        }
+        let distance =
+            |index: usize| if index < seen.start { seen.start - index } else { index.saturating_sub(seen.end) };
+        let places = self.files.iter().enumerate().filter(|(_, file)| self.textures.contains_key(*file));
+        let mut order: Vec<(usize, &PathBuf)> = places.map(|(index, file)| (distance(index), file)).collect();
+        order.sort_by_key(|(distance, _)| *distance);
+        let (mut kept, mut size) = (0, 0);
+        let mut near = std::collections::HashSet::new();
+        for (away, file) in order {
+            let of = texture_bytes(&self.textures[file]);
+            if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
+                (kept, size) = (kept + 1, size + of);
+                near.insert(file.clone());
+            }
+        }
+        self.textures.retain(|path, _| near.contains(path));
     }
 
     pub fn forget(&mut self, path: &Path) {
@@ -292,10 +322,12 @@ fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<Finished>, ctx: &eg
 impl App {
     pub fn thumbs_ui(&mut self, ui: &mut egui::Ui) {
         let side = (self.conf.thumb_size * ui.pixels_per_point()).round() as u32;
+        let mut wait = Duration::ZERO;
         if std::mem::take(&mut self.thumbs.reload) {
             self.reload_thumbs();
+            wait = SHORT_WAIT;
         }
-        self.thumbs.take_listing();
+        self.thumbs.take_listing(wait);
         if self.thumbs.side != side {
             self.thumbs.side = side;
             self.thumbs.textures.clear();
@@ -496,32 +528,7 @@ impl App {
                 shared.1.notify_all();
             }
         }
-        let bytes: usize = self.thumbs.textures.values().map(texture_bytes).sum();
-        if self.thumbs.textures.len() > MAX_TEXTURES || bytes > MAX_TEXTURE_BYTES {
-            // the nearest to what is seen stay, up to three quarters of the limits, so that not every new one
-            // brings the next round; what is seen always does
-            let distance =
-                |index: usize| if index < seen.start { seen.start - index } else { index.saturating_sub(seen.end) };
-            let mut order: Vec<(usize, &PathBuf)> = self
-                .thumbs
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, file)| self.thumbs.textures.contains_key(*file))
-                .map(|(index, file)| (distance(index), file))
-                .collect();
-            order.sort_by_key(|(distance, _)| *distance);
-            let (mut kept, mut size) = (0, 0);
-            let mut near = std::collections::HashSet::new();
-            for (away, file) in order {
-                let of = texture_bytes(&self.thumbs.textures[file]);
-                if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
-                    (kept, size) = (kept + 1, size + of);
-                    near.insert(file.clone());
-                }
-            }
-            self.thumbs.textures.retain(|path, _| near.contains(path));
-        }
+        self.thumbs.drop_far_textures(&seen);
         if open {
             self.open_picked();
         }
@@ -633,7 +640,7 @@ mod tests {
         // picked while the list is on its way
         thumbs.pick(2, false, false);
         tx.send(paths(&["d", "c", "b", "a"])).unwrap();
-        thumbs.take_listing();
+        thumbs.take_listing(Duration::ZERO);
         assert_eq!((thumbs.picked(), thumbs.cursor, thumbs.loading()), (paths(&["c"]), 1, false));
         // the next one takes the place of a deleted one, a renamed one stays picked
         thumbs.files_changed(&paths(&["c"]), &[]);
@@ -649,8 +656,41 @@ mod tests {
     fn a_listing_that_breaks_off_does_not_load_forever() {
         let (_, rx) = channel();
         let mut thumbs = Thumbs { listing: Some(rx), ..Default::default() };
-        thumbs.take_listing();
+        thumbs.take_listing(Duration::ZERO);
         assert!(!thumbs.loading());
+    }
+
+    #[test]
+    fn the_tree_shows_folders_and_links_to_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("f2")).unwrap();
+        std::fs::create_dir(at("f10")).unwrap();
+        std::fs::write(at("f3.png"), "").unwrap();
+        #[cfg(windows)]
+        let link = |from: &str, to: &str| {
+            let mut command = std::process::Command::new("cmd");
+            assert!(command.args(["/c", "mklink", "/J"]).args([at(from), at(to)]).output().unwrap().status.success());
+        };
+        #[cfg(not(windows))]
+        let link = |from: &str, to: &str| std::os::unix::fs::symlink(at(to), at(from)).unwrap();
+        link("f4", "f2");
+        // one that leads nowhere is no folder
+        std::fs::create_dir(at("gone")).unwrap();
+        link("f5", "gone");
+        std::fs::remove_dir(at("gone")).unwrap();
+        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(at));
+    }
+
+    #[test]
+    fn textures_far_away_go_first() {
+        let files: Vec<_> = (0..MAX_TEXTURES + 1).map(|index| PathBuf::from(index.to_string())).collect();
+        let textures = files.iter().map(|file| (file.clone(), Thumb::Bad)).collect();
+        let mut thumbs = Thumbs { files, textures, ..Default::default() };
+        thumbs.drop_far_textures(&(1000..1020));
+        assert_eq!(thumbs.textures.len(), MAX_TEXTURES / 4 * 3);
+        let kept = |index: usize| thumbs.textures.contains_key(&thumbs.files[index]);
+        assert!((1000..1020).all(kept) && !kept(0) && kept(MAX_TEXTURES));
     }
 
     #[test]
