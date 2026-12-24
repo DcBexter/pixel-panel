@@ -23,7 +23,8 @@ Für Bilder der Oberfläche: `pixel-panel --screenshot bild.png`.
 
 ## Release
 
-1. `version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), die Neuerungen in `packaging/neuerungen.md` unter „## Neu in X.Y.Z“ beschreiben, per PR nach `main` bringen.
-2. Auf dem neuen Stand von `main`: `git tag vX.Y.Z` und `git push origin vX.Y.Z`.
+`version` in `Cargo.toml` erhöhen, `cargo check` ausführen (aktualisiert `Cargo.lock`), die Neuerungen in `packaging/neuerungen.md` unter „## Neu in X.Y.Z“ beschreiben und per PR nach `main` bringen. **Mit dem Merge geht die Version hinaus**, der Tag entsteht dabei von selbst.
 
 `release.yml` testet, baut, installiert und entfernt jedes Paket (Windows, Ubuntu, Debian, Fedora, openSUSE) und veröffentlicht. Installierte Programme bieten die neue Version danach von selbst an. Von Hand gestartet macht der Workflow dasselbe ohne Veröffentlichung, sinnvoll nach Änderungen an `packaging/`: `gh workflow run release.yml --ref <Branch>`.
+
+Neue Versionen der eigenen Bibliotheken ([egui-app-update](https://github.com/DcBexter/egui-app-update), [egui-look](https://github.com/DcBexter/egui-look)) bringt Renovate herein. Passt die Schnittstelle noch, erhöht es die Version des Programms gleich mit und merged nach grünen Prüfungen. Die Neuerungen kommen dann aus dem Release der Bibliothek.

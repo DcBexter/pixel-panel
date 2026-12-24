@@ -1,17 +1,19 @@
-# Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
+# Hat die Version in Cargo.toml auf main noch keinen Tag: testen, Pakete bauen, Installation ausprobieren, taggen und
+# als GitHub-Release veröffentlichen.
 # Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/.github, hier nur, was Pixel Panel eigen ist.
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
+  # nacheinander: so sieht der zweite Lauf den Tag des ersten
   group: release-${{ github.ref }}
 
 jobs:
