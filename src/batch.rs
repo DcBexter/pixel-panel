@@ -298,7 +298,7 @@ pub struct Progress {
 /// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
 /// the memory nobody uses, of which half may be taken.
 fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
-    (free / 2 / (largest_pixels * 16).max(1)).clamp(1, threads as u64) as usize
+    (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
 }
 
 /// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
@@ -645,6 +645,8 @@ mod tests {
         assert_eq!(pictures_at_once(16 * GB, 12_000_000, 16), 16);
         assert_eq!(pictures_at_once(4 * GB, 50_000_000, 16), 2);
         assert_eq!([pictures_at_once(0, 50_000_000, 16), pictures_at_once(GB, 0, 8)], [1, 8]);
+        // a header can claim 2^31 by 2^31 pixels: 2^62 times 16 bytes is more than a u64 holds
+        assert_eq!(pictures_at_once(GB, 1 << 62, 8), 1);
         assert!(crate::sys::free_memory().is_some_and(|bytes| bytes > 1 << 20));
     }
 }
