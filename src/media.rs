@@ -47,7 +47,7 @@ const HEVC: Extension = in_store("HEVC (H.265)", "ms-windows-store://pdp/?Produc
 const AV1: Extension = in_store("AV1", "ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V");
 const VP9: Extension = in_store("VP9", "ms-windows-store://pdp/?ProductId=9N4D0MSMP0PT");
 const MPEG2: Extension = in_store("MPEG-2", "ms-windows-store://pdp/?ProductId=9N95Q1ZZPMH4");
-const WEB: Extension = in_store("Ogg", "ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS");
+const OGG: Extension = in_store("Ogg", "ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS");
 /// The N editions of Windows come without everything for video and sound.
 const FEATURES: Extension =
     Extension { name: NEEDED, address: "ms-settings:optionalfeatures", button: mark("Open the settings of Windows") };
@@ -77,7 +77,7 @@ fn extension_for(path: &Path) -> Option<Extension> {
     } else if has(b"V_MPEG2") || matches!(crate::img::ending(path).as_str(), "mpg" | "mpeg") {
         Some(MPEG2)
     } else {
-        data.starts_with(b"OggS").then_some(WEB)
+        data.starts_with(b"OggS").then_some(OGG)
     }
 }
 
@@ -897,7 +897,7 @@ mod tests {
         assert_eq!(found("a.mkv", b"\x1aE V_MPEGH/ISO/HEVC", b""), Some(HEVC));
         assert_eq!(found("a.webm", b"\x1aE V_VP9", b""), Some(VP9));
         assert_eq!(found("a.mpg", b"", b""), Some(MPEG2));
-        assert_eq!(found("a.ogg", b"OggS", b""), Some(WEB));
+        assert_eq!(found("a.ogg", b"OggS", b""), Some(OGG));
         // letters somewhere in the picture say nothing
         assert_eq!(found("a.mp4", b"hvc1", &track(b"apcn")), None);
     }
