@@ -718,6 +718,34 @@ mod tests {
     }
 
     #[test]
+    fn renaming_stops_between_two_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = pictures(dir.path(), 2);
+        files.reverse();
+        files.push(dir.path().join("x.png"));
+        std::fs::write(&files[2], "x").unwrap();
+        // p1 and p0 change their names, then x would become p2
+        let batch = Batch { mode: Mode::Rename, pattern: "p#".into(), first_number: 0, ..Default::default() };
+        let run = Run {
+            ops: Vec::new(),
+            rotate: true,
+            count: files.len(),
+            sources: files.iter().map(|file| same_file(file)).collect(),
+            used_names: Mutex::default(),
+        };
+        let (progress, told) = (Progress::default(), Mutex::new(Vec::new()));
+        // what stepped aside keeps its ending, so that it can be found should the program end here
+        let aside = dir.path().join(format!("p1.png.{}.part", std::process::id()));
+        batch.rename_all(&files, &run, &progress, |file, result| {
+            told.lock().unwrap().push((file_stem(file), result.is_ok(), aside.exists()));
+            progress.stop.store(true, Relaxed);
+        });
+        assert_eq!(*told.lock().unwrap(), [("p0".into(), true, true), ("p1".into(), true, false)]);
+        assert_eq!([0, 1].map(|index| image::image_dimensions(&files[index]).unwrap().0), [40, 41]);
+        assert!(files[2].exists() && !dir.path().join("p2.png").exists());
+    }
+
+    #[test]
     fn a_name_is_taken_by_another_file_only() {
         let dir = tempfile::tempdir().unwrap();
         // the second is the sign for Kelvin, a file of its own on every system
