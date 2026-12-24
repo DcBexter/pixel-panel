@@ -51,6 +51,8 @@ pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> 
 
 /// How the pictures for the printer begin, in the folder for temporary files.
 const PRINTED: &str = "pixel-panel-";
+/// So many letters that no name a person gives looks like it.
+const RANDOM: usize = 16;
 
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
@@ -65,15 +67,16 @@ pub fn print(img: &RgbaImage) -> Result<(), String> {
 
 /// A name nobody can guess, readable only for this person: on Linux all share the folder.
 fn printed_file(folder: &Path) -> std::io::Result<tempfile::NamedTempFile> {
-    tempfile::Builder::new().prefix(PRINTED).suffix(".png").tempfile_in(folder)
+    tempfile::Builder::new().prefix(PRINTED).suffix(".png").rand_bytes(RANDOM).tempfile_in(folder)
 }
 
 /// Pictures printed an hour ago and more are not needed any longer.
 fn remove_printed(folder: &Path) {
-    // only names as `print` makes them: other files can begin like this too
+    // Only names as `print` makes them: other files can begin like this too. Up to v0.6.0 there were 6 random letters,
+    // which can also be a word such as "banner". Those copies stay, as nothing tells them from a file of the person.
     let own = |name: &str| {
         let random = name.strip_prefix(PRINTED).and_then(|rest| rest.strip_suffix(".png"));
-        random.is_some_and(|random| random.len() == 6 && random.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        random.is_some_and(|random| random.len() == RANDOM && random.bytes().all(|byte| byte.is_ascii_alphanumeric()))
     };
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let old = || {
@@ -611,7 +614,8 @@ mod tests {
         let hours = |count: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(count * 3600);
         let printed = || super::printed_file(dir.path()).unwrap().keep().unwrap().1;
         let (old, new) = (printed(), printed());
-        let others = ["pixel-panel-logo.png", "pixel-panel-my logo.png", "other.png"].map(|name| dir.path().join(name));
+        let others = ["pixel-panel-banner.png", "pixel-panel-my picture 2026.png", "other.png"]
+            .map(|name| dir.path().join(name));
         others.iter().for_each(|path| std::fs::write(path, "").unwrap());
         others.iter().chain([&old]).for_each(|path| crate::img::set_date(path, hours(2)));
         super::remove_printed(dir.path());
