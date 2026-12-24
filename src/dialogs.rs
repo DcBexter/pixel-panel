@@ -1659,7 +1659,7 @@ impl Dialog for Overlay {
 }
 
 pub struct NewPicture {
-    size: [u32; 2],
+    pub size: [u32; 2],
     back: [u8; 4],
 }
 
@@ -1683,8 +1683,8 @@ impl Dialog for NewPicture {
         });
         match answer(ui, tr("OK")) {
             Some(true) => {
-                if let Err(error) = img::check_size(self.size[0], self.size[1]) {
-                    app.error(error.to_string());
+                if img::check_size(self.size[0], self.size[1]).is_err() {
+                    app.error(tr("The picture would be too large."));
                     return true;
                 }
                 let picture = image::RgbaImage::from_pixel(self.size[0], self.size[1], image::Rgba(self.back));

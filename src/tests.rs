@@ -724,3 +724,18 @@ fn browsing_goes_on_in_a_folder_that_was_opened() {
     let second = rig.file("b.png");
     assert_eq!(rig.app().path(), Some(&*second));
 }
+
+#[test]
+fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    let mut dialog = dialogs::NewPicture::default();
+    dialog.size = [30_000, 30_000];
+    rig.app().open_dialog(dialog);
+    rig.h.run_steps(2);
+    rig.h.get_by_label("OK").click();
+    rig.h.run_steps(2);
+    assert_eq!(rig.app().message.as_ref().map(|message| message.1.as_str()), Some("The picture would be too large."));
+}
