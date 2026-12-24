@@ -399,18 +399,32 @@ impl Dialog for SaveAs {
                 {
                     dialog = dialog.set_directory(dir);
                 }
-                let Some(mut to) = dialog.save_file() else { return true };
-                if !FORMATS.iter().any(|entry| entry.0 == img::ending(&to))
-                    && !matches!(img::ending(&to).as_str(), "jpeg" | "tiff")
-                {
-                    to = format!("{}.{end}", to.display()).into();
+                let Some(to) = dialog.save_file() else { return true };
+                match with_ending(to, end) {
+                    Ok(to) => {
+                        app.conf.save_options = self.opt.clone();
+                        app.save_to(to, self.opt.clone(), self.then.take());
+                        false
+                    }
+                    Err(error) => {
+                        app.error(error);
+                        true
+                    }
                 }
-                app.conf.save_options = self.opt.clone();
-                app.save_to(to, self.opt.clone(), self.then.take());
-                false
             }
         }
     }
+}
+
+/// The name from the window of the system, with an ending when it has none that says the format.
+fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
+    let ending = img::ending(&to);
+    if FORMATS.iter().any(|entry| entry.0 == ending) || matches!(&*ending, "jpeg" | "tiff") {
+        return Ok(to);
+    }
+    let to = PathBuf::from(format!("{}.{end}", to.display()));
+    // the system has only asked about the name without this ending
+    if to.exists() { Err(tf("There is already a file with the name {}.", &[&to.display()])) } else { Ok(to) }
 }
 
 // ---- lists of files ----
@@ -2582,6 +2596,17 @@ impl Dialog for Plugins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ending_that_is_added_leads_to_no_other_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::write(at("a.png"), "a").unwrap();
+        // the system has asked about this one
+        assert_eq!(with_ending(at("a.png"), "jpg"), Ok(at("a.png")));
+        assert_eq!(with_ending(at("b.c"), "png"), Ok(at("b.c.png")));
+        assert!(with_ending(at("a"), "png").is_err());
+    }
 
     #[test]
     fn a_new_search_stops_the_one_before() {
