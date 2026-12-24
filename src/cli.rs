@@ -75,10 +75,15 @@ fn split_list(value: &str) -> Vec<&str> {
     value.trim().trim_start_matches('(').trim_end_matches(')').split(',').map(str::trim).collect()
 }
 
+/// Rust also reads "nan" and "inf" as numbers.
+fn finite(text: &str) -> Option<f32> {
+    text.parse().ok().filter(|number: &f32| number.is_finite())
+}
+
 fn parse_numbers<const N: usize>(value: &str) -> Option<[f32; N]> {
     let mut out = [0.0; N];
     for (i, part) in split_list(value).iter().take(N).enumerate() {
-        out[i] = part.parse().ok()?;
+        out[i] = finite(part)?;
     }
     Some(out)
 }
@@ -99,7 +104,7 @@ impl Value<'_> {
     }
 
     fn number(&self) -> Result<f32, String> {
-        self.text()?.parse().map_err(|_| self.bad())
+        finite(self.text()?).ok_or_else(|| self.bad())
     }
 
     fn numbers<const N: usize>(&self) -> Result<[f32; N], String> {
@@ -250,7 +255,7 @@ fn resize_to(value: &Value) -> Result<Op, String> {
     let parts = split_list(value.text()?);
     let number = |index: usize| {
         let part = parts.get(index).map_or("0", |part| part.trim_end_matches('p'));
-        part.parse().map_err(|_| value.bad())
+        finite(part).ok_or_else(|| value.bad())
     };
     Ok(Op::Resize(Resize {
         width: number(0)?,
@@ -626,6 +631,16 @@ mod tests {
         let bad = ["--nonsense", "--resize=(a,b)", "--crop=(10,10)", "--resize_long=0", "--bpp=2"]
             .map(|arg| (arg, parse([arg.to_string()])));
         assert!(bad.iter().all(|(_, args)| args.is_err()), "{bad:?}");
+        for option in ["resize_long", "resize_short", "resize", "rotate", "gamma", "bright", "sharpen", "jpgq", "page"]
+        {
+            for number in ["nan", "inf", "-inf", "1e99"] {
+                assert!(parse([format!("--{option}={number}")]).is_err(), "{option} {number}");
+            }
+        }
+        assert!(parse(["--crop=(0,0,nan,9)".into()]).is_err() && parse(["--canvas=1,1,1,inf".into()]).is_err());
+        // no change is needed for the depth that pictures have anyway
+        assert!(p(&["--bpp=24"]).ops.is_empty() && p(&["--bpp=32"]).ops.is_empty());
+        assert!(matches!(p(&["--bpp=4"]).ops[..], [Op::Depth { colors: 16, .. }]));
         assert!(p(&["/hflip", "/fs"]).fullscreen && p(&["--version"]).version);
         assert_eq!(p(&["/convert=/out/*.png"]).convert.as_deref(), Some("/out/*.png"));
         #[cfg(not(windows))]
