@@ -494,19 +494,20 @@ fn a_running_job_keeps_the_picture_it_started_with() {
     rig.wait(|app| app.job.is_none() && app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
 }
 
+#[derive(Debug)]
+struct Dropped(PathBuf);
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("only the name counts".into())
+    }
+}
+
 #[test]
 fn a_file_dropped_during_a_job_opens_after_its_report() {
-    #[derive(Debug)]
-    struct Dropped(PathBuf);
-    impl egui::DroppedFile for Dropped {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            Err("only the name counts".into())
-        }
-    }
     let mut rig = Rig::new(2);
     let (finish, finished) = channel::<()>();
     rig.app().run_in_background("Working …", move || {
@@ -521,6 +522,24 @@ fn a_file_dropped_during_a_job_opens_after_its_report() {
     rig.h.run_steps(3);
     assert!(rig.app().dialog.is_some() && rig.size() == (100, 80), "the report stays, the file waits");
     rig.app().close_dialog();
+    rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
+}
+
+#[test]
+fn a_file_dropped_on_the_report_opens_after_it() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (first, second) = (rig.file("p1.png"), rig.file("p2.png"));
+    rig.app().open_dialog(dialogs::BatchDialog::new(vec![first], batch::Batch::default()));
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Start").click();
+    rig.h.run_steps(2);
+    rig.wait(|app| app.job.is_none() && app.dialog.is_some());
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(second)));
+    rig.h.run_steps(3);
+    assert!(rig.app().dialog.is_some() && rig.size() == (100, 80), "the report stays, the file waits");
+    rig.h.get_by_label("Close").click();
     rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path.ends_with("p2.png")));
 }
 

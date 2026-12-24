@@ -25,8 +25,8 @@ pub trait Dialog {
     fn at_side(&self) -> bool {
         false
     }
-    /// Files dropped on the window; true when they are taken.
-    fn drop_files(&mut self, _: &[PathBuf]) -> bool {
+    /// Files dropped on the window; false opens them now. What stays in the list opens once this closes.
+    fn drop_files(&mut self, _: &mut Vec<PathBuf>) -> bool {
         false
     }
 }
@@ -529,8 +529,8 @@ impl Dialog for SlideshowDialog {
         520.0
     }
 
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        self.files.add(&std::mem::take(paths));
         true
     }
 
@@ -747,8 +747,11 @@ impl Dialog for BatchDialog {
         600.0
     }
 
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        // the report has no list to show them in
+        if self.result.is_none() {
+            self.files.add(&std::mem::take(paths));
+        }
         true
     }
 
@@ -875,8 +878,8 @@ impl Dialog for Join {
         500.0
     }
 
-    fn drop_files(&mut self, paths: &[PathBuf]) -> bool {
-        self.files.add(paths);
+    fn drop_files(&mut self, paths: &mut Vec<PathBuf>) -> bool {
+        self.files.add(&std::mem::take(paths));
         true
     }
 

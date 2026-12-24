@@ -1753,10 +1753,11 @@ impl App {
         if self.job.is_some() || (waited && self.dialog.is_some()) {
             return;
         }
-        let files = std::mem::take(&mut self.dropped);
-        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&files)) {
+        let files = &mut self.dropped;
+        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(files)) {
             return;
         }
+        let files = std::mem::take(files);
         self.save_changes_then(move |app| if files.len() == 1 { app.open(&files[0]) } else { app.set_list(files, 0) });
     }
 }
