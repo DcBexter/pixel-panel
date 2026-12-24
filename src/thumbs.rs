@@ -671,13 +671,7 @@ mod tests {
         std::fs::create_dir(at("f2")).unwrap();
         std::fs::create_dir(at("f10")).unwrap();
         std::fs::write(at("f3.png"), "").unwrap();
-        #[cfg(windows)]
-        let link = |from: &str, to: &str| {
-            let mut command = std::process::Command::new("cmd");
-            assert!(command.args(["/c", "mklink", "/J"]).args([at(from), at(to)]).output().unwrap().status.success());
-        };
-        #[cfg(not(windows))]
-        let link = |from: &str, to: &str| std::os::unix::fs::symlink(at(to), at(from)).unwrap();
+        let link = |from: &str, to: &str| crate::tests::link_folder(&at(from), &at(to));
         link("f4", "f2");
         // one that leads nowhere is no folder
         std::fs::create_dir(at("gone")).unwrap();

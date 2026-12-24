@@ -276,7 +276,7 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
         let (mut gone, mut bad) = (Vec::new(), None);
         for file in files {
             let destination = to.join(file_name(&file));
-            let result = if destination.exists() {
+            let result = if batch::name_exists(&destination) {
                 Err(tf("There is already a file with the name {}.", &[&destination.display()]))
             } else if copy {
                 std::fs::copy(&file, &destination).map(|_| ()).map_err(|error| error.to_string())
@@ -424,7 +424,11 @@ fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
     }
     let to = PathBuf::from(format!("{}.{end}", to.display()));
     // the system has only asked about the name without this ending
-    if to.exists() { Err(tf("There is already a file with the name {}.", &[&to.display()])) } else { Ok(to) }
+    if batch::name_exists(&to) {
+        Err(tf("There is already a file with the name {}.", &[&to.display()]))
+    } else {
+        Ok(to)
+    }
 }
 
 // ---- lists of files ----
@@ -2606,6 +2610,11 @@ mod tests {
         assert_eq!(with_ending(at("a.png"), "jpg"), Ok(at("a.png")));
         assert_eq!(with_ending(at("b.c"), "png"), Ok(at("b.c.png")));
         assert!(with_ending(at("a"), "png").is_err());
+        // a link that leads nowhere would be replaced as well
+        std::fs::create_dir(at("gone")).unwrap();
+        crate::tests::link_folder(&at("link.png"), &at("gone"));
+        std::fs::remove_dir(at("gone")).unwrap();
+        assert!(with_ending(at("link"), "png").is_err());
     }
 
     #[test]

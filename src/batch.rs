@@ -328,13 +328,18 @@ pub fn same_file(path: &Path) -> PathBuf {
     if cfg!(windows) { full.to_string_lossy().to_lowercase().into() } else { full }
 }
 
+/// Whether something has this name. `Path::exists` says no to a link that leads nowhere, which would then be replaced.
+pub fn name_exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
 /// Another file has the name `to` already. `file` itself can have it in another spelling.
 pub fn is_taken(to: &Path, file: &Path) -> bool {
     let real = |path| std::fs::canonicalize(path).ok();
     // Windows keeps some letters apart which are the same in lower case, such as ẞ and ß. The real path alone would not
     // do: that of a link is the file it leads to.
     let same = same_file(to) == same_file(file) && (!cfg!(windows) || real(to) == real(file));
-    !same && to.exists()
+    !same && name_exists(to)
 }
 
 impl Batch {
@@ -459,10 +464,10 @@ impl Batch {
             let id = same_file(to);
             let free = if self.mode == Mode::Rename {
                 // the others of this run are about to give their names away
-                !to.exists() || run.sources.contains(&id)
+                !name_exists(to) || run.sources.contains(&id)
             } else {
                 // replaces a picture only when that is allowed, and never another one of this run
-                !to.exists() || (self.overwrite && (id == source || !run.sources.contains(&id)))
+                !name_exists(to) || (self.overwrite && (id == source || !run.sources.contains(&id)))
             };
             free && taken.insert(id)
         };
@@ -538,7 +543,7 @@ fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
         return Err(error);
     }
     // back from where it stepped aside, or beside its old name when another file has that by now
-    let back = numbered(file).find(|name| !name.exists()).filter(|name| std::fs::rename(now, name).is_ok());
+    let back = numbered(file).find(|name| !name_exists(name)).filter(|name| std::fs::rename(now, name).is_ok());
     match back.as_deref().unwrap_or(now) {
         place if place == file => Err(error),
         place => Err(format!("{error} ({})", place.display())),
@@ -764,6 +769,40 @@ mod tests {
         rename(&small, &small, large.clone()).unwrap();
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert!(names.contains(&"K.png".into()) && !names.contains(&"k.png".into()), "{names:?}");
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_has_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("gone")).unwrap();
+        crate::tests::link_folder(&at("a.png"), &at("gone"));
+        std::fs::remove_dir(at("gone")).unwrap();
+        std::fs::write(at("b.png"), "b").unwrap();
+        assert!(is_taken(&at("a.png"), &at("b.png")));
+        for mode in [Mode::Rename, Mode::Convert] {
+            let batch = Batch { mode, ..Default::default() };
+            let run =
+                Run { ops: Vec::new(), rotate: true, count: 1, sources: HashSet::new(), used_names: Mutex::default() };
+            assert_eq!(batch.free_name(&at("b.png"), at("a.png"), &run), at("a (2).png"));
+        }
+        // and what comes back after stepping aside does not replace it either
+        assert!(rename(&at("b.png"), &at("a.png"), at("a.png")).is_err());
+        assert!(at("a.png").symlink_metadata().is_ok() && at("a (2).png").exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn renaming_a_link_spares_the_file_it_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, link, new] = ["a.png", "link.png", "new.png"].map(|name| dir.path().join(name));
+        std::fs::write(&file, "a").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        // both lead to the same file, but the names are two
+        assert!(rename(&link, &link, file.clone()).is_err());
+        rename(&link, &link, new.clone()).unwrap();
+        assert!(!file.is_symlink() && std::fs::read(&file).unwrap() == b"a");
+        assert!(new.is_symlink() && !name_exists(&link));
     }
 
     #[test]

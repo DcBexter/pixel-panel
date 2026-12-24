@@ -66,6 +66,17 @@ impl Rig {
     }
 }
 
+/// A link to a folder that needs no rights of an administrator on Windows.
+pub fn link_folder(from: &Path, to: &Path) {
+    #[cfg(windows)]
+    {
+        let mut command = std::process::Command::new("cmd");
+        assert!(command.args(["/c", "mklink", "/J"]).args([from, to]).output().unwrap().status.success());
+    }
+    #[cfg(not(windows))]
+    std::os::unix::fs::symlink(to, from).unwrap();
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::CTRL;
 
