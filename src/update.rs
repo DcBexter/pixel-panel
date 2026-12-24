@@ -1,8 +1,8 @@
-//! Updates and the window about the program come from egui-app-update. Here is what this program tells it.
+//! Updates and the window about the program come from rust-bausteine. Here is what this program tells it.
 use crate::App;
 use crate::lang::{mark, tr};
 use eframe::egui;
-use egui_app_update::{Event, Program};
+use rust_bausteine::update::{Event, Program};
 
 pub const PROGRAM: Program = Program {
     name: crate::sys::NAME,

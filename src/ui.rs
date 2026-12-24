@@ -463,14 +463,7 @@ impl App {
                 self.item(ui, tr("Look for updates"), Command::Update);
                 self.item(ui, tr("About Pixel Panel"), Command::About);
             });
-            if let Some(version) = self.update.newer(&self.conf.update).map(String::from) {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let text = RichText::new(tf("Version {} is here", &[&version])).color(Color32::WHITE);
-                    if ui.add(egui::Button::new(text).fill(BLUE)).clicked() {
-                        self.update.open_newer();
-                    }
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
         });
     }
 

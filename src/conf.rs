@@ -108,7 +108,7 @@ pub struct Conf {
     pub window_rect: Option<[f32; 4]>,
     pub maximized: bool,
     #[serde(flatten)]
-    pub update: egui_app_update::Settings,
+    pub update: rust_bausteine::update::Settings,
 }
 
 impl Default for Conf {
