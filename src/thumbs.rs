@@ -325,7 +325,10 @@ impl App {
         let mut wait = Duration::ZERO;
         if std::mem::take(&mut self.thumbs.reload) {
             self.reload_thumbs();
-            wait = SHORT_WAIT;
+            // the list from before can stay in sight
+            if self.thumbs.files.is_empty() {
+                wait = SHORT_WAIT;
+            }
         }
         self.thumbs.take_listing(wait);
         if self.thumbs.side != side {
