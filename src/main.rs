@@ -197,6 +197,8 @@ pub struct App {
     frames_drawn: u32,
     error: Option<String>,
     wanted: Option<(PathBuf, usize)>,
+    /// since when the wanted picture is loading
+    loading_since: Option<Instant>,
     browsing_forward: bool,
     loading: HashSet<(PathBuf, usize)>,
     loaded: Vec<Loaded>,
@@ -295,6 +297,9 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+/// A load that takes longer than this gets a sign in the window and the status bar.
+const SLOW_LOAD: Duration = Duration::from_millis(200);
 
 /// The pictures kept ready next to the one shown: the memory of their frames.
 const MAX_LOADED_BYTES: usize = 1 << 30;
@@ -483,6 +488,7 @@ impl App {
             frames_drawn: 0,
             error: None,
             wanted: None,
+            loading_since: None,
             browsing_forward: true,
             loading: HashSet::new(),
             loaded: Vec::new(),
@@ -710,11 +716,26 @@ impl App {
     fn load_step(&mut self) {
         self.take_loaded();
         self.take_listing();
+        self.loading_since = self.wanted.as_ref().map(|_| self.loading_since.unwrap_or_else(Instant::now));
+        if let Some(since) = self.loading_since
+            && since.elapsed() < SLOW_LOAD
+        {
+            self.ctx.request_repaint_after(SLOW_LOAD - since.elapsed());
+        }
         if let Some(wanted) = self.wanted.clone() {
             self.show_or_load(wanted);
+            if self.wanted.is_none() {
+                self.loading_since = None;
+            }
         } else if self.loading.is_empty() && self.screenshot.is_none() {
             self.prefetch_next();
         }
+    }
+
+    /// The file being loaded, once the wait has taken longer than a moment: a quick one shows nothing.
+    pub fn slow_load(&self) -> Option<&Path> {
+        let (path, _) = self.wanted.as_ref()?;
+        self.loading_since.filter(|since| since.elapsed() >= SLOW_LOAD).map(|_| path.as_path())
     }
 
     /// Takes in the pictures that the background has loaded.

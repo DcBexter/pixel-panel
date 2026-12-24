@@ -633,7 +633,9 @@ impl App {
 
     /// The texts at the left of the status bar: the folder list, or the picture shown.
     fn status_parts(&self) -> Vec<String> {
-        if self.in_thumbs {
+        if let Some(path) = self.slow_load() {
+            vec![tf("Loading {} …", &[&file_name(path)])]
+        } else if self.in_thumbs {
             self.thumbs.status()
         } else if let (Some(doc), Some(picture)) = (&self.doc, self.image()) {
             let (page, pages) = self.page_and_count();
@@ -660,6 +662,9 @@ impl App {
             let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
             let place = format!("{}/{}", self.position + 1, self.files.len().max(1));
             vec![file_name(&player.path), place, crate::batch::file_size(size)]
+        } else if self.loading() {
+            // a quick load shows a blank line of text; "No file is open" would only flicker
+            vec![" ".into()]
         } else {
             vec![tr("No file is open (menu File, Open)").into()]
         }

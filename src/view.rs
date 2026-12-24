@@ -271,7 +271,13 @@ impl App {
     fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
         let text = match self.failed() {
             Some(error) => error.to_string(),
-            None if self.loading() => return,
+            None if self.loading() => {
+                // a quick load gets no sign, it would only flicker
+                if self.slow_load().is_some() {
+                    ui.put(Rect::from_center_size(area.center(), Vec2::splat(32.0)), egui::Spinner::new());
+                }
+                return;
+            }
             None => {
                 let key = self.conf.keys.text(crate::Command::Open).unwrap_or(crate::tr("Open …").into());
                 crate::lang::tf("Drop a picture here, or press {} to open one", &[&key])
