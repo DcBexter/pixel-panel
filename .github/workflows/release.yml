@@ -15,12 +15,19 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
+  version:
+    uses: DcBexter/.github/.github/workflows/rust-vorbereiten.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
+
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
     uses: ./.github/workflows/ci.yml
 
   pakete:
-    uses: DcBexter/.github/.github/workflows/rust-pakete.yml@0bce0f888a4672853ea5c11d448ace4104ec50bf
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
+    uses: DcBexter/.github/.github/workflows/rust-pakete.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
     with:
       name: Pixel Panel
       programm: pixel-panel
@@ -35,9 +42,10 @@ jobs:
         target/release/libpixel_panel_effects.so usr/lib/pixel-panel/Plugins
 
   release:
-    needs: [test, pakete]
+    needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/.github/.github/workflows/rust-release.yml@0bce0f888a4672853ea5c11d448ace4104ec50bf
+    uses: DcBexter/.github/.github/workflows/rust-release.yml@cc640a30141e9ae6938f0a25d9f8232103deaadd
     with:
       name: Pixel Panel
+      tag: ${{ needs.version.outputs.tag }}
