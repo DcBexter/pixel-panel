@@ -663,6 +663,8 @@ mod mpv {
                     // without a sound card the video still runs
                     (c"audio-fallback-to-null", c"yes"),
                     (c"ytdl", c"no"),
+                    // a list or a film of parts under the name of a video would open web addresses by itself
+                    (c"access-references", c"no"),
                     // it stops the program when it has to turn a picture in the memory, so that is done here
                     (c"video-rotate", c"no"),
                 ] {
@@ -879,6 +881,34 @@ mod tests {
             assert_eq!(player.engine.error(), None);
             assert!(start.elapsed() < Duration::from_secs(20), "it does not end");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Lists that call themselves a video must not reach the internet. Like above, only where the library is there.
+    #[test]
+    fn a_video_that_names_an_address_opens_nothing() {
+        let _one = crate::tests::one_player();
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}/a.mp4", listener.local_addr().unwrap());
+        for (name, text) in [
+            ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
+            ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
+            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
+            ("edl.mp4", format!("# mpv EDL v0\n{address}\n")),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
+                Ok(player) => player,
+                Err(error) => return assert_eq!(error, None),
+            };
+            let start = Instant::now();
+            while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(listener.accept().is_err(), "{name} opens the address");
         }
     }
 

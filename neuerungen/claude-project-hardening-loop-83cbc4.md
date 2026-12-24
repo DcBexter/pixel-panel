@@ -7,6 +7,7 @@
 - **Animierte Bilder** werden mit Strg+S nicht mehr durch ein Standbild ersetzt.
 - **Nichts geht verloren:** Vor dem Verschieben fragt das Programm nach ungespeicherten Änderungen, und ein Bildschirmfoto bleibt da, wenn das Speichern fehlschlägt.
 - **Mehrseitige TIFF-Dateien** behalten alle Seiten, wenn du sie wieder als TIFF speicherst oder umwandelst.
+- **Videos und Musik** können nicht mehr von selbst Webadressen öffnen, die in der Datei stehen.
 - **Kommandozeile:** `pixel-panel --version` zeigt die Version, falsche Angaben werden gemeldet.
 
 ## New
@@ -18,4 +19,5 @@
 - **Animated pictures** are no longer replaced by a still picture when you press Ctrl+S.
 - **Nothing gets lost:** before moving files the program asks about unsaved changes, and a screenshot stays when saving it fails.
 - **Multi-page TIFF files** keep all their pages when you save or convert them as TIFF again.
+- **Videos and music** can no longer open web addresses named in the file by themselves.
 - **Command line:** `pixel-panel --version` shows the version, and wrong input is reported.
