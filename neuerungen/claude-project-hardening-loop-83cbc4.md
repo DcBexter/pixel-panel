@@ -1,8 +1,8 @@
 ## Neu
 
-- **Große Bilder lassen sich flüssiger zoomen**, Füllen und Texthintergrund sind schneller.
+- **Schneller:** große Bilder zoomen, viele Bilder nach ihrer Größe umbenennen, Füllen und Texthintergrund.
 - **Das Fenster hängt nicht mehr**, wenn ein großer Ordner gelesen oder sortiert wird. Dauert das Laden länger, siehst du es.
-- **Klare Meldungen** bei kaputten Bildern, ungültigen Namen und fehlenden Angaben.
+- **Klare Meldungen** bei kaputten Bildern, ungültigen Namen und fehlenden Angaben. Die Statuszeile nennt jetzt auch eine kaputte Datei.
 - **Schmales Fenster:** Die Werkzeugleiste ist jetzt ganz zu sehen.
 - **Animierte Bilder** werden mit Strg+S nicht mehr durch ein Standbild ersetzt.
 - **Nichts geht verloren:** Vor dem Verschieben fragt das Programm nach ungespeicherten Änderungen, und ein Bildschirmfoto bleibt da, wenn das Speichern fehlschlägt.
@@ -13,9 +13,9 @@
 
 ## New
 
-- **Large pictures zoom more smoothly**, and filling and text background are faster.
+- **Faster:** zooming large pictures, renaming many pictures by their size, filling and text background.
 - **The window no longer freezes** when a large folder is read or sorted. If loading takes longer, you can see it.
-- **Clear messages** for damaged pictures, invalid names and missing details.
+- **Clear messages** for damaged pictures, invalid names and missing details. The status bar now names a damaged file too.
 - **Narrow window:** the whole toolbar is now visible.
 - **Animated pictures** are no longer replaced by a still picture when you press Ctrl+S.
 - **Nothing gets lost:** before moving files the program asks about unsaved changes, and a screenshot stays when saving it fails.
