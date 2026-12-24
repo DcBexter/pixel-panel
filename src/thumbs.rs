@@ -313,7 +313,7 @@ impl App {
                 let size = egui::Slider::new(&mut self.conf.thumb_size, 80.0..=320.0).step_by(20.0).show_value(false);
                 ui::with_spoken_name(slider(ui, size), tr("Size of the thumbnails"))
                     .on_hover_text(tr("Size of the thumbnails"));
-                let path = RichText::new(self.thumbs.folder.display().to_string()).strong();
+                let path = crate::ui::bold(self.thumbs.folder.display().to_string());
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(path).truncate())
                 });

@@ -1,5 +1,6 @@
 # Tag v*: testen, Pakete bauen, Installation ausprobieren, GitHub-Release veröffentlichen.
 # Von Hand gestartet: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
+# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Pixel Panel eigen ist.
 name: Release
 
 on:
@@ -13,157 +14,38 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-
 jobs:
+  version:
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+
   # neben dem Bauen statt davor, mit dem Zwischenspeicher der CI
   test:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
     uses: ./.github/workflows/ci.yml
 
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        # das älteste System legt die Mindestversion von glibc fest (2.35: Ubuntu 22.04, Debian 12)
-        os: [windows-2025, ubuntu-22.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Version prüfen
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME passt nicht zu Version $version in Cargo.toml"; exit 1
-          fi
-          grep -qF "## Neu in $version" packaging/neuerungen.md || { echo "::error::Neuerungen für $version fehlen"; exit 1; }
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # sonst kämen C-Bibliotheken von einem neueren Ubuntu herein, die hier nicht passen
-          key: ${{ matrix.os }}
-          # Caches von Tags kann kein anderer Lauf lesen
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --workspace --release --locked
-      - name: Lizenztexte der Bibliotheken sammeln
-        run: python tools/lizenzen.py target/LIZENZEN.txt
-
-      - name: Installer bauen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:VERSION" packaging\windows.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # ohne Installation zu starten, und das, was die Update-Funktion lädt
-          Copy-Item target\release\pixel-panel.exe dist\Pixel-Panel.exe
-      - name: Installieren, starten, entfernen (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        timeout-minutes: 5
-        run: |
-          $setup = Start-Process 'dist\Pixel-Panel-Setup.exe' '/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER' -Wait -PassThru
-          if ($setup.ExitCode) { throw "Setup: $($setup.ExitCode)" }
-          $dir = "$env:LOCALAPPDATA\Programs\Pixel Panel"
-          $links = 'Desktop', 'Programs' | ForEach-Object { Join-Path ([Environment]::GetFolderPath($_)) 'Pixel Panel.lnk' }
-          foreach ($file in $links + "$dir\Plugins\pixel_panel_svg.dll") {
-            if (!(Test-Path $file)) { throw "Fehlt: $file" }
-          }
-          $before = (Get-ChildItem $dir -Recurse).FullName
-          if (!(Test-Path 'HKCU:\Software\Classes\PixelPanel.jpg')) { throw 'Dateitypen nicht eingetragen' }
-          # ohne --screenshot: der Runner zeichnet dafür zu wenige Bilder in 40 s
-          $app = Start-Process "$dir\Pixel-Panel.exe" -PassThru
-          $null = $app.Handle # sonst bleibt ExitCode leer
-          for ($i = 0; $i -lt 60 -and !$app.HasExited -and $app.MainWindowHandle -eq 0; $i++) { Start-Sleep 1; $app.Refresh() }
-          if ($app.HasExited -or $app.MainWindowHandle -eq 0) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
-          Start-Sleep 15
-          Add-Type -AssemblyName System.Drawing, System.Windows.Forms
-          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $pic = [Drawing.Bitmap]::new($b.Width, $b.Height)
-          [Drawing.Graphics]::FromImage($pic).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
-          $pic.Save("$env:RUNNER_TEMP\start.png")
-          $null = $app.CloseMainWindow()
-          if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
-          if ($app.ExitCode) { throw "Exit: $($app.ExitCode)" }
-          # Einstellungen gehören in diesen einen Ordner, nicht neben das Programm
-          if (!(Test-Path "$env:APPDATA\Pixel Panel\settings.json")) { throw 'Einstellungen nicht gespeichert' }
-          $new = (Get-ChildItem $dir -Recurse).FullName | Where-Object { $_ -notin $before }
-          if ($new) { throw "Neben dem Programm entstanden: $new" }
-          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
-          # sich selbst löscht das Deinstallationsprogramm erst nach seinem Ende
-          for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
-          foreach ($file in $links + $dir) {
-            if (Test-Path $file) { throw "Nicht entfernt: $file" }
-          }
-          if (Test-Path 'HKCU:\Software\Classes\PixelPanel.jpg') { throw 'Dateitypen nicht entfernt' }
-
-      - name: Pakete bauen (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends rpm
-          sh packaging/linux.sh "$VERSION"
-          cp target/LIZENZEN.txt dist/
-      - name: Installieren, starten, entfernen (Linux)
-        if: runner.os == 'Linux'
-        timeout-minutes: 15
-        run: |
-          # ein SVG: so läuft auch das Plugin mit
-          # 24 Bit: openSUSE nimmt sonst 8, damit findet das Programm keine Grafik
-          try() { docker run --rm -v "$PWD/dist:/p:ro" -v "$PWD/packaging/icon.svg:/icon.svg:ro" -v "$RUNNER_TEMP:/out" "$1" sh -exc "$2
-            rm -f /out/start.png
-            xvfb-run -a -s '-screen 0 1280x1024x24' pixel-panel /icon.svg --screenshot /out/start.png
-            test -s /out/start.png
-            $3
-            test -z \"\$(ls -d /usr/*/pixel-panel* /usr/share/*/pixel-panel* 2>/dev/null)\""; }
-          apt='export DEBIAN_FRONTEND=noninteractive; apt-get update -q; apt-get install -qy xvfb xauth /p/*.deb >/dev/null'
-          try ubuntu:22.04 "$apt" 'apt-get remove -qy pixel-panel'
-          try debian:12 "$apt" 'apt-get remove -qy pixel-panel'
-          # derselbe Aufruf wie in src/update.rs
-          update='rpm -U --oldpackage --replacepkgs --nosignature /p/*.rpm'
-          try fedora:latest 'dnf install -qy xorg-x11-server-Xvfb /p/*.rpm' "$update; dnf remove -qy pixel-panel"
-          try opensuse/tumbleweed 'zypper -qn install --recommends --allow-unsigned-rpm xvfb-run /p/*.rpm' "$update; zypper -qn remove pixel-panel"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: start-${{ runner.os }}
-          path: ${{ runner.temp }}/start.png
-          retention-days: 7
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: paket-${{ runner.os }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0 # schon gepackt
+  pakete:
+    needs: version
+    if: needs.version.outputs.bauen == 'true'
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    with:
+      name: Pixel Panel
+      programm: pixel-panel
+      einstellungen: Pixel Panel\settings.json
+      # ein SVG: so läuft auch das Plugin mit
+      startargumente: /packaging/icon.svg
+      section: graphics
+      deb-recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, libglib2.0-bin, cups-client, pkexec | policykit-1, libmpv2 | libmpv1, sane-utils, tesseract-ocr
+      rpm-recommends: mesa-vulkan-drivers, xdg-utils, xdg-desktop-portal, /usr/bin/gdbus, cups-client, polkit, libmpv.so.2()(64bit), /usr/bin/scanimage, /usr/bin/tesseract
+      dateien: |
+        target/release/libpixel_panel_svg.so usr/lib/pixel-panel/Plugins
+        target/release/libpixel_panel_effects.so usr/lib/pixel-panel/Plugins
 
   release:
-    if: github.ref_type == 'tag'
-    needs: [test, build]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    needs: [version, test, pakete]
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: paket-*
-          path: dist
-          merge-multiple: true
-      # Die Dateinamen bleiben von Version zu Version gleich: README und Update-Funktion verweisen darauf.
-      - name: Release veröffentlichen
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          cd dist
-          sha256sum * > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" * --verify-tag --title "Pixel Panel $GITHUB_REF_NAME" --notes-file ../packaging/neuerungen.md --generate-notes
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@f414fa3d8417bca2bd3733e59b16389fb2487cd5 # v0.3.1
+    with:
+      name: Pixel Panel
+      tag: ${{ needs.version.outputs.tag }}

@@ -1325,7 +1325,7 @@ impl Dialog for Help {
                     (tr("Slideshow …"), Command::Slideshow),
                     (tr("Delete"), Command::Delete),
                 ] {
-                    ui.strong(crate::ui::key_text(command).unwrap_or_default());
+                    ui.label(crate::ui::bold(crate::ui::key_text(command).unwrap_or_default()));
                     ui.label(label);
                     ui.end_row();
                 }
@@ -1760,7 +1760,7 @@ impl Dialog for ResizeDialog {
         ui.separator();
         resize_ui(ui, &mut self.resize, Some(self.now));
         let (new_width, new_height) = self.resize.target(width, height);
-        ui.label(RichText::new(tf("New: {}", &[&format!("{new_width} × {new_height}")])).strong());
+        ui.label(crate::ui::bold(tf("New: {}", &[&format!("{new_width} × {new_height}")])));
         let done = answer(ui, tr("Resize"));
         if done == Some(true) {
             app.conf.resize = self.resize.clone();
@@ -2225,7 +2225,7 @@ impl Dialog for Settings {
                     number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
                 });
                 ui.separator();
-                ui.label(RichText::new(tr("For saving with Ctrl+S")).strong());
+                ui.label(crate::ui::bold(tr("For saving with Ctrl+S")));
                 for extension in ["jpg", "png", "tif"] {
                     ui.horizontal(|ui| {
                         ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
@@ -2360,10 +2360,7 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
     let mut on = !app.conf.plugins_off.contains(&key);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if ui
-            .checkbox(&mut on, RichText::new(format!("{}  {}", tr_any(&plugin.name), plugin.version)).strong())
-            .changed()
-        {
+        if ui.checkbox(&mut on, crate::ui::bold(format!("{}  {}", tr_any(&plugin.name), plugin.version))).changed() {
             app.conf.plugins_off.retain(|disabled| *disabled != key);
             if !on {
                 app.conf.plugins_off.push(key.clone());

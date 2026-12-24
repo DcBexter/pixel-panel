@@ -204,6 +204,11 @@ pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
     look::button(ui, text).clicked()
 }
 
+/// Text that stands out: it is as dark as it gets already, so the letters are bolder.
+pub fn bold(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).font(look::bold(look::Density::Compact.sizes().text))
+}
+
 /// A button that shows a colour, with a line around it: white is not to be seen on white otherwise.
 pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
     ui.scope(|ui| {
