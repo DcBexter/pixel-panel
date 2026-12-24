@@ -183,10 +183,10 @@ impl App {
                     self.conf.remember(path);
                 }
             }
-            Err(Some(error)) => self.error = Some(format!("{}\n{error}", path.display())),
+            Err(Some(error)) => self.error = Some((path.to_path_buf(), error)),
             Err(None) => {
                 let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
-                self.error = Some(format!("{}\n{error}", path.display()));
+                self.error = Some((path.to_path_buf(), error));
                 self.extension = cfg!(windows).then_some(FEATURES);
                 self.unplayable = cfg!(windows);
             }
@@ -232,7 +232,7 @@ impl App {
             if let Some(extension) = self.extension {
                 error = tf("Windows needs an extension from the Microsoft Store for this file: {}", &[&extension.name]);
             }
-            self.error = Some(format!("{}\n{error}", path.display()));
+            self.error = Some((path, error));
             self.player = None;
         } else if self.in_thumbs {
             player.pause(true);

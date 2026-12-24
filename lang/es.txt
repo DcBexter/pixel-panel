@@ -416,6 +416,7 @@ The free libmpv of the mpv project plays nearly every file.=La biblioteca gratui
 The mouse wheel goes to the next picture=La rueda del ratón pasa a la imagen siguiente
 The name cannot be empty and cannot contain a slash or backslash.=El nombre no puede estar vacío ni contener una barra o una barra invertida.
 The one before=El anterior
+The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.=No se puede mostrar la imagen. El archivo puede estar dañado o en un formato que Pixel Panel no puede leer.
 The picture was changed=La imagen se ha modificado
 The picture would be too large.=La imagen sería demasiado grande.
 The program cannot be replaced:=No se puede reemplazar el programa:

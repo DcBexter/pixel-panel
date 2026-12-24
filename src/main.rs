@@ -195,7 +195,8 @@ pub struct App {
     pub update: rust_bausteine::update::Updater,
     pub screenshot: Option<PathBuf>,
     frames_drawn: u32,
-    error: Option<String>,
+    /// the file that cannot be shown, and why
+    error: Option<(PathBuf, String)>,
     wanted: Option<(PathBuf, usize)>,
     /// since when the wanted picture is loading
     loading_since: Option<Instant>,
@@ -763,8 +764,9 @@ impl App {
             if !self.files_are_own_list && !list.is_empty() {
                 // the file shown stays in the list even when its name does not say that it is a picture
                 self.files = list;
+                let failed = self.error.as_ref().map(|failed| &failed.0);
                 let shown = self.wanted.as_ref().map(|wanted| wanted.0.as_path()).or(self.path());
-                let now = shown.map_or(path, Path::to_path_buf);
+                let now = shown.or(failed.map(PathBuf::as_path)).map_or(path, Path::to_path_buf);
                 match self.files.iter().position(|file| *file == now) {
                     Some(index) => self.position = index,
                     None => {
@@ -830,7 +832,7 @@ impl App {
             }
             Err(error) => {
                 self.reset();
-                self.error = Some(format!("{}\n{error}", path.display()));
+                self.error = Some((path.to_path_buf(), error));
                 self.forget_loaded(path);
             }
         }
@@ -1669,8 +1671,8 @@ impl App {
         self.logo.get_or_insert_with(load).id()
     }
 
-    pub fn failed(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn failed(&self) -> Option<&(PathBuf, String)> {
+        self.error.as_ref()
     }
 
     /// After 120 frames the window's picture goes to a file.

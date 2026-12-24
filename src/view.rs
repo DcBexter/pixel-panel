@@ -5,7 +5,9 @@
 use crate::conf::{Conf, Fit};
 use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -269,8 +271,10 @@ impl App {
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
-        let text = match self.failed() {
-            Some(error) => error.to_string(),
+        // look: on the ground the person has chosen for pictures
+        let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
+        let mut job = match self.failed() {
+            Some((path, error)) => failure_text(path, error, gray),
             None if self.loading() => {
                 // a quick load gets no sign, it would only flicker
                 if self.slow_load().is_some() {
@@ -280,12 +284,12 @@ impl App {
             }
             None => {
                 let key = self.conf.keys.text(crate::Command::Open).unwrap_or(crate::tr("Open …").into());
-                crate::lang::tf("Drop a picture here, or press {} to open one", &[&key])
+                let text = crate::lang::tf("Drop a picture here, or press {} to open one", &[&key]);
+                LayoutJob::single_section(text, text_format(15.0, gray))
             }
         };
-        // look: on the ground the person has chosen for pictures
-        let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
-        let galley = ui.painter().layout(text, egui::FontId::proportional(15.0), gray, area.width() - 40.0);
+        job.wrap.max_width = area.width() - 40.0;
+        let galley = ui.painter().layout_job(job);
         let start = self.failed().is_none();
         let text_center = area.center() + vec2(0.0, if start { 58.0 } else { 0.0 });
         if start {
@@ -684,6 +688,25 @@ impl App {
     }
 }
 
+fn text_format(size: f32, color: Color32) -> egui::TextFormat {
+    egui::TextFormat::simple(egui::FontId::proportional(size), color)
+}
+
+/// What the window says about a file that cannot be shown.
+fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
+    let details = format!("{}\n{error}", path.display());
+    if crate::media::is_media(path) {
+        // these errors already say what to do
+        return LayoutJob::single_section(details, text_format(15.0, color));
+    }
+    // what happened first; the words of the library about it stay small below
+    let text =
+        crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
+    let mut job = LayoutJob::single_section(format!("{text}\n"), text_format(15.0, color));
+    job.append(&details, 0.0, text_format(12.0, color));
+    job
+}
+
 fn checkers(painter: &egui::Painter, all: Rect) {
     let cell_size = 10.0;
     // look: the squares behind transparent parts
@@ -714,6 +737,16 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_picture_gets_the_words_about_a_picture() {
+        let sizes = |job: &LayoutJob| job.sections.iter().map(|part| part.format.font_id.size).collect::<Vec<_>>();
+        let film = failure_text(Path::new("a.mp4"), "no player", Color32::GRAY);
+        assert_eq!((film.text.as_str(), sizes(&film)), ("a.mp4\nno player", vec![15.0]));
+        let picture = failure_text(Path::new("a.png"), "bad header", Color32::GRAY);
+        assert!(picture.text.len() > 40 && picture.text.ends_with("\na.png\nbad header"));
+        assert_eq!(sizes(&picture), [15.0, 12.0]);
+    }
 
     #[test]
     fn zoom_steps() {

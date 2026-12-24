@@ -588,17 +588,22 @@ impl App {
 
     fn zoom_box(&mut self, ui: &mut egui::Ui) {
         let open = !self.frames.is_empty() && !self.in_thumbs;
-        ui.add_enabled_ui(open, |ui| {
-            let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
-            ui.add_space(step::XS);
-            let combo = egui::ComboBox::from_id_salt("zoom")
-                .width(72.0)
-                .selected_text(now)
-                .height(500.0)
-                .show_ui(ui, |ui| self.zoom_menu(ui));
-            with_spoken_name(combo.response, tr("Zoom"));
-            ui.add_space(step::XS);
+        let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
+        ui.add_space(step::XS);
+        // added like a button, so that the line breaks around it as around the buttons
+        let combo = ui.add(|ui: &mut egui::Ui| {
+            ui.add_enabled_ui(open, |ui| {
+                egui::ComboBox::from_id_salt("zoom")
+                    .width(72.0)
+                    .selected_text(now)
+                    .height(500.0)
+                    .show_ui(ui, |ui| self.zoom_menu(ui))
+                    .response
+            })
+            .inner
         });
+        with_spoken_name(combo, tr("Zoom"));
+        ui.add_space(step::XS);
     }
 
     /// The entries of the zoom box: the percentages, then the ways to fit.
