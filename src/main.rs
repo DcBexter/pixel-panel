@@ -207,6 +207,19 @@ pub struct App {
     shown_ms: u128,
 }
 
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
+}
+
 fn main() {
     sys::attach_console();
     let (conf, problem) = conf::load();
@@ -270,6 +283,7 @@ fn main() {
             )),
             None => {}
         }
+        title_bar(creation);
         Ok(Box::new(app))
     }));
     let mut open = |renderer| {
