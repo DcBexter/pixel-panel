@@ -323,7 +323,7 @@ struct Run {
 }
 
 /// Equal for two spellings of one file. Windows takes `A.JPG` and `a.jpg` for the same.
-pub fn same_file(path: &Path) -> PathBuf {
+fn same_file(path: &Path) -> PathBuf {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     if cfg!(windows) { full.to_string_lossy().to_lowercase().into() } else { full }
 }

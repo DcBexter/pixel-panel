@@ -694,7 +694,7 @@ impl App {
 }
 
 /// The colour for text on the ground the person has chosen for pictures: as quiet as it can be read well (WCAG: 4.5).
-pub fn text_on(back: Color32) -> Color32 {
+fn text_on(back: Color32) -> Color32 {
     let light = |color: Color32| {
         let [r, g, b, _] = egui::Rgba::from(color).to_array();
         0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
