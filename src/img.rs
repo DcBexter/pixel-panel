@@ -1,8 +1,9 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
-use crate::ops::Palette;
+use crate::ops::{Palette, quarter_turn, shrink};
 use crate::pdf;
 use image::codecs::{bmp, gif, ico, png, webp};
+use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
 };
@@ -252,22 +253,35 @@ fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc,
     doc.exif = decoder.exif_metadata().ok().flatten();
     let icc = decoder.icc_profile().ok().flatten();
     let turn = decoder.orientation().ok();
-    let mut img = DynamicImage::from_decoder(decoder).map_err(text)?;
-    if let Some(turn) = turn.filter(|_| rotate) {
-        img.apply_orientation(turn);
-        if let Some(exif) = &mut doc.exif {
-            let _ = image::metadata::Orientation::remove_from_exif_chunk(exif);
-        }
-    }
-    let mut img = match img {
+    let mut img = match DynamicImage::from_decoder(decoder).map_err(text)? {
         DynamicImage::ImageRgb8(img) => with_alpha(&img),
         img => img.into_rgba8(),
     };
+    if let Some(turn) = turn.filter(|_| rotate) {
+        img = turned(img, turn);
+        if let Some(exif) = &mut doc.exif {
+            let _ = Orientation::remove_from_exif_chunk(exif);
+        }
+    }
     if let Some(icc) = icc {
         to_srgb(&mut img, &icc);
     }
     doc.frames.push((Arc::new(img), 0));
     Ok(())
+}
+
+fn turned(img: RgbaImage, turn: Orientation) -> RgbaImage {
+    use Orientation::*;
+    let (img, turn) = match turn {
+        Rotate90 => (quarter_turn(&img, true), NoTransforms),
+        Rotate90FlipH => (quarter_turn(&img, true), FlipHorizontal),
+        Rotate270 => (quarter_turn(&img, false), NoTransforms),
+        Rotate270FlipH => (quarter_turn(&img, false), FlipHorizontal),
+        turn => (img, turn),
+    };
+    let mut img = DynamicImage::ImageRgba8(img);
+    img.apply_orientation(turn);
+    img.into_rgba8()
 }
 
 /// What the beginning of a file tells about the picture, without reading its pixels.
@@ -932,7 +946,7 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     }
     let doc = load_up_to(0, path, 0, rotate)?;
     let img = &doc.frames[0].0;
-    Ok((crate::ops::shrink(img, side), img.dimensions()))
+    Ok((shrink(img, side), img.dimensions()))
 }
 
 fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
@@ -954,13 +968,13 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
         return None;
     }
     let orientation = num(Tag::Orientation, In::PRIMARY).unwrap_or(1);
-    let turn = image::metadata::Orientation::from_exif(orientation as u8)?;
+    let turn = Orientation::from_exif(orientation as u8)?;
     let mut small = small;
     if rotate {
         small.apply_orientation(turn);
     }
     let turned = rotate && orientation > 4;
-    Some((crate::ops::shrink(&small.into_rgba8(), side), if turned { (height, width) } else { (width, height) }))
+    Some((shrink(&small.into_rgba8(), side), if turned { (height, width) } else { (width, height) }))
 }
 
 /// All EXIF entries as text: name and value.
@@ -1157,6 +1171,15 @@ mod tests {
         bmp.resize(60, 0);
         assert!(decode(&bmp, Path::new("a.bmp"), 0, true).is_err());
         assert!(check_size(20_000, 20_000).is_ok());
+    }
+
+    #[test]
+    fn every_turn_is_the_one_of_the_library() {
+        for turn in (1..=8).filter_map(Orientation::from_exif) {
+            let mut usual = DynamicImage::ImageRgba8(sample(41, 33));
+            usual.apply_orientation(turn);
+            assert_eq!(turned(sample(41, 33), turn), usual.into_rgba8(), "{turn:?}");
+        }
     }
 
     #[test]

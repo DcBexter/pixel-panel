@@ -331,8 +331,8 @@ impl Op {
             Op::Auto => auto_colors(img),
             Op::Effect(effect, strength) => run_effect(img, *effect, *strength),
             Op::Plugin(name, strength) => *img = crate::plugin::run_effect(name, *strength, img)?,
-            Op::Right => *img = imageops::rotate90(img),
-            Op::Left => *img = imageops::rotate270(img),
+            Op::Right => *img = quarter_turn(img, true),
+            Op::Left => *img = quarter_turn(img, false),
             Op::Half => imageops::rotate180_in_place(img),
             Op::FlipH => imageops::flip_horizontal_in_place(img),
             Op::FlipV => imageops::flip_vertical_in_place(img),
@@ -1283,6 +1283,27 @@ pub fn resize_part(
     resized
 }
 
+/// Turns to the right or to the left: in small squares, as a whole column is spread over all of the memory.
+pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
+    const SQUARE: usize = 32;
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    let mut turned = RgbaImage::new(img.height(), img.width());
+    let source = img.as_chunks::<4>().0;
+    let bands = turned.as_chunks_mut::<4>().0.par_chunks_mut((height * SQUARE).max(1));
+    bands.enumerate().for_each(|(band, rows)| {
+        for from in (0..height).step_by(SQUARE) {
+            for (line, row) in rows.chunks_exact_mut(height).enumerate() {
+                let line = band * SQUARE + line;
+                let x = if right { line } else { width - 1 - line };
+                for y in from..(from + SQUARE).min(height) {
+                    row[if right { height - 1 - y } else { y }] = source[y * width + x];
+                }
+            }
+        }
+    });
+    turned
+}
+
 /// Fits it into a square, never larger than it was.
 pub fn shrink(img: &RgbaImage, side: u32) -> RgbaImage {
     let settings = Resize { width: side as f32, side: Side::Long, no_larger: true, ..Default::default() };
@@ -1421,6 +1442,15 @@ mod tests {
 
     fn sample(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| Rgba([(x * 7) as u8, (y * 5) as u8, (x * y) as u8, 255]))
+    }
+
+    #[test]
+    fn a_quarter_turn_is_the_one_everybody_knows() {
+        for (width, height) in [(1, 1), (1, 100), (100, 1), (32, 64), (70, 33), (33, 131)] {
+            let img = sample(width, height);
+            assert_eq!(quarter_turn(&img, true), imageops::rotate90(&img), "{width} x {height}");
+            assert_eq!(quarter_turn(&img, false), imageops::rotate270(&img), "{width} x {height}");
+        }
     }
 
     fn c(change: impl Fn(&mut Colors)) -> Colors {
