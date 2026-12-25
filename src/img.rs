@@ -612,6 +612,67 @@ fn with_orientation(mut tiff: Vec<u8>, turn: JpegTurn) -> Option<Vec<u8>> {
     Some(tiff)
 }
 
+/// The EXIF data without the small pictures in it. They show the picture as it was before it was cropped or painted
+/// over, and other programs show them instead of the picture. Everything else stays where it is.
+fn without_previews(exif: &[u8]) -> Vec<u8> {
+    // some WebP files have the mark of a JPG here
+    let mut tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif).to_vec();
+    let _ = remove_second_table(&mut tiff);
+    // cameras put larger ones into notes of their own; a picture begins with FF D8 FF, wherever it is
+    while let Some(start) = tiff.windows(3).position(|bytes| bytes == [0xff, 0xd8, 0xff]) {
+        let end = start + jpeg_length(&tiff[start..]);
+        if end == tiff.len() { tiff.truncate(start) } else { tiff[start..end].fill(0) }
+    }
+    tiff
+}
+
+/// How long the JPG at the beginning of the data is, up to where it stops making sense.
+fn jpeg_length(data: &[u8]) -> usize {
+    let mut at = 2;
+    while let Some(&[0xff, kind]) = data.get(at..at + 2) {
+        at += 2;
+        if kind == 0xd9 {
+            break;
+        }
+        at += read_number(data, at as u64, 2, false).unwrap_or(0) as usize;
+        if kind == 0xda {
+            // the packed pixels follow, in which FF 00 is a value and FF D0 to FF D7 are marks of their own
+            let is_mark = |pair: &[u8]| pair[0] == 0xff && !matches!(pair[1], 0 | 0xd0..=0xd7);
+            at += data.get(at..).and_then(|rest| rest.windows(2).position(is_mark)).unwrap_or(data.len());
+        }
+    }
+    at.min(data.len())
+}
+
+/// Empties the table of the preview (IFD1), the strips it leads to, and the link to it in the first table.
+fn remove_second_table(tiff: &mut [u8]) -> Option<()> {
+    const STRIPS: [u64; 2] = [0x111, 0x117];
+    let little = tiff.starts_with(b"II");
+    let link = |tiff: &[u8], table: u64| Some(table + 2 + read_number(tiff, table, 2, little)? * 12);
+    let first = link(tiff, read_number(tiff, 4, 4, little)?)?;
+    let table = read_number(tiff, first, 4, little).filter(|&table| table != 0)?;
+    let end = link(tiff, table)?;
+    // where the strips are, and how long each is: one number in the entry itself, or a list elsewhere
+    let [places, lengths] = STRIPS.map(|tag| -> Vec<u64> {
+        let entry = (table + 2..end).step_by(12).find(|&entry| read_number(tiff, entry, 2, little) == Some(tag));
+        let list = entry.and_then(|entry| {
+            let size = if read_number(tiff, entry + 2, 2, little)? == 3 { 2 } else { 4 };
+            let count = read_number(tiff, entry + 4, 4, little)?.min(tiff.len() as u64);
+            let at = if count * size > 4 { read_number(tiff, entry + 8, 4, little)? } else { entry + 8 };
+            (0..count).map(|index| read_number(tiff, at + index * size, size as usize, little)).collect()
+        });
+        list.unwrap_or_default()
+    });
+    let mut empty = |from: u64, to: u64| {
+        let (from, to) = (from.min(tiff.len() as u64) as usize, to.min(tiff.len() as u64) as usize);
+        tiff[from..to.max(from)].fill(0);
+    };
+    places.iter().zip(&lengths).for_each(|(place, length)| empty(*place, place + length));
+    empty(table, end + 4);
+    empty(first, first + 4);
+    Some(())
+}
+
 /// First beside the file and then in its place, so that a full disk does not cost the picture that was there.
 fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     // a number of its own, because several files can be written at once
@@ -644,7 +705,7 @@ pub fn encode(
             (Cow::Borrowed(img.as_raw().as_slice()), ExtendedColorType::Rgba8)
         }
     };
-    let exif = exif.filter(|_| opt.keep_exif).map(<[u8]>::to_vec);
+    let exif = exif.filter(|_| opt.keep_exif).map(without_previews);
     match ending {
         "jpg" | "jpeg" | "jpe" | "jfif" => return jpeg_file(img, opt, exif),
         "png" => {
@@ -936,6 +997,63 @@ mod tests {
         let gray = Arc::new(RgbaImage::from_pixel(8, 8, image::Rgba([90, 90, 90, 255])));
         let data = encode(&[(gray, 0)], "jpg", &opt, None).unwrap();
         assert_eq!(decode(&data, Path::new("x.jpg"), 0, true).unwrap().frames[0].0[(3, 3)].0, [90, 90, 90, 255]);
+    }
+
+    #[test]
+    fn camera_data_keeps_no_old_picture() {
+        let small = encode(&[(Arc::new(sample(16, 12)), 0)], "jpg", &SaveOptions::default(), None).unwrap();
+        for little in [true, false] {
+            let number = |value: usize, len: usize| {
+                let bytes = (value as u32).to_be_bytes()[4 - len..].to_vec();
+                if little { bytes.into_iter().rev().collect() } else { bytes }
+            };
+            let entry = |tag, kind, count, value: Vec<u8>| {
+                let mut entry = [number(tag, 2), number(kind, 2), number(count, 4), value].concat();
+                entry.resize(12, 0);
+                entry
+            };
+            // a note of the camera with a picture, a table with a packed preview and one with three strips of pixels
+            let strips: Vec<_> = [500, 510, 520].map(|place| number(place, 4)).concat();
+            let lengths: Vec<_> = [10, 10, 5].map(|length| number(length, 2)).concat();
+            let previews: [&[Vec<u8>]; 2] = [
+                &[entry(0x201, 4, 1, number(600, 4)), entry(0x202, 4, 1, number(small.len(), 4))],
+                &[entry(0x111, 4, 3, number(400, 4)), entry(0x117, 3, 3, number(420, 4))],
+            ];
+            for (has_strips, preview) in [false, true].into_iter().zip(previews) {
+                let mut tiff = vec![0; 600];
+                let mut put = |at: usize, bytes: &[u8]| tiff[at..at + bytes.len()].copy_from_slice(bytes);
+                put(0, if little { b"II*\0" } else { b"MM\0*" });
+                put(4, &number(8, 4));
+                put(8, &number(2, 2));
+                put(10, &entry(0x131, 2, 7, number(200, 4)));
+                put(22, &entry(0x927c, 7, small.len() + 8, number(600, 4)));
+                put(34, &number(300, 4));
+                put(200, b"Camera");
+                put(300, &[number(2, 2), preview.concat()].concat());
+                put(400, &strips);
+                put(420, &lengths);
+                put(500, &[77; 25]);
+                tiff.extend([&small[..], b"the rest"].concat());
+                let has_table = |tiff: &[u8]| {
+                    let read = exif::Reader::new().read_raw(tiff.to_vec()).unwrap();
+                    read.fields().any(|field| field.ifd_num == exif::In::THUMBNAIL)
+                };
+                assert!(has_table(&tiff));
+                let picture = [(Arc::new(sample(9, 9)), 0)];
+                for ending in ["jpg", "png", "webp"] {
+                    let data = encode(&picture, ending, &SaveOptions::default(), Some(&tiff)).unwrap();
+                    let kept = decode(&data, Path::new("x"), 0, true).unwrap().exif.unwrap();
+                    assert!(!has_table(&kept) && !kept.windows(3).any(|bytes| bytes == [0xff, 0xd8, 0xff]), "{ending}");
+                    assert_eq!(kept.windows(4).any(|bytes| bytes == [77; 4]), !has_strips, "{ending}");
+                    assert_eq!(kept.len(), tiff.len(), "{ending}");
+                    assert!(kept.ends_with(b"the rest"));
+                    assert_eq!(exif_entries(&kept)[0], ("Software".into(), "\"Camera\"".into()));
+                }
+            }
+        }
+        // what cannot be read stays as it is, and a preview that breaks off goes up to the end
+        assert_eq!(without_previews(b"II*\0\xff\xff\xff\xff"), b"II*\0\xff\xff\xff\xff");
+        assert_eq!(without_previews(&[b"Exif\0\0note", &small[..60]].concat()), b"note");
     }
 
     #[test]
