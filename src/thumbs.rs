@@ -414,7 +414,9 @@ impl App {
 
     /// The tree of the folders at the left.
     fn folder_panel(&mut self, ui: &mut egui::Ui, target_folder: &mut Option<PathBuf>) {
-        egui::Panel::left("folders").default_size(240.0).size_range(150.0..=500.0).show(ui, |ui| {
+        // in a narrow window the pictures keep more than half of it
+        let most = (ui.available_width() * 0.4).clamp(100.0, 500.0);
+        egui::Panel::left("folders").default_size(240.0).size_range(most.min(150.0)..=most).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 // look: the lines of the tree
                 ui.spacing_mut().item_spacing.y = 1.0;

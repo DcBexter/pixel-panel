@@ -670,30 +670,37 @@ impl App {
         }
     }
 
+    /// The toolbar takes more lines in a narrow window, but in a low one the picture needs the room: there it scrolls.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().button_padding = Vec2::splat(step::XS);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
-            self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
-            self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
-            self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
-            self.tool(ui, icon::PRINTER, tr("Print …"), Command::Print);
-            self.tool(ui, icon::TRASH, tr("Delete file"), Command::Delete);
-            self.tool(ui, icon::SCISSORS, tr("Cut selection"), Command::Cut);
-            self.tool(ui, icon::COPY, tr("Copy"), Command::Copy);
-            self.tool(ui, icon::CLIPBOARD_TEXT, tr("Paste"), Command::Paste);
-            self.tool(ui, icon::ARROW_U_UP_LEFT, tr("Undo"), Command::Undo);
-            self.tool(ui, icon::INFO, tr("Image information"), Command::Info);
-            self.zoom_box(ui);
-            self.tool(ui, icon::MAGNIFYING_GLASS_PLUS, tr("Zoom in"), Command::ZoomIn);
-            self.tool(ui, icon::MAGNIFYING_GLASS_MINUS, tr("Zoom out"), Command::ZoomOut);
-            self.tool(ui, icon::ARROW_LEFT, tr("Previous file of the folder or list"), Command::Previous);
-            self.tool(ui, icon::ARROW_RIGHT, tr("Next file of the folder or list"), Command::Next);
-            self.tool(ui, icon::ARROW_UP, tr("Previous page"), Command::PreviousPage);
-            self.tool(ui, icon::ARROW_DOWN, tr("Next page"), Command::NextPage);
-            self.tool(ui, icon::GEAR, tr("Properties/Settings"), Command::Settings);
-            self.tool(ui, icon::QUESTION, tr("About Pixel Panel"), Command::About);
-        });
+        if ui.ctx().content_rect().height() >= 300.0 {
+            ui.horizontal_wrapped(|ui| self.tools(ui));
+        } else {
+            egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| self.tools(ui)));
+        }
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
+        self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
+        self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
+        self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
+        self.tool(ui, icon::PRINTER, tr("Print …"), Command::Print);
+        self.tool(ui, icon::TRASH, tr("Delete file"), Command::Delete);
+        self.tool(ui, icon::SCISSORS, tr("Cut selection"), Command::Cut);
+        self.tool(ui, icon::COPY, tr("Copy"), Command::Copy);
+        self.tool(ui, icon::CLIPBOARD_TEXT, tr("Paste"), Command::Paste);
+        self.tool(ui, icon::ARROW_U_UP_LEFT, tr("Undo"), Command::Undo);
+        self.tool(ui, icon::INFO, tr("Image information"), Command::Info);
+        self.zoom_box(ui);
+        self.tool(ui, icon::MAGNIFYING_GLASS_PLUS, tr("Zoom in"), Command::ZoomIn);
+        self.tool(ui, icon::MAGNIFYING_GLASS_MINUS, tr("Zoom out"), Command::ZoomOut);
+        self.tool(ui, icon::ARROW_LEFT, tr("Previous file of the folder or list"), Command::Previous);
+        self.tool(ui, icon::ARROW_RIGHT, tr("Next file of the folder or list"), Command::Next);
+        self.tool(ui, icon::ARROW_UP, tr("Previous page"), Command::PreviousPage);
+        self.tool(ui, icon::ARROW_DOWN, tr("Next page"), Command::NextPage);
+        self.tool(ui, icon::GEAR, tr("Properties/Settings"), Command::Settings);
+        self.tool(ui, icon::QUESTION, tr("About Pixel Panel"), Command::About);
     }
 
     fn zoom_box(&mut self, ui: &mut egui::Ui) {
@@ -743,7 +750,7 @@ impl App {
                 if index > 0 {
                     ui.separator();
                 }
-                ui.label(part);
+                ui.add(egui::Label::new(part).truncate());
             }
             let (Some(picture), false) = (self.image(), self.in_thumbs) else { return };
             let right = self.selection_text(picture);
@@ -826,14 +833,15 @@ impl App {
             text = format!("{}  {text}", icon::PAUSE);
         }
         let top_left = self.view.area.left_top() + vec2(12.0, 10.0);
-        let font = FontId::proportional(15.0);
+        // look: on the picture
+        let (green, black) = (Color32::from_rgb(120, 230, 120), Color32::from_black_alpha(200));
+        // a long name goes on in the next line
+        let galley = ui.painter().layout(text, FontId::proportional(15.0), green, self.view.area.width() - 24.0);
         // readable on bright and dark pictures
         for offset in [vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
-            // look: on the picture
-            ui.painter().text(top_left + offset, Align2::LEFT_TOP, &text, font.clone(), Color32::from_black_alpha(200));
+            ui.painter().galley_with_override_text_color(top_left + offset, galley.clone(), black);
         }
-        // look: on the picture
-        ui.painter().text(top_left, Align2::LEFT_TOP, &text, font, Color32::from_rgb(120, 230, 120));
+        ui.painter().galley(top_left, galley, green);
     }
 }
 

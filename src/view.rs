@@ -294,7 +294,8 @@ impl App {
         };
         job.wrap.max_width = area.width() - 40.0;
         let galley = ui.painter().layout_job(job);
-        let start = self.failed().is_none();
+        // a low window has room for the text only
+        let start = self.failed().is_none() && area.height() > 180.0;
         let text_center = area.center() + vec2(0.0, if start { 58.0 } else { 0.0 });
         if start {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
