@@ -19,6 +19,7 @@ color_quant = "2"
 eframe = { version = "0.38.1", default-features = false }
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.9", features = ["look", "settings", "update", "window"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
+flate2 = "1"
 gif = "0.14"
 hayro = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }

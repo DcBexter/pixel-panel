@@ -15,6 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 
+#[path = "pdf.rs"]
+mod pdf;
+
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
 const LIMIT: u64 = 2 << 30;
 
@@ -141,7 +144,12 @@ pub fn map_pages<T: Send>(
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
     let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
+    // checked and read once and not for each page
+    let file = if is_pdf(&data, &doc.path) { Some(pdf::open(&data)?) } else { None };
     let page = |index| {
+        if let Some(file) = &file {
+            return work(index, Arc::new(pdf::page(file, index)?.0), 0);
+        }
         let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
         work(index, img, millis)
     };
@@ -185,8 +193,8 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
         load_ms: 0,
         cut_off: false,
     };
-    if data.starts_with(b"%PDF") || ending(path) == "pdf" {
-        let (picture, page, pages) = pdf_page(data, page)?;
+    if is_pdf(data, path) {
+        let (picture, page, pages) = pdf::page(&pdf::open(data)?, page)?;
         (doc.format, doc.page, doc.pages) = ("PDF".into(), page, pages);
         doc.frames.push((Arc::new(picture), 0));
         return Ok(doc);
@@ -218,6 +226,10 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
     }
     decode_still(Cursor::new(data), format, &mut doc, rotate)?;
     Ok(doc)
+}
+
+fn is_pdf(data: &[u8], path: &Path) -> bool {
+    data.starts_with(b"%PDF") || ending(path) == "pdf"
 }
 
 fn format_name(format: ImageFormat) -> String {
@@ -303,27 +315,6 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
         bpp: decoder.original_color_type().bits_per_pixel() as u32,
         bytes,
     })
-}
-
-/// A page of a PDF with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture,
-/// the page it shows and the number of pages.
-fn pdf_page(data: &[u8], page: usize) -> Result<(RgbaImage, usize, usize), String> {
-    use hayro::vello_cpu::color::palette::css::WHITE;
-    let pdf = hayro::hayro_syntax::Pdf::new(data.to_vec()).map_err(|error| error.to_string())?;
-    let pages = pdf.pages();
-    let index = page.min(pages.len().saturating_sub(1));
-    let sheet = pages.get(index).ok_or("PDF: 0")?;
-    let (width, height) = sheet.render_dimensions();
-    // a plan can be metres wide
-    let scale = (200.0 / 72.0_f32).min(8192.0 / width.max(height));
-    if !(width * scale >= 1.0 && height * scale >= 1.0) {
-        return Err(format!("PDF: {width} x {height}"));
-    }
-    let paper = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
-    let drawn = hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
-    let size = (drawn.width() as u32, drawn.height() as u32);
-    let picture = RgbaImage::from_raw(size.0, size.1, drawn.data_as_u8_slice().to_vec()).ok_or("size")?;
-    Ok((picture, index, pages.len()))
 }
 
 /// The same as `into_rgba8`, on all cores.
@@ -1193,35 +1184,6 @@ mod tests {
         }
         assert!(with_turn(b"\x89PNG", JpegTurn::Left).is_none());
         assert!(with_turn(b"\xff\xd8\xff\xe1\0\x0eExif\0\0II*\0\xff\xff", JpegTurn::Left).is_none());
-    }
-
-    #[test]
-    fn pages_of_a_pdf() {
-        // two pages: a red one, and a wide one that is half blue
-        let parts = [
-            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
-            "<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 144]/Contents 4 0 R>>".into(),
-            "<</Length 25>>stream\n1 0 0 rg 0 0 72 144 re f \nendstream".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
-            "<</Length 25>>stream\n0 0 1 rg 0 0 72  72 re f \nendstream".into(),
-        ];
-        let (mut pdf, mut places) = ("%PDF-1.4\n".to_string(), String::new());
-        for (index, part) in parts.iter().enumerate() {
-            places += &format!("{:010} 00000 n \n", pdf.len());
-            pdf += &format!("{} 0 obj{part}endobj\n", index + 1);
-        }
-        let start = pdf.len();
-        pdf += &format!(
-            "xref\n0 7\n0000000000 65535 f \n{places}trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF"
-        );
-        let page = |index| decode(pdf.as_bytes(), Path::new("x.pdf"), index, true).unwrap();
-        let (first, second) = (page(0), page(1));
-        assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
-        assert_eq!(first.frames[0].0[(100, 200)].0, [255, 0, 0, 255]);
-        assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
-        assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
-        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
     }
 
     #[test]
