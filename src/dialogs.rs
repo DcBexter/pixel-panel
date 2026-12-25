@@ -30,6 +30,8 @@ pub trait Dialog {
     fn at_side(&self) -> bool {
         false
     }
+    /// It closes, for whatever reason: the place to put back what it has changed in the window.
+    fn closed(&mut self, _: &mut App) {}
     /// Files dropped on the window; false opens them now. What stays in the list opens once this closes.
     fn drop_files(&mut self, _: &egui::Context, _: &mut Vec<PathBuf>) -> bool {
         false
@@ -42,7 +44,7 @@ fn answer(ui: &mut Ui, yes: &str) -> Option<bool> {
 }
 
 /// Like `answer`; while `blocked` says why, the yes button is off and shows the reason on hover.
-fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> {
+pub fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> {
     let ok = match blocked {
         None => main_button(ui, yes),
         Some(reason) => {
@@ -71,7 +73,7 @@ fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) {
     crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color));
 }
 
-fn number_field<N: egui::emath::Numeric>(
+pub fn number_field<N: egui::emath::Numeric>(
     ui: &mut Ui,
     name: &str,
     number: &mut N,

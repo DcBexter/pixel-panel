@@ -5,6 +5,13 @@ use crate::{App, dialogs, tr};
 use image::RgbaImage;
 
 impl App {
+    #[cfg(not(windows))]
+    pub fn scan(&mut self) {
+        let dialog = crate::scanner::ScanDialog::new(self);
+        self.open_dialog(dialog);
+    }
+
+    #[cfg(windows)]
     pub fn scan(&mut self) {
         self.run_in_background(tr("Waiting for the scanner …"), || {
             let result = os::scan();
@@ -16,7 +23,7 @@ impl App {
     }
 
     /// One picture, or the pages of a feeder; saved as TIFF they stay together. Nothing happens when there is none.
-    fn show_scanned(&mut self, pages: Vec<RgbaImage>) {
+    pub fn show_scanned(&mut self, pages: Vec<RgbaImage>) {
         let mut pages = pages.into_iter();
         let Some(first) = pages.next() else { return };
         self.show_unsaved_picture(first, "scan");
@@ -46,12 +53,12 @@ impl App {
     }
 }
 
-fn no_scanner() -> String {
+pub fn no_scanner() -> String {
     tr("No scanner was found. Is it switched on and connected?").into()
 }
 
 /// What to install when a program or a part of the system is missing.
-fn missing(what: &str) -> String {
+pub fn missing(what: &str) -> String {
     tf("This needs something that is not installed: {}", &[&what])
 }
 
@@ -139,7 +146,7 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use super::{RgbaImage, missing, no_scanner};
+    use super::{RgbaImage, missing};
     use std::process::Command;
 
     fn output(program: &str, package: &str, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -151,23 +158,6 @@ mod os {
             return Ok(output.stdout);
         }
         Err(format!("{program}: {}", String::from_utf8_lossy(&output.stderr).trim()))
-    }
-
-    /// A page from the first scanner.
-    // ponytail: no choice of scanner, paper or feeder; `SANE_DEFAULT_DEVICE` picks another scanner
-    pub fn scan() -> Result<Vec<RgbaImage>, String> {
-        let mut result = Err(no_scanner());
-        // not every scanner knows these options, and none refuses to scan without them
-        for more in [&["--mode", "Color", "--resolution", "300"][..], &["--resolution", "300"], &[]] {
-            result = output("scanimage", "sane-utils / sane-backends", &[&["--format=png"], more].concat());
-            match &result {
-                Err(error) if error.contains("no SANE devices") => return Err(no_scanner()),
-                Err(error) if error.contains("option") || error.contains("argument") => {}
-                _ => break,
-            }
-        }
-        let page = crate::img::decode(&result?, "scan.png".as_ref(), 0, false)?;
-        Ok(page.frames.into_iter().map(|frame| std::sync::Arc::unwrap_or_clone(frame.0)).collect())
     }
 
     /// In the language of the program and in English, as far as Tesseract has them.

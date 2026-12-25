@@ -923,6 +923,7 @@ mod tests {
 
     #[test]
     fn pages_are_not_lost_without_a_word() {
+        let _language = crate::tests::LANGUAGE.lock();
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).display().to_string();
         let pages: Vec<_> = (1..4).map(|side| (Arc::new(RgbaImage::new(side, 9)), 50)).collect();

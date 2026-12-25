@@ -55,6 +55,17 @@ impl Rig {
         }
     }
 
+    #[cfg(not(windows))]
+    fn wait_for_label(&mut self, label: &str) {
+        use egui_kittest::kittest::Queryable;
+        let begin = Instant::now();
+        while self.h.query_by_label(label).is_none() {
+            assert!(begin.elapsed() < Duration::from_secs(20), "waited too long");
+            self.h.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn key(&mut self, modifiers: Modifiers, key: Key) {
         self.h.key_press_modifiers(modifiers, key);
         self.h.step();
@@ -1393,4 +1404,72 @@ fn marked_entries_fill_the_menu_like_the_others() {
         let (marked, other) = (across(marked), across("Random file"));
         assert!((marked.min - other.min).abs() < 1.0 && (marked.max - other.max).abs() < 1.0, "{marked:?} {other:?}");
     }
+}
+
+#[cfg(not(windows))]
+fn scanimage_is_there() -> bool {
+    std::process::Command::new("scanimage").arg("--version").output().is_ok()
+}
+
+/// With the scanner that SANE has for tests. Its glass is 200 x 200 mm.
+#[cfg(not(windows))]
+#[test]
+fn a_part_of_the_glass_is_scanned() {
+    use egui_kittest::kittest::Queryable;
+    if !scanimage_is_there() {
+        return;
+    }
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    rig.app().conf.scan = serde_json::from_str(r#"{"scanner": "test"}"#).unwrap();
+    let begin = |rig: &mut Rig| {
+        rig.app().run(Command::Scan);
+        rig.wait_for_label("Preview");
+        rig.h.get_by_label("Preview").click();
+        rig.wait(|app| app.doc.as_ref().is_some_and(|doc| doc.path == Path::new("Preview")));
+        rig.h.run_steps(3);
+        assert!(!rig.app().dirty);
+    };
+    begin(&mut rig);
+    for (code, ..) in lang::BUILT_IN {
+        lang::set_language(code);
+        rig.h.run_steps(2);
+        assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new(), "{code}");
+    }
+    lang::set_language("en");
+    // given up: the picture from before is back
+    rig.h.key_press(Key::Escape);
+    let before = rig.file("p1.png");
+    rig.wait(|app| app.path() == Some(&before));
+    assert!(rig.app().dialog.is_none());
+    begin(&mut rig);
+    let (width, height) = rig.size();
+    rig.app().selection = Some([width / 4, 0, width / 2, height / 4]);
+    rig.h.run_steps(2);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Scan").click();
+    rig.wait(|app| app.dialog.is_none());
+    assert!(rig.app().dirty && rig.app().doc.as_ref().unwrap().path == Path::new("scan"));
+    // 100 x 50 mm with 300 dpi; this scanner only knows whole millimetres
+    let (width, height) = rig.size();
+    assert!(width.abs_diff(1181) < 15 && height.abs_diff(591) < 15, "{width} x {height}");
+}
+
+/// The scanner for tests has ten pages in its feeder.
+#[cfg(not(windows))]
+#[test]
+fn all_pages_of_the_feeder_are_scanned() {
+    use egui_kittest::kittest::Queryable;
+    if !scanimage_is_there() {
+        return;
+    }
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(0);
+    let choice = r#"{"scanner": "test", "source": "Automatic Document Feeder", "resolution": 75}"#;
+    rig.app().conf.scan = serde_json::from_str(choice).unwrap();
+    rig.app().run(Command::Scan);
+    rig.wait_for_label("Preview");
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Scan").click();
+    rig.wait(|app| app.dialog.is_none());
+    assert_eq!(rig.app().page_and_count(), (0, 10));
+    assert!(rig.app().message.is_none() && rig.app().dirty);
 }

@@ -30,4 +30,4 @@ jobs:
     steps:
       - uses: DcBexter/rust-bausteine/ablauf/pruefen@df42c77971927b582af11d0f4e2e8903138cc027 # v0.4.13
         with:
-          apt: libmpv2 # sonst prüfen die Tests zu Video und Ton unter Linux nichts
+          apt: libmpv2 sane-utils # sonst prüfen die Tests zu Video, Ton und Scanner unter Linux nichts

@@ -108,6 +108,8 @@ pub struct Conf {
     pub resize: crate::ops::Resize,
     pub batch: crate::batch::Batch,
     pub capture: crate::dialogs::CaptureOptions,
+    #[cfg(not(windows))]
+    pub scan: crate::scanner::Choice,
     #[serde(alias = "recent")]
     pub recent_files: Vec<PathBuf>,
     #[serde(alias = "folders")]
@@ -153,6 +155,8 @@ impl Default for Conf {
             resize: Default::default(),
             batch: Default::default(),
             capture: Default::default(),
+            #[cfg(not(windows))]
+            scan: Default::default(),
             recent_files: Vec::new(),
             recent_folders: Vec::new(),
             plugins_off: Vec::new(),

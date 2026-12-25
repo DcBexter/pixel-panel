@@ -54,6 +54,13 @@ const PRINTED: &str = "pixel-panel-printed-";
 
 /// Prints with what the system has for it.
 pub fn print(img: &RgbaImage) -> Result<(), String> {
+    #[cfg(not(windows))]
+    match crate::desktop::print(img) {
+        Ok(_) => return Ok(()),
+        Err(Some(error)) => return Err(error),
+        // no window for it, so it goes to the usual printer
+        Err(None) => {}
+    }
     remove_printed(&std::env::temp_dir());
     let data = crate::img::encode(&[(std::sync::Arc::new(img.clone()), 0)], "png", &Default::default(), None)?;
     let mut file = printed_file(&std::env::temp_dir()).map_err(|error| error.to_string())?;
@@ -663,7 +670,7 @@ mod os {
     }
 
     /// The address of a file, with everything but letters, digits and `/-_.~` as `%20`.
-    fn to_uri(file: &Path) -> String {
+    pub fn to_uri(file: &Path) -> String {
         use std::os::unix::ffi::OsStrExt;
         let sign = |&byte: &u8| match byte {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => (byte as char).to_string(),
@@ -672,7 +679,7 @@ mod os {
         format!("file://{}", file.as_os_str().as_bytes().iter().map(sign).collect::<String>())
     }
 
-    fn from_uri(uri: &str) -> Option<PathBuf> {
+    pub fn from_uri(uri: &str) -> Option<PathBuf> {
         use std::os::unix::ffi::OsStringExt;
         let mut parts = uri.strip_prefix("file://")?.split('%');
         let mut path = parts.next()?.as_bytes().to_vec();
@@ -703,32 +710,127 @@ mod os {
         assert_eq!(from_uri(&to_uri(path)).as_deref(), Some(path));
     }
 
+    /// The desktops that each have their own way to set the wallpaper.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Desktop {
+        Gnome,
+        Cinnamon,
+        Mate,
+        Kde,
+        Xfce,
+        Other,
+    }
+
+    impl Desktop {
+        /// `names` as in XDG_CURRENT_DESKTOP, such as "ubuntu:GNOME".
+        fn of(names: &str) -> Self {
+            let names = names.to_uppercase();
+            let known = [
+                ("KDE", Self::Kde),
+                ("CINNAMON", Self::Cinnamon),
+                ("MATE", Self::Mate),
+                ("XFCE", Self::Xfce),
+                ("GNOME", Self::Gnome),
+                ("UNITY", Self::Gnome),
+                ("BUDGIE", Self::Gnome),
+                ("PANTHEON", Self::Gnome),
+            ];
+            known.into_iter().find(|(name, _)| names.contains(name)).map_or(Self::Other, |(_, desktop)| desktop)
+        }
+
+        fn now() -> Self {
+            Self::of(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default())
+        }
+
+        /// Where the settings are and what the one with the picture is called.
+        fn settings(self) -> Option<(&'static str, &'static str)> {
+            match self {
+                Self::Gnome => Some(("org.gnome.desktop.background", "picture-uri")),
+                Self::Cinnamon => Some(("org.cinnamon.desktop.background", "picture-uri")),
+                Self::Mate => Some(("org.mate.background", "picture-filename")),
+                _ => None,
+            }
+        }
+    }
+
+    fn xfconf(args: &[&str]) -> Result<String, String> {
+        run("xfconf-query", &[&["-c", "xfce4-desktop"], args].concat())
+    }
+
+    /// The names of the settings with the picture, one for each screen and workspace.
+    fn xfce_pictures() -> Result<Vec<String>, String> {
+        Ok(xfconf(&["-l"])?.lines().filter(|name| name.ends_with("/last-image")).map(String::from).collect())
+    }
+
+    /// The picture from the settings of KDE, which has no program to ask for it.
+    fn kde_wallpaper(settings: &str) -> Option<PathBuf> {
+        let part = settings.split("[Wallpaper][org.kde.image][General]").nth(1)?;
+        let mut lines = part.lines().skip(1).take_while(|line| !line.starts_with('['));
+        let picture = lines.find_map(|line| line.strip_prefix("Image="))?;
+        from_uri(picture).or(Some(picture.into()))
+    }
+
     pub fn current_wallpaper() -> Option<PathBuf> {
-        let quoted_uri = run("gsettings", &["get", "org.gnome.desktop.background", "picture-uri"]).ok()?;
-        from_uri(quoted_uri.trim_matches('\''))
+        let desktop = Desktop::now();
+        let picture = match desktop {
+            Desktop::Kde => {
+                let config = std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+                kde_wallpaper(&std::fs::read_to_string(config.join("plasma-org.kde.plasma.desktop-appletsrc")).ok()?)
+            }
+            Desktop::Xfce => xfconf(&["-p", xfce_pictures().ok()?.first()?]).ok().map(PathBuf::from),
+            _ => {
+                let (schema, key) = desktop.settings()?;
+                let quoted = run("gsettings", &["get", schema, key]).ok()?;
+                let picture = quoted.trim_matches('\'');
+                if key == "picture-uri" { from_uri(picture) } else { Some(picture.into()) }
+            }
+        };
+        picture.filter(|path| path.is_absolute())
     }
 
     pub fn apply_wallpaper(file: &Path, how: WallpaperMode) -> Result<(), String> {
         let path = file.display().to_string();
-        let (gnome, kde) = match how {
-            WallpaperMode::Center => ("centered", "pad"),
-            WallpaperMode::Tile => ("wallpaper", "tile"),
-            WallpaperMode::Stretch => ("stretched", "stretch"),
-            WallpaperMode::Fit => ("scaled", "preserveAspectFit"),
-            WallpaperMode::Fill | WallpaperMode::Previous => ("zoom", "preserveAspectCrop"),
+        let (gnome, kde, xfce) = match how {
+            WallpaperMode::Center => ("centered", "pad", "1"),
+            WallpaperMode::Tile => ("wallpaper", "tile", "2"),
+            WallpaperMode::Stretch => ("stretched", "stretch", "3"),
+            WallpaperMode::Fit => ("scaled", "preserveAspectFit", "4"),
+            WallpaperMode::Fill | WallpaperMode::Previous => ("zoom", "preserveAspectCrop", "5"),
         };
-        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().to_uppercase();
-        if desktop.contains("KDE") {
-            return run("plasma-apply-wallpaperimage", &["--fill-mode", kde, &path]).map(|_| ());
+        let desktop = Desktop::now();
+        if let Some((schema, key)) = desktop.settings() {
+            let uri = to_uri(file);
+            let set = |key: &str, value: &str| run("gsettings", &["set", schema, key, value]);
+            set("picture-options", gnome)?;
+            set(key, if key == "picture-uri" { &uri } else { &path })?;
+            if desktop == Desktop::Gnome {
+                // the picture for the dark look came later and is missing in older versions
+                let _ = set("picture-uri-dark", &uri);
+            }
+            return Ok(());
         }
-        let schema = "org.gnome.desktop.background";
-        let uri = to_uri(file);
-        let set = |key: &str, value: &str| run("gsettings", &["set", schema, key, value]);
-        set("picture-options", gnome)?;
-        set("picture-uri", &uri)?;
-        // the picture for the dark look came later and is missing in older versions
-        let _ = set("picture-uri-dark", &uri);
-        Ok(())
+        match desktop {
+            Desktop::Kde => run("plasma-apply-wallpaperimage", &["--fill-mode", kde, &path]).map(|_| ()),
+            Desktop::Xfce => {
+                let pictures = xfce_pictures()?;
+                if pictures.is_empty() {
+                    return Err("xfconf-query: last-image?".into());
+                }
+                for picture in pictures {
+                    let style = picture.replace("/last-image", "/image-style");
+                    xfconf(&["-p", &style, "--create", "-t", "int", "-s", xfce])?;
+                    xfconf(&["-p", &picture, "-s", &path])?;
+                }
+                Ok(())
+            }
+            // it decides itself how the picture fits
+            _ => match crate::desktop::set_wallpaper(file) {
+                Ok(_) => Ok(()),
+                Err(error) => Err(error.unwrap_or_else(|| crate::scan::missing("xdg-desktop-portal"))),
+            },
+        }
     }
 
     /// In bytes.
@@ -743,12 +845,40 @@ mod os {
     }
 
     pub fn show_in_folder(file: &Path) {
-        let _ = open::that_detached(file.parent().unwrap_or(Path::new("/")));
+        let file = file.to_path_buf();
+        // the file manager may have to start first
+        std::thread::spawn(move || {
+            if crate::desktop::show_in_folder(&file).is_err() {
+                let _ = open::that_detached(file.parent().unwrap_or(Path::new("/")));
+            }
+        });
     }
 
     pub fn root_folders() -> Vec<PathBuf> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        home.into_iter().chain([PathBuf::from("/")]).collect()
+        let mounted = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
+        home.into_iter().chain(drives(&mounted)).chain([PathBuf::from("/")]).collect()
+    }
+
+    /// The drives, sticks and network folders the person has connected, from the list of the system.
+    fn drives(mounted: &str) -> Vec<PathBuf> {
+        let mut drives: Vec<PathBuf> = mounted
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split(' ');
+                let (place, kind) = (fields.nth(1)?, fields.next()?);
+                let own = matches!(kind, "tmpfs" | "overlay" | "squashfs" | "autofs" | "fuse.portal");
+                // signs that would end the field are written like \\040
+                let place = PathBuf::from(place.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\"));
+                let usual = ["/media", "/run/media", "/mnt"].iter().any(|folder| place.starts_with(folder));
+                // what Linux inside Windows needs for itself
+                let inner = ["/mnt/wsl", "/mnt/wslg"].iter().any(|folder| place.starts_with(folder));
+                (usual && !own && !inner).then_some(place)
+            })
+            .collect();
+        drives.sort();
+        drives.dedup();
+        drives
     }
 
     pub fn attach_console() {}
@@ -783,41 +913,71 @@ mod os {
         "/usr/bin".into()
     }
 
-    /// Uses the program of the desktop; with Wayland no other way is allowed.
+    /// Uses a program of the desktop that can do just this, otherwise the desktop itself; with Wayland no other way is
+    /// allowed. It cannot tell the desktop which screen or window is meant, so the person picks it there.
     pub fn capture_screen(what: u8) -> Result<RgbaImage, String> {
         // a folder of its own, because on Linux everybody can write into the one for temporary files
         let folder = tempfile::tempdir().map_err(|error| error.to_string())?;
         let file = folder.path().join("screen.png");
-        let path_text = file.display().to_string();
-        let window = what == 2;
-        let tools: [(&str, Vec<&str>); 5] = [
-            (
-                "spectacle",
-                vec![
-                    "-b",
-                    "-n",
-                    if window {
-                        "-a"
-                    } else if what == 1 {
-                        "-m"
-                    } else {
-                        "-f"
-                    },
-                    "-o",
-                    &path_text,
-                ],
-            ),
-            ("gnome-screenshot", if window { vec!["-w", "-f", &path_text] } else { vec!["-f", &path_text] }),
-            ("grim", vec![&path_text]),
-            ("scrot", if window { vec!["-u", "-o", &path_text] } else { vec!["-o", &path_text] }),
-            ("import", vec!["-window", "root", &path_text]),
-        ];
-        for (program, args) in tools {
-            if run(program, &args).is_ok() && file.exists() {
+        let path = &*file.display().to_string();
+        // with Wayland these two take a black picture
+        let x11 = std::env::var_os("WAYLAND_DISPLAY").is_none();
+        let tools: &[(&str, &[&str], bool)] = match what {
+            1 => &[("spectacle", &["-b", "-n", "-m", "-o", path], true)],
+            2 => &[
+                ("spectacle", &["-b", "-n", "-a", "-o", path], true),
+                ("gnome-screenshot", &["-w", "-f", path], true),
+                ("xfce4-screenshooter", &["-w", "-s", path], true),
+                ("scrot", &["-u", "-o", path], x11),
+            ],
+            _ => &[
+                ("spectacle", &["-b", "-n", "-f", "-o", path], true),
+                ("gnome-screenshot", &["-f", path], true),
+                ("grim", &[path], true),
+                ("xfce4-screenshooter", &["-f", "-s", path], true),
+                ("scrot", &["-o", path], x11),
+                ("import", &["-window", "root", path], x11),
+            ],
+        };
+        for (program, args, _) in tools.iter().filter(|tool| tool.2) {
+            if run(program, args).is_ok() && file.exists() {
                 return crate::img::load(&file, 0, false).map(|loaded| (*loaded.frames[0].0).clone());
             }
         }
-        Err("spectacle / gnome-screenshot / grim / scrot?".into())
+        let missing = || crate::scan::missing("xdg-desktop-portal / spectacle / gnome-screenshot / grim / scrot");
+        crate::desktop::capture_screen(matches!(what, 1 | 2)).map_err(|error| error.unwrap_or_else(missing))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn desktops_are_known_by_their_names() {
+        for (names, desktop) in [
+            ("ubuntu:GNOME", Desktop::Gnome),
+            ("X-Cinnamon", Desktop::Cinnamon),
+            ("MATE", Desktop::Mate),
+            ("KDE", Desktop::Kde),
+            ("XFCE", Desktop::Xfce),
+            ("Budgie:GNOME", Desktop::Gnome),
+            ("sway", Desktop::Other),
+        ] {
+            assert_eq!(Desktop::of(names), desktop, "{names}");
+        }
+        let settings = "[Containments][1][Wallpaper][org.kde.image][General]\nFillMode=2\nImage=file:///home/me/a%20b.jpg\n\n[X]\n";
+        assert_eq!(kde_wallpaper(settings).as_deref(), Some(Path::new("/home/me/a b.jpg")));
+        assert_eq!(kde_wallpaper(&settings.replace("Image=", "Other=")), None);
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn connected_drives_are_found() {
+        let mounted = "/dev/sda2 / ext4 rw 0 0\n\
+                       tmpfs /run/media tmpfs rw 0 0\n\
+                       /dev/sdb1 /run/media/me/My\\040Stick vfat rw 0 0\n\
+                       //nas/photos /mnt/nas cifs rw 0 0\n\
+                       C:\\134 /mnt/c 9p rw 0 0\n\
+                       none /mnt/wslg/doc ext4 rw 0 0\n\
+                       /dev/sda1 /boot/efi vfat rw 0 0\n";
+        assert_eq!(drives(mounted), ["/mnt/c", "/mnt/nas", "/run/media/me/My Stick"].map(PathBuf::from));
     }
 }
 
