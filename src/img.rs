@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -491,14 +491,26 @@ pub fn save(
     opt: &SaveOptions,
     exif: Option<&[u8]>,
 ) -> Result<(), String> {
+    save_and_wait(frames, path, opt, exif, true)
+}
+
+/// The same; without `wait` a new file need not be on the disk yet, which for many small ones takes half of the time.
+/// That is enough where the picture is still in another file too.
+pub fn save_and_wait(
+    frames: &[(Arc<RgbaImage>, u32)],
+    path: &Path,
+    opt: &SaveOptions,
+    exif: Option<&[u8]>,
+    wait: bool,
+) -> Result<(), String> {
     let data = encode(frames, &ending(path), opt, exif)?;
-    write_keeping_date(path, &data, opt.keep_date).map_err(|error| format!("{}: {error}", path.display()))
+    write_keeping_date(path, &data, opt.keep_date, wait).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Writes the file; with `keep_date` it gets the date the file had before.
-fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool) -> std::io::Result<()> {
+fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool, wait: bool) -> std::io::Result<()> {
     let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
-    write_file(path, data)?;
+    write_file(path, data, wait)?;
     if let Some(modified) = date {
         set_date(path, modified);
     }
@@ -533,7 +545,7 @@ pub fn turn_jpeg(path: &Path, turn: JpegTurn, keep_date: bool) -> Result<(), Str
     let told = |error: String| format!("{}: {error}", path.display());
     let data = std::fs::read(path).map_err(|error| told(error.to_string()))?;
     let turned = with_turn(&data, turn).ok_or_else(|| told("JPEG / EXIF?".into()))?;
-    write_keeping_date(path, &turned, keep_date).map_err(|error| told(error.to_string()))
+    write_keeping_date(path, &turned, keep_date, true).map_err(|error| told(error.to_string()))
 }
 
 /// The number of the orientation after one more turn.
@@ -673,19 +685,35 @@ fn remove_second_table(tiff: &mut [u8]) -> Option<()> {
     Some(())
 }
 
-/// First beside the file and then in its place, so that a full disk does not cost the picture that was there.
-fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// First beside the file and then in its place, so that a full disk does not cost the picture that was there. The new
+/// file is on the disk before it takes the place of another one, or when the caller wants to wait for that: after a
+/// power cut there is the old picture or the new one, not half of it.
+fn write_file(path: &Path, data: &[u8], wait: bool) -> std::io::Result<()> {
     // a number of its own, because several files can be written at once
     static COUNT: AtomicU32 = AtomicU32::new(0);
-    let mut part = path.as_os_str().to_owned();
+    // a link stays one, and the file it leads to gets the picture
+    let real = if path.is_symlink() { Cow::Owned(std::fs::canonicalize(path)?) } else { Cow::Borrowed(path) };
+    let mut part = real.as_os_str().to_owned();
     part.push(format!(".{}-{}.part", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let done = std::fs::write(&part, data).and_then(|()| {
-        if let Ok(metadata) = std::fs::metadata(path) {
+    let write = || {
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(data)?;
+        if wait || real.exists() {
+            // some network drives have no way to do it
+            file.sync_all().or_else(|error| match (error.kind(), error.raw_os_error()) {
+                (ErrorKind::Unsupported | ErrorKind::InvalidInput, _) => Ok(()),
+                // ERROR_INVALID_FUNCTION
+                (_, Some(1)) if cfg!(windows) => Ok(()),
+                _ => Err(error),
+            })?;
+        }
+        drop(file);
+        if let Ok(metadata) = std::fs::metadata(&real) {
             std::fs::set_permissions(&part, metadata.permissions())?;
         }
-        std::fs::rename(&part, path)
-    });
-    done.inspect_err(|_| _ = std::fs::remove_file(&part))
+        std::fs::rename(&part, &real)
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(&part))
 }
 
 pub fn encode(
@@ -1212,5 +1240,23 @@ mod tests {
         let path = path.with_extension("png");
         save(&[(Arc::new(sample(2, 2)), 0)], &path, &SaveOptions::default(), None).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_link_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("photos")).unwrap();
+        let [file, link, gone] = ["photos/a.png", "link.png", "gone.png"].map(|name| dir.path().join(name));
+        std::fs::write(&file, "old").unwrap();
+        if !crate::tests::link_file(&link, "photos/a.png".as_ref()) {
+            return;
+        }
+        let picture = [(Arc::new(sample(2, 2)), 0)];
+        save(&picture, &link, &SaveOptions::default(), None).unwrap();
+        assert!(link.is_symlink() && image::image_dimensions(&file).unwrap() == (2, 2));
+        // one that leads nowhere is told and stays too
+        assert!(crate::tests::link_file(&gone, "photos/b.png".as_ref()));
+        assert!(save(&picture, &gone, &SaveOptions::default(), None).is_err() && gone.is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path().join("photos")).unwrap().count(), 1);
     }
 }

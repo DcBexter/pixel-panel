@@ -77,6 +77,18 @@ pub fn link_folder(from: &Path, to: &Path) {
     std::os::unix::fs::symlink(to, from).unwrap();
 }
 
+/// False: Windows lets only administrators and developers make links to files.
+pub fn link_file(from: &Path, to: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(to, from);
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(to, from);
+    if let Err(error) = &made {
+        eprintln!("nothing checked, no link: {error}");
+    }
+    made.is_ok()
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::CTRL;
 
