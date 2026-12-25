@@ -1232,14 +1232,16 @@ mod tests {
         std::fs::create_dir(dir.path().join("photos")).unwrap();
         let [file, link, gone] = ["photos/a.png", "link.png", "gone.png"].map(|name| dir.path().join(name));
         std::fs::write(&file, "old").unwrap();
-        if !crate::tests::link_file(&link, "photos/a.png".as_ref()) {
+        // Windows takes a slash in a link for a part of the name
+        let inside = |name| Path::new("photos").join(name);
+        if !crate::tests::link_file(&link, &inside("a.png")) {
             return;
         }
         let picture = [(Arc::new(sample(2, 2)), 0)];
         save(&picture, &link, &SaveOptions::default(), None).unwrap();
         assert!(link.is_symlink() && image::image_dimensions(&file).unwrap() == (2, 2));
         // one that leads nowhere is told and stays too
-        assert!(crate::tests::link_file(&gone, "photos/b.png".as_ref()));
+        assert!(crate::tests::link_file(&gone, &inside("b.png")));
         assert!(save(&picture, &gone, &SaveOptions::default(), None).is_err() && gone.is_symlink());
         assert_eq!(std::fs::read_dir(dir.path().join("photos")).unwrap().count(), 1);
     }
