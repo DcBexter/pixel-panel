@@ -951,3 +951,23 @@ fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
     rig.h.run_steps(2);
     assert_eq!(rig.app().message.as_ref().map(|message| message.1.as_str()), Some("The picture would be too large."));
 }
+
+#[test]
+fn no_menu_covers_the_menu_bar_of_a_small_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.h.set_size(egui::vec2(480.0, 300.0));
+    rig.h.run_steps(3);
+    let role = egui::accesskit::Role::MenuItem;
+    for menu in ["File", "Edit", "Image", "Options", "View", "Help"] {
+        let button = |rig: &Rig| rig.h.get_by_role_and_label(role, menu).rect().center();
+        rig.h.get_by_role_and_label(role, menu).click();
+        rig.h.run_steps(4);
+        assert!(egui::Popup::is_any_open(&rig.h.ctx), "{menu}");
+        let layer = rig.h.ctx.layer_id_at(button(&rig)).unwrap();
+        assert_eq!(layer.order, egui::Order::Background, "{menu} covers the menu bar");
+        rig.h.key_press(Key::Escape);
+        rig.h.run_steps(2);
+    }
+}

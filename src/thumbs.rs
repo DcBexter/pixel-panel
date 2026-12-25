@@ -4,7 +4,7 @@ use crate::{App, Command, compare_natural, img, ui};
 use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
-use rust_bausteine::look::{icon, slider, step};
+use rust_bausteine::look::{self, icon, slider, step};
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -576,7 +576,7 @@ impl App {
         if response.secondary_clicked() && !picked {
             self.thumbs.pick(index, false, false);
         }
-        response.context_menu(|ui| self.cell_menu(ui));
+        look::context_menu(&response, |ui| self.cell_menu(ui));
         response.double_clicked()
     }
 
