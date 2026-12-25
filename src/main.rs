@@ -225,8 +225,9 @@ pub struct App {
 
 fn main() {
     sys::only_system_libraries();
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == pdf::WORKER) {
-        pdf::worker();
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == pdf::WORKER) {
+        pdf::worker(args.next().unwrap_or_default().as_ref());
     }
     sys::attach_console();
     let (conf, problem) = conf::load();

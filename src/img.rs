@@ -145,27 +145,17 @@ pub fn map_pages<T: Send>(
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
     let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
-    // several at once, but no more than half a gigabyte of them
-    let at_once = ((512 << 20) / doc.frames[0].0.len().max(1)).clamp(1, rayon::current_num_threads());
-    let mut results = Vec::new();
-    if is_pdf(&data, &doc.path) {
-        let mut waiting = Vec::new();
-        crate::pdf::each_page(&data, 0..doc.pages, at_once, |page| {
-            waiting.push(Arc::new(page.picture));
-            let first = results.len();
-            if waiting.len() == at_once || first + waiting.len() == doc.pages {
-                let some = std::mem::take(&mut waiting).into_par_iter().enumerate();
-                let some: Result<Vec<T>, String> = some.map(|(index, img)| work(first + index, img, 0)).collect();
-                results.append(&mut some?);
-            }
-            Ok(())
-        })?;
-        return Ok(results);
-    }
+    let file = is_pdf(&data, &doc.path).then(|| crate::pdf::Reader::new(&doc.path));
     let page = |index| {
+        if let Some(file) = &file {
+            return work(index, Arc::new(file.page(index)?.picture), 0);
+        }
         let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
         work(index, img, millis)
     };
+    // several at once, but no more than half a gigabyte of them
+    let at_once = ((512 << 20) / doc.frames[0].0.len().max(1)).clamp(1, rayon::current_num_threads());
+    let mut results = Vec::new();
     for first in (0..doc.pages).step_by(at_once) {
         let some: Result<Vec<T>, String> =
             (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect();
@@ -204,7 +194,7 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
         cut_off: false,
     };
     if is_pdf(data, path) {
-        let page = crate::pdf::page(data, page)?;
+        let page = crate::pdf::Reader::new(path).page(page)?;
         (doc.format, doc.page, doc.pages) = ("PDF".into(), page.index, page.pages);
         doc.frames.push((Arc::new(page.picture), 0));
         return Ok(doc);

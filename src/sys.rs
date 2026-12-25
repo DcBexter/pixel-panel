@@ -313,12 +313,12 @@ mod os {
         if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
     }
 
-    /// In bytes.
+    /// In bytes: also what Windows still promises to programs, which can be less than what is not used.
     pub fn free_memory() -> Option<u64> {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: the structure tells its own size
-        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys.min(status.ullAvailPageFile))
     }
 
     pub fn print_file(file: &Path) -> Result<(), String> {

@@ -2,29 +2,29 @@
 //!
 //! A small file can still fill the memory or take hours: parts that unpack to gigabytes, pictures that claim a huge
 //! size, forms and patterns shown millions of times, to name some. The library has no limits, and looking at the file
-//! first refused harmless ones and was easy to get around. So the program starts itself once more. That process limits
-//! its own memory and time, and when it fails, only this file is not shown.
+//! first refused harmless ones and was easy to get around. So the program starts itself once more, several times for
+//! several pages at once. Such a process limits its own memory and time, and when it fails, only this file is not shown.
 use crate::lang::tr;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::Pixmap;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use image::RgbaImage;
-use rayon::prelude::*;
 use std::io::{BufRead, BufReader, Read, Write, stdin, stdout};
-use std::ops::Range;
-use std::process::{Child, Command, Stdio, exit};
-use std::sync::{Mutex, PoisonError};
+use std::ops::RangeInclusive;
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio, exit};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc::channel};
 use std::time::{Duration, Instant};
 
-/// The only argument of such a process.
+/// The first argument of such a process, before the file.
 pub const WORKER: &str = "--pdf-worker";
 
-/// Next to the file itself, this is enough for almost every page. Many files are drawn at once, and together they must
-/// not take the memory of the program.
-const USUAL_MEMORY: u64 = 1 << 30;
-/// For the few files that need more, one after the other.
-const MOST_MEMORY: u64 = 4 << 30;
-/// For the pages that are drawn at once.
+/// The pages that are drawn at once share half of the free memory. This is enough for almost each of them.
+const USUAL_MEMORY: RangeInclusive<u64> = 256 << 20..=1 << 30;
+/// The few that need more get nearly all of it, one after the other.
+const MOST_MEMORY: RangeInclusive<u64> = 1 << 30..=4 << 30;
+/// For a page.
 const MOST_TIME: Duration = Duration::from_secs(60);
 /// The longer side of a picture; a plan can be metres wide.
 const MOST_PIXELS: u16 = 8192;
@@ -41,34 +41,52 @@ pub struct Page {
     pub pages: usize,
 }
 
-/// A page, or the last one when there are not that many.
-pub fn page(data: &[u8], index: usize) -> Result<Page, String> {
-    let mut page = None;
-    each_page(data, index..index + 1, 1, |drawn| {
-        page = Some(drawn);
-        Ok(())
-    })?;
-    page.ok_or_else(cannot_draw)
+/// A file and the processes that have read it and wait for the next page.
+pub struct Reader<'a> {
+    file: &'a Path,
+    idle: Mutex<Vec<Worker>>,
 }
 
-/// Hands over these pages in their order. So many of them are drawn at once.
-pub fn each_page(
-    data: &[u8],
-    pages: Range<usize>,
-    at_once: usize,
-    mut take: impl FnMut(Page) -> Result<(), String>,
-) -> Result<(), String> {
-    static LARGE: Mutex<()> = Mutex::new(());
-    let mut next = pages.start;
-    next += ask(data, next..pages.end, at_once, USUAL_MEMORY, &mut take)?;
-    if next < pages.end {
-        let _one_file_at_a_time = LARGE.lock().unwrap_or_else(PoisonError::into_inner);
-        next += ask(data, next..pages.end, at_once, MOST_MEMORY, &mut take)?;
-        if at_once > 1 {
-            next += ask(data, next..pages.end, 1, MOST_MEMORY, &mut take)?;
-        }
+impl<'a> Reader<'a> {
+    pub fn new(file: &'a Path) -> Self {
+        Self { file, idle: Mutex::default() }
     }
-    if next < pages.end { Err(cannot_draw()) } else { Ok(()) }
+
+    /// A page, or the last one when there are not that many. Threads can ask for several at once.
+    pub fn page(&self, index: usize) -> Result<Page, String> {
+        static LARGE: Mutex<()> = Mutex::new(());
+        let threads = rayon::current_num_threads();
+        let idle = lock(&self.idle).pop();
+        let mut worker = match idle {
+            Some(worker) => worker,
+            None => Worker::start(self.file, within(USUAL_MEMORY, free() / 2 / threads as u64), MOST_TIME)?,
+        };
+        if let Some(page) = worker.draw(index)? {
+            // many files are read at once, and each of them has some
+            if WORKERS.load(Relaxed) <= 2 * threads {
+                lock(&self.idle).push(worker);
+            }
+            return Ok(page);
+        }
+        drop(worker);
+        // nothing in here waits for another page, so everyone gets a turn
+        let _one_at_a_time = lock(&LARGE);
+        Worker::start(self.file, within(MOST_MEMORY, free().saturating_sub(1 << 30)), MOST_TIME)?
+            .draw(index)?
+            .ok_or_else(cannot_draw)
+    }
+}
+
+fn free() -> u64 {
+    crate::sys::free_memory().unwrap_or(0)
+}
+
+fn within(range: RangeInclusive<u64>, bytes: u64) -> u64 {
+    bytes.clamp(*range.start(), *range.end())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn cannot_draw() -> String {
@@ -79,66 +97,69 @@ fn text(error: std::io::Error) -> String {
     format!("PDF: {error}")
 }
 
-/// Has pages drawn with this much memory. Returns how many came before the process broke down, which is what too little
-/// memory leads to.
-fn ask(
-    data: &[u8],
-    pages: Range<usize>,
-    at_once: usize,
-    memory: u64,
-    take: &mut impl FnMut(Page) -> Result<(), String>,
-) -> Result<usize, String> {
-    if pages.is_empty() {
-        return Ok(0);
-    }
-    let mut command = command().map_err(text)?;
-    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut worker = command.spawn().map_err(text)?;
-    let drawn = receive(&mut worker, data, &pages, at_once, memory, take);
-    if drawn.as_ref().is_ok_and(|drawn| *drawn < pages.len()) {
-        let code = worker.wait().map_err(text)?.code();
-        return if matches!(code, Some(TOO_LONG | PANIC)) { Err(cannot_draw()) } else { drawn };
-    }
-    let _ = worker.kill();
-    let _ = worker.wait();
-    drawn
+/// How many processes there are.
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// A process that has read the file. It ends with this, and also when the program is gone.
+struct Worker {
+    process: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
 }
 
-/// Returns how many pages came until the process ended.
-fn receive(
-    worker: &mut Child,
-    data: &[u8],
-    pages: &Range<usize>,
-    at_once: usize,
-    memory: u64,
-    take: &mut impl FnMut(Page) -> Result<(), String>,
-) -> Result<usize, String> {
-    // stays open until the end: the process stops when this one is gone
-    let mut input = worker.stdin.take().ok_or("PDF: stdin")?;
-    let mut output = BufReader::new(worker.stdout.take().ok_or("PDF: stdout")?);
-    let length = data.len() as u64;
-    let head = [memory + length, pages.start as u64, pages.end as u64, at_once as u64, length];
-    // when the process ends over the file, the missing answer tells it
-    let _ = input.write_all(&head.map(u64::to_le_bytes).concat()).and_then(|()| input.write_all(data));
-    let _ = output.read_until(0, &mut Vec::new());
-    for count in 0..pages.len() {
-        let Ok([width, height, index, pages]) = read_numbers(&mut output) else { return Ok(count) };
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+        WORKERS.fetch_sub(1, Relaxed);
+    }
+}
+
+impl Worker {
+    fn start(file: &Path, memory: u64, time: Duration) -> Result<Self, String> {
+        let mut command = command(file).map_err(text)?;
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut process = command.spawn().map_err(text)?;
+        let (Some(input), Some(output)) = (process.stdin.take(), process.stdout.take()) else {
+            return Err("PDF".into());
+        };
+        WORKERS.fetch_add(1, Relaxed);
+        let mut worker = Self { process, input, output: BufReader::new(output) };
+        // when the process ends too early, the missing answer tells it
+        let _ = worker.input.write_all(&[memory, time.as_millis() as u64].map(u64::to_le_bytes).concat());
+        // the tests print something before the answers
+        let _ = worker.output.read_until(0, &mut Vec::new());
+        Ok(worker)
+    }
+
+    /// None when the process broke down, which is what too little memory leads to.
+    fn draw(&mut self, index: usize) -> Result<Option<Page>, String> {
+        let _ = self.input.write_all(&(index as u64).to_le_bytes());
+        let Ok([width, height, index, pages]) = read_numbers(&mut self.output) else { return self.broken() };
         if width == 0 {
             let mut error = String::new();
-            let _ = output.take(height).read_to_string(&mut error);
+            let _ = (&mut self.output).take(height).read_to_string(&mut error);
             return Err(error);
         }
         if width.max(height) > MOST_PIXELS.into() {
             return Err(cannot_draw());
         }
-        let mut pixels = vec![0; (width * height * 4) as usize];
-        if output.read_exact(&mut pixels).is_err() {
-            return Ok(count);
+        let length = width * height * 4;
+        let mut pixels = Vec::new();
+        // this program must not end when others have taken the memory
+        pixels.try_reserve_exact(length as usize).map_err(|_| cannot_draw())?;
+        let _ = (&mut self.output).take(length).read_to_end(&mut pixels);
+        if pixels.len() as u64 != length {
+            return self.broken();
         }
         let picture = RgbaImage::from_raw(width as u32, height as u32, pixels).ok_or("size")?;
-        take(Page { picture, index: index as usize, pages: pages as usize })?;
+        Ok(Some(Page { picture, index: index as usize, pages: pages as usize }))
     }
-    Ok(pages.len())
+
+    fn broken(&mut self) -> Result<Option<Page>, String> {
+        let code = self.process.wait().map_err(text)?.code();
+        if matches!(code, Some(TOO_LONG | PANIC)) { Err(cannot_draw()) } else { Ok(None) }
+    }
 }
 
 fn read_numbers<const N: usize>(from: &mut impl Read) -> std::io::Result<[u64; N]> {
@@ -152,27 +173,27 @@ fn read_numbers<const N: usize>(from: &mut impl Read) -> std::io::Result<[u64; N
 }
 
 #[cfg(not(test))]
-fn command() -> std::io::Result<Command> {
+fn command(file: &Path) -> std::io::Result<Command> {
     // on Linux this is still the running program when an update has replaced the file
     let program = if cfg!(windows) { std::env::current_exe()? } else { "/proc/self/exe".into() };
     let mut command = Command::new(program);
-    command.arg(WORKER);
+    command.arg(WORKER).arg(file);
     Ok(command)
 }
 
 /// The program is the one with the tests here, and one of them does the work.
 #[cfg(test)]
-fn command() -> std::io::Result<Command> {
+fn command(file: &Path) -> std::io::Result<Command> {
     let mut command = Command::new(std::env::current_exe()?);
-    command.args(["--exact", "pdf::tests::worker", "--nocapture"]).env(WORKER, "");
+    command.args(["--exact", "pdf::tests::worker", "--nocapture"]).env(WORKER, file);
     Ok(command)
 }
 
-/// The other side of `receive`: draws the pages and ends.
-pub fn worker() -> ! {
-    // the answer begins behind this; the tests print something before
-    let sent = stdout().write_all(&[0]).map_err(text);
-    if let Err(error) = sent.and_then(|()| draw_pages()) {
+/// The other side of `Worker`: draws a page for each number that comes.
+pub fn worker(file: &Path) -> ! {
+    // the answers begin behind this
+    let sent = stdout().write_all(&[0]).and_then(|()| stdout().flush()).map_err(text);
+    if let Err(error) = sent.and_then(|()| answer(file)) {
         let _ = send([0, error.len() as u64, 0, 0], error.as_bytes());
     }
     exit(0)
@@ -184,42 +205,42 @@ fn send(numbers: [u64; 4], data: &[u8]) -> Result<(), String> {
     sent.and_then(|()| output.flush()).map_err(text)
 }
 
-fn draw_pages() -> Result<(), String> {
-    /// None while the other side is busy with the pages
+fn answer(file: &Path) -> Result<(), String> {
+    /// None while there is nothing to draw
     static END: Mutex<Option<Instant>> = Mutex::new(None);
-    let limit_time =
-        |on: bool| *END.lock().unwrap_or_else(PoisonError::into_inner) = on.then(|| Instant::now() + MOST_TIME);
 
     let mut input = stdin();
-    let [memory, first, end, at_once, length] = read_numbers(&mut input).map_err(text)?.map(|number| number as usize);
-    crate::sys::limit_memory(memory as u64).map_err(text)?;
+    let [memory, time] = read_numbers(&mut input).map_err(text)?;
+    crate::sys::limit_memory(memory).map_err(text)?;
     std::thread::spawn(|| {
         loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if END.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|end| end < Instant::now()) {
+            std::thread::sleep(Duration::from_millis(200));
+            if lock(&END).is_some_and(|end| end < Instant::now()) {
                 exit(TOO_LONG);
             }
         }
     });
-    let mut data = vec![0; length];
-    input.read_exact(&mut data).map_err(text)?;
+    let (tx, wanted) = channel();
     std::thread::spawn(move || {
-        // nothing more comes, so this returns when the program is gone
-        let _ = input.read(&mut [0]);
+        while let Ok([index]) = read_numbers(&mut input) {
+            let _ = tx.send(index as usize);
+        }
+        // the program is gone, also in the middle of a page
         exit(0)
     });
-    limit_time(true);
-    let pdf = Pdf::new(data).map_err(|error| error.to_string())?;
-    let pages = pdf.pages().len();
-    for start in (first..end).step_by(at_once) {
-        let some = start..(start + at_once).min(end);
-        let drawn: Result<Vec<_>, String> = some.into_par_iter().map(|index| draw(&pdf, index)).collect();
-        limit_time(false);
-        for (picture, index) in drawn? {
-            let numbers = [picture.width().into(), picture.height().into(), index as u64, pages as u64];
-            send(numbers, picture.data_as_u8_slice())?;
-        }
-        limit_time(true);
+    let limit_time = || *lock(&END) = Some(Instant::now() + Duration::from_millis(time));
+    limit_time();
+    let file = std::fs::File::open(file).map_err(text)?;
+    // SAFETY: when somebody changes the file now, this process may fail over it, which it is there for. All processes
+    // share the file this way, and it does not count as memory of theirs.
+    let data = unsafe { memmap2::Mmap::map(&file) }.map_err(text)?;
+    let pdf = Pdf::new(Arc::new(data)).map_err(|error| error.to_string())?;
+    for index in wanted {
+        limit_time();
+        let (picture, index) = draw(&pdf, index)?;
+        *lock(&END) = None;
+        let numbers = [picture.width().into(), picture.height().into(), index as u64, pdf.pages().len() as u64];
+        send(numbers, picture.data_as_u8_slice())?;
     }
     Ok(())
 }
@@ -240,16 +261,23 @@ fn draw(pdf: &Pdf, index: usize) -> Result<(Pixmap, usize), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::img::{all_pages, decode, thumbnail};
-    use std::io::Read;
-    use std::path::Path;
 
     /// Not a test: `command` starts the tests with only this one, and it does the work of the other process.
     #[test]
     fn worker() {
-        if std::env::var_os(super::WORKER).is_some() {
-            super::worker();
+        if let Some(file) = std::env::var_os(WORKER) {
+            super::worker(file.as_ref());
         }
+    }
+
+    /// The folder has to stay as long as the file is needed.
+    fn on_disk(file: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pdf");
+        std::fs::write(&path, file).unwrap();
+        (dir, path)
     }
 
     /// A file with these objects, the first of which is its catalogue.
@@ -280,9 +308,7 @@ mod tests {
             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
             stream("", b"0 0 1 rg 0 0 72 72 re f"),
         ]);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.pdf");
-        std::fs::write(&path, &pdf).unwrap();
+        let (_dir, path) = on_disk(&pdf);
         let page = |index| decode(&pdf, &path, index, true).unwrap();
         let (first, second) = (page(0), page(1));
         assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
@@ -290,7 +316,13 @@ mod tests {
         assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
         assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
         assert_eq!(all_pages(&first, true).unwrap(), [&first, &second].map(|doc| doc.frames[0].clone()));
-        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
+        let nothing = b"%PDF-1.4 nothing";
+        assert!(decode(nothing, &on_disk(nothing).1, 0, true).is_err());
+        // the next page can be on its way when somebody deletes the file
+        let mut worker = Worker::start(&path, 1 << 30, MOST_TIME).unwrap();
+        assert!(worker.draw(0).unwrap().is_some());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(worker.draw(1).unwrap().unwrap().index, 1);
     }
 
     #[test]
@@ -314,7 +346,7 @@ mod tests {
             b"<</Type/Filespec/F(m)/EF<</F 10 0 R>>>>".into(),
             stream("/Type/EmbeddedFile/Filter/FlateDecode", &packed(&mut std::io::repeat(b' ').take(600 << 20))),
         ]);
-        let doc = decode(&file, Path::new("x.pdf"), 0, true).unwrap();
+        let doc = decode(&file, &on_disk(&file).1, 0, true).unwrap();
         assert_eq!([50, 150].map(|x| doc.frames[0].0[(x, 100)].0[0]), [0x12, 0x32]);
     }
 
@@ -332,12 +364,74 @@ mod tests {
             stream(facts, b"&\xa0\x9a\x00\x10\x01\x00\x10\x01"),
             b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]>>".into(),
         ]);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.pdf");
-        std::fs::write(&path, &trap).unwrap();
-        assert_eq!(decode(&trap, &path, 0, true).err(), Some(super::cannot_draw()));
-        assert_eq!(thumbnail(&path, 64, true).err(), Some(super::cannot_draw()));
+        let (_dir, path) = on_disk(&trap);
+        assert_eq!(decode(&trap, &path, 0, true).err(), Some(cannot_draw()));
+        assert_eq!(thumbnail(&path, 64, true).err(), Some(cannot_draw()));
         assert_eq!(decode(&trap, &path, 1, true).unwrap().pages, 2);
+    }
+
+    fn one_page(facts: &str, content: &[u8], more: Vec<u8>) -> Vec<Vec<u8>> {
+        vec![
+            b"<</Type/Catalog/Pages 2 0 R>>".into(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
+            format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Contents 4 0 R{facts}>>").into(),
+            stream("", content),
+            more,
+        ]
+    }
+
+    #[test]
+    fn a_large_page_gets_more_memory_than_the_others() {
+        // three pages; the one in the middle shows 576 megapixels
+        let (side, kind) = (24_000, "/Type/XObject/Subtype/Image/ColorSpace/DeviceGray/BitsPerComponent 8");
+        let facts = format!("{kind}/Width {side}/Height {side}/Filter/FlateDecode");
+        let picture = stream(&facts, &packed(&mut std::io::repeat(0x40).take(side * side)));
+        let mut parts = one_page("/Resources<</XObject<</A 5 0 R>>>>", b"72 0 0 72 0 0 cm /A Do", picture);
+        parts[1] = b"<</Type/Pages/Kids[6 0 R 3 0 R 7 0 R]/Count 3>>".into();
+        parts.extend(
+            ["72 36", "36 72"].map(|size| format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 {size}]>>").into_bytes()),
+        );
+        let file = pdf(&parts);
+        let (_dir, path) = on_disk(&file);
+        let little = Worker::start(&path, 256 << 20, MOST_TIME).unwrap().draw(1);
+        assert!(little.unwrap().is_none(), "the limit holds");
+        let all = all_pages(&decode(&file, &path, 0, true).unwrap(), true).unwrap();
+        assert_eq!([0, 1, 2].map(|index| all[index].0.dimensions()), [(200, 100), (200, 200), (100, 200)]);
+        assert_eq!(all[1].0[(100, 100)].0, [0x40, 0x40, 0x40, 255]);
+    }
+
+    /// A page with a form in a form and so on, each shown ten times: ten to the power of twelve in the end.
+    fn endless() -> Vec<u8> {
+        let form = |inner: usize| {
+            let facts = format!("/Type/XObject/Subtype/Form/BBox[0 0 72 72]/Resources<</XObject<</A {inner} 0 R>>>>");
+            stream(&facts, "/A Do ".repeat(10).as_bytes())
+        };
+        let mut parts = one_page("/Resources<</XObject<</A 5 0 R>>>>", b"/A Do", form(6));
+        parts.extend((7..17).map(form));
+        parts.push(stream("/Type/XObject/Subtype/Form/BBox[0 0 72 72]", b"0 0 9 9 re f"));
+        pdf(&parts)
+    }
+
+    #[test]
+    fn a_page_that_takes_too_long_is_given_up() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let (_dir, path) = on_disk(&endless());
+        let mut worker = Worker::start(&path, 1 << 30, Duration::from_secs(1)).unwrap();
+        assert_eq!(worker.draw(0).err(), Some(cannot_draw()));
+        assert_eq!(worker.process.wait().unwrap().code(), Some(TOO_LONG));
+    }
+
+    #[test]
+    fn the_process_ends_with_the_program() {
+        let (_dir, path) = on_disk(&endless());
+        let mut process = command(&path).unwrap().stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let mut input = process.stdin.take().unwrap();
+        input.write_all(&[1 << 30, 60_000].map(u64::to_le_bytes).concat()).unwrap();
+        input.write_all(&0u64.to_le_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(process.try_wait().unwrap().is_none(), "it draws");
+        drop(input);
+        assert_eq!(process.wait().unwrap().code(), Some(0));
     }
 
     fn packed(data: &mut dyn Read) -> Vec<u8> {

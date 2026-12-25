@@ -27,6 +27,7 @@ image = { version = "0.25.10", default-features = false, features = ["rayon", "b
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 kamadak-exif = "0.6"
 libloading = "0.9"
+memmap2 = "0.9"
 moxcms = "0.9"
 open = "5"
 rayon = "1"

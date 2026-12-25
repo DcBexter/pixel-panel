@@ -3468,6 +3468,7 @@ dependencies = [
  "kamadak-exif",
  "libc",
  "libloading 0.9.1",
+ "memmap2",
  "moxcms 0.9.3",
  "open",
  "rayon",
