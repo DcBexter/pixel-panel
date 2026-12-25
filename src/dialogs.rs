@@ -1549,7 +1549,11 @@ impl Dialog for KeysAndMouse {
             ui,
             |ui| {
                 for text in [
-                    tr("Wheel: next or previous picture; moves a picture larger than the window"),
+                    if app.conf.wheel_zooms {
+                        tr("The mouse wheel zooms without Ctrl")
+                    } else {
+                        tr("Wheel: next or previous picture; moves a picture larger than the window")
+                    },
                     tr("Ctrl and wheel: zoom"),
                     tr("Left button: draw a selection; a click into it makes it as large as the window"),
                     tr("Right button: move the picture"),
@@ -2500,7 +2504,13 @@ impl Dialog for Settings {
                 .on_hover_text(hint);
             }
             1 => {
-                ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture"));
+                // the wheel does one or the other; with neither it moves the picture
+                if ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture")).changed() {
+                    config.wheel_zooms = false;
+                }
+                if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
+                    config.wheel_browses = false;
+                }
                 ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
                 ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
                 ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));

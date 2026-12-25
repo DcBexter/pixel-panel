@@ -224,6 +224,57 @@ fn zoom_keeps_the_point_under_the_pointer() {
 }
 
 #[test]
+fn the_wheel_browses_or_zooms() {
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(3);
+    let turn = |rig: &mut Rig, lines: f32| {
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        // the smooth scrolling goes on for some frames
+        rig.h.run_steps(20);
+        rig.wait(|app| app.job.is_none() && !app.loading());
+    };
+    let point = rig.app().view.area.center() + vec2(30.0, 20.0);
+    mouse(&mut rig, point, None);
+    turn(&mut rig, -1.0);
+    assert_eq!((rig.app().position, rig.app().view.zoom), (1, 1.0));
+
+    rig.app().run(Command::Settings);
+    for label in ["Browsing", "The mouse wheel zooms without Ctrl"] {
+        rig.h.run_steps(3);
+        rig.h.get_by_label(label).click();
+        rig.h.run_steps(2);
+    }
+    rig.h.key_press(Key::Escape);
+    rig.h.run_steps(3);
+    assert!(rig.app().dialog.is_none() && rig.app().conf.wheel_zooms && !rig.app().conf.wheel_browses);
+
+    mouse(&mut rig, point, None);
+    // larger than the window it still zooms, around the pointer, and does not move
+    rig.app().zoom_to(20.0, None);
+    rig.h.step();
+    let before = rig.app().to_image(point);
+    turn(&mut rig, 1.0);
+    assert!(rig.app().view.zoom > 20.0);
+    assert!((rig.app().to_image(point) - before).length() < 0.01);
+    turn(&mut rig, -1.0);
+    turn(&mut rig, -1.0);
+    assert!(rig.app().view.zoom < 20.0);
+    // two fingers on a touchpad zoom as before
+    let zoom = rig.app().view.zoom;
+    rig.h.event(egui::Event::Zoom(1.5));
+    rig.h.step();
+    assert!(rig.app().view.zoom > zoom);
+    assert_eq!(rig.app().position, 1);
+}
+
+#[test]
 fn slideshow_runs_and_ends() {
     let mut rig = Rig::new(3);
     rig.app().conf.slideshow.seconds = 0.1;
