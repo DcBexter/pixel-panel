@@ -288,6 +288,25 @@ impl Dialog for Transfer {
     }
 }
 
+/// The copy gets its name once it is whole. `wait` until it is on the disk, for when the original goes after that.
+fn copy_file(file: &Path, to: &Path, wait: bool) -> std::io::Result<()> {
+    img::write_beside(to, wait, |part| {
+        std::fs::copy(file, part)?;
+        // a large file takes long enough for another one to come in between
+        if batch::name_exists(to) { Err(std::io::ErrorKind::AlreadyExists.into()) } else { Ok(()) }
+    })
+}
+
+/// For another drive, where renaming does not work. When the original has to stay, there is no copy either.
+fn move_by_copy(file: &Path, to: &Path) -> std::io::Result<()> {
+    copy_file(file, to, true)?;
+    std::fs::remove_file(file).inspect_err(|_| {
+        if batch::name_exists(file) {
+            let _ = std::fs::remove_file(to);
+        }
+    })
+}
+
 fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
     if !copy {
         app.release(&files);
@@ -299,15 +318,12 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
             let result = if batch::name_exists(&destination) {
                 Err(tf("There is already a file with the name {}.", &[&destination.display()]))
             } else if copy {
-                std::fs::copy(&file, &destination).map(|_| ()).map_err(|error| error.to_string())
+                copy_file(&file, &destination, false).map_err(|error| error.to_string())
             } else {
                 // renaming works on the same drive only
-                let other = || {
-                    std::fs::copy(&file, &destination)
-                        .and_then(|_| std::fs::remove_file(&file))
-                        .map_err(|error| error.to_string())
-                };
-                std::fs::rename(&file, &destination).or_else(|_| other())
+                std::fs::rename(&file, &destination)
+                    .or_else(|_| move_by_copy(&file, &destination))
+                    .map_err(|error| error.to_string())
             };
             match result {
                 Ok(()) => done.push(file),
@@ -2723,6 +2739,49 @@ mod tests {
         crate::tests::link_folder(&at("link.png"), &at("gone"));
         std::fs::remove_dir(at("gone")).unwrap();
         assert!(with_ending(at("link"), "png").is_err());
+    }
+
+    #[test]
+    fn a_file_goes_to_another_drive_as_a_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let names = || {
+            let mut names: Vec<_> =
+                std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        std::fs::write(at("a.mp4"), "film").unwrap();
+        copy_file(&at("a.mp4"), &at("b.mp4"), false).unwrap();
+        move_by_copy(&at("a.mp4"), &at("c.mp4")).unwrap();
+        assert_eq!(
+            (names(), std::fs::read(at("c.mp4")).unwrap()),
+            (vec!["b.mp4".into(), "c.mp4".into()], b"film".into())
+        );
+        // one that is locked against changes is copied and flushed too
+        let mut permissions = std::fs::metadata(at("c.mp4")).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(at("c.mp4"), permissions).unwrap();
+        copy_file(&at("c.mp4"), &at("d.mp4"), true).unwrap();
+        assert!(std::fs::metadata(at("d.mp4")).unwrap().permissions().readonly());
+        // another file that has the name by now stays
+        assert!(copy_file(&at("d.mp4"), &at("b.mp4"), true).is_err());
+        assert_eq!(names(), ["b.mp4", "c.mp4", "d.mp4"]);
+        // it breaks off in the middle
+        let broken = img::write_beside(&at("e.mp4"), true, |part| {
+            std::fs::write(part, "fi")?;
+            Err(std::io::Error::other("the drive is gone"))
+        });
+        assert!(broken.is_err() && names().len() == 3);
+        // another program holds the original, which then stays the only one
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let read_and_write = 3;
+            let _held = std::fs::File::options().read(true).share_mode(read_and_write).open(at("b.mp4")).unwrap();
+            assert!(move_by_copy(&at("b.mp4"), &at("f.mp4")).is_err());
+            assert_eq!(names(), ["b.mp4", "c.mp4", "d.mp4"]);
+        }
     }
 
     #[test]

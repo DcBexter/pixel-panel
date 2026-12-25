@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -508,7 +508,7 @@ pub fn save_and_wait(
 /// Writes the file; with `keep_date` it gets the date the file had before.
 fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool, wait: bool) -> std::io::Result<()> {
     let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
-    write_file(path, data, wait)?;
+    write_beside(path, wait, |part| std::fs::write(part, data))?;
     if let Some(modified) = date {
         set_date(path, modified);
     }
@@ -685,33 +685,48 @@ fn remove_second_table(tiff: &mut [u8]) -> Option<()> {
 
 /// First beside the file and then in its place, so that a full disk does not cost the picture that was there. The new
 /// file is on the disk before it takes the place of another one, or when the caller wants to wait for that: after a
-/// power cut there is the old picture or the new one, not half of it.
-fn write_file(path: &Path, data: &[u8], wait: bool) -> std::io::Result<()> {
+/// power cut there is the old picture or the new one, not half of it. `fill` writes the file it is given.
+pub fn write_beside(path: &Path, wait: bool, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // a number of its own, because several files can be written at once
     static COUNT: AtomicU32 = AtomicU32::new(0);
     // a link stays one, and the file it leads to gets the picture
     let real = if path.is_symlink() { Cow::Owned(std::fs::canonicalize(path)?) } else { Cow::Borrowed(path) };
     let mut part = real.as_os_str().to_owned();
     part.push(format!(".{}-{}.part", std::process::id(), COUNT.fetch_add(1, Relaxed)));
+    let part = Path::new(&part);
     let write = || {
-        let mut file = std::fs::File::create(&part)?;
-        file.write_all(data)?;
+        fill(part)?;
         if wait || real.exists() {
-            // some network drives have no way to do it
-            file.sync_all().or_else(|error| match (error.kind(), error.raw_os_error()) {
-                (ErrorKind::Unsupported | ErrorKind::InvalidInput, _) => Ok(()),
-                // ERROR_INVALID_FUNCTION
-                (_, Some(1)) if cfg!(windows) => Ok(()),
-                _ => Err(error),
-            })?;
+            flush(part)?;
         }
-        drop(file);
         if let Ok(metadata) = std::fs::metadata(&real) {
-            std::fs::set_permissions(&part, metadata.permissions())?;
+            std::fs::set_permissions(part, metadata.permissions())?;
         }
-        std::fs::rename(&part, &real)
+        std::fs::rename(part, &real)
     };
-    write().inspect_err(|_| _ = std::fs::remove_file(&part))
+    write().inspect_err(|_| _ = std::fs::remove_file(part))
+}
+
+/// Waits until the file is on the disk.
+fn flush(path: &Path) -> std::io::Result<()> {
+    // Windows wants the right to write for it, which the copy of a write-protected file does not give
+    let protected = std::fs::metadata(path)?.permissions();
+    let locked = cfg!(windows) && protected.readonly();
+    if locked {
+        let mut open = protected.clone();
+        #[allow(clippy::permissions_set_readonly_false, reason = "only in Windows, where it is a mark of the file")]
+        open.set_readonly(false);
+        std::fs::set_permissions(path, open)?;
+    }
+    let file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
+    // some network drives have no way to do it
+    file.sync_all().or_else(|error| match (error.kind(), error.raw_os_error()) {
+        (ErrorKind::Unsupported | ErrorKind::InvalidInput, _) => Ok(()),
+        // ERROR_INVALID_FUNCTION
+        (_, Some(1)) if cfg!(windows) => Ok(()),
+        _ => Err(error),
+    })?;
+    if locked { std::fs::set_permissions(path, protected) } else { Ok(()) }
 }
 
 pub fn encode(
