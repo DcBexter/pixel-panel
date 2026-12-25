@@ -289,7 +289,7 @@ fn set_resize_options(ops: &mut [Op], aspect: bool, nearest: bool) {
     }
 }
 
-/// A file from the root folder, e.g. "/picture.jpg", that exists; or a path off Windows.
+/// "/picture.jpg" can also be a file from the root folder. On Linux it always is one, so a missing file is told as such.
 fn is_root_file(arg: &str) -> bool {
     Path::new(arg).exists() || cfg!(not(windows)) && arg.starts_with('/')
 }

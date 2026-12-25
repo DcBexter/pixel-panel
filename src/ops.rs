@@ -1260,9 +1260,11 @@ pub fn resize_part(
     resized
 }
 
+/// The side of the squares in which `quarter_turn` works.
+const SQUARE: usize = 32;
+
 /// Turns to the right or to the left: in small squares, as a whole column is spread over all of the memory.
 pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
-    const SQUARE: usize = 32;
     let (width, height) = (img.width() as usize, img.height() as usize);
     let mut turned = RgbaImage::new(img.height(), img.width());
     let source = img.as_chunks::<4>().0;
@@ -1273,7 +1275,6 @@ pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
 
 /// Fills the rows of one band of the turned picture from the source.
 fn turn_band(rows: &mut [[u8; 4]], source: &[[u8; 4]], band: usize, (width, height): (usize, usize), right: bool) {
-    const SQUARE: usize = 32;
     for from in (0..height).step_by(SQUARE) {
         for (line, row) in rows.chunks_exact_mut(height).enumerate() {
             let line = band * SQUARE + line;
