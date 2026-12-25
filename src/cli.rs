@@ -28,7 +28,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /autocrop  /rotate_r  /rotate_l  /rotate=degrees  /hflip  /vflip
 /gray  /invert  /auto  /bright=-255..255  /contrast=-127..127  /gamma=0.01..6.99
 /saturation=-255..255  /sharpen=1..99  /blur=1..99  /bpp=1|4|8
-/effect=Name,N       N is the strength, 20 without it; the names and what N can be:
+/effect=Name,N       N is the strength, 20 without it (Edges 5, Median 9); the names and what N can be:
                      Sharpen 1..99, Blur 1..99, Emboss -60000..60000, OilPaint 0..255, Edges 0..5,
                      Median 3..9, Explosion 1..60000, Pixelize 2..60000, Sepia without N,
                      RainDrops 1..60000, Button3d 1..60000, RedEye -60000..60000
@@ -139,8 +139,8 @@ impl Value<'_> {
 
 /// Farther than any picture goes, and still small enough to be added up.
 const FAR: RangeInclusive<i32> = -1_000_000_000..=1_000_000_000;
-/// The longest side a picture can get.
-const LONGEST: f32 = 60_000.0;
+/// The longest side a picture can get; more makes no difference to effects that count in pixels.
+const LONGEST: i32 = 60_000;
 
 pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args, String> {
     let mut parsed = Args::default();
@@ -276,7 +276,8 @@ fn file_for_pages(value: &Value, file: &str) -> Result<PathBuf, String> {
 
 /// Adds a change to the pictures. False: no option for one has this name.
 fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, String> {
-    let side = |side| value.number(1.0..=LONGEST).map(|width| Op::Resize(Resize { width, side, ..Default::default() }));
+    let side =
+        |side| value.number(1.0..=LONGEST as f32).map(|width| Op::Resize(Resize { width, side, ..Default::default() }));
     ops.push(match name {
         "resize" => resize_to(value)?,
         "resize_long" => side(Side::Long)?,
@@ -330,10 +331,10 @@ fn effect(value: &Value) -> Result<Op, String> {
         Effect::OilPaint => 0..=255,
         Effect::Edges => 0..=5,
         Effect::Median => 3..=9,
-        Effect::Emboss | Effect::RedEye => -MOST_STRENGTH..=MOST_STRENGTH,
-        Effect::Explosion | Effect::Button3d | Effect::RainDrops => 1..=MOST_STRENGTH,
-        Effect::Pixelize => 2..=MOST_STRENGTH,
-        Effect::Sepia if strength.is_some() => return Err(value.bad("no strength for this effect")),
+        Effect::Emboss | Effect::RedEye => -LONGEST..=LONGEST,
+        Effect::Explosion | Effect::Button3d | Effect::RainDrops => 1..=LONGEST,
+        Effect::Pixelize => 2..=LONGEST,
+        Effect::Sepia if strength.is_some() => return Err(format!("{}: this effect has no strength", value.option)),
         Effect::Sepia => 1..=1,
     };
     let strength = match strength {
@@ -344,16 +345,14 @@ fn effect(value: &Value) -> Result<Op, String> {
     Ok(Op::Effect(effect, strength))
 }
 
-/// Many effects count in pixels, and no picture is larger than that.
-const MOST_STRENGTH: i32 = 60_000;
-
 /// "(800,600)" or "(50p,50p)"
 fn resize_to(value: &Value) -> Result<Op, String> {
     let expected = "(width,height) up to 60000 pixels, or percent such as (50p,50p)";
     let parts = split_list(value.text(expected)?);
     let percent = parts.iter().any(|part| part.ends_with('p'));
     let number = |part: &&str| {
-        let number = part.strip_suffix('p').unwrap_or(part).parse().ok().filter(|side| (0.0..=LONGEST).contains(side));
+        let number =
+            part.strip_suffix('p').unwrap_or(part).parse().ok().filter(|side| (0.0..=LONGEST as f32).contains(side));
         // 0 follows from the other one, and "50p,600" would be 600 percent
         number.filter(|side| *side == 0.0 || part.ends_with('p') == percent)
     };
