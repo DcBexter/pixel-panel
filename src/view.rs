@@ -485,12 +485,12 @@ impl App {
         });
         let (lines, ctrl) = wheel_lines(events);
         let wheel = if ctrl { self.conf.mouse.ctrl_wheel } else { self.conf.wheel() };
-        if self.conf.mouse.ctrl_wheel != Wheel::Zoom && scrolling {
+        if scrolling {
             // egui makes a pinch of the wheel with ctrl, for some frames
             pinch = 1.0;
-            if ctrl {
-                delta = vec2(0.0, lines * 50.0);
-            }
+        }
+        if ctrl {
+            delta = vec2(0.0, lines * 50.0);
         }
         // without lines it may be a pinch
         if wheel == Wheel::Zoom && (ctrl || lines != 0.0) {
