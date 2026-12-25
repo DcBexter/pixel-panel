@@ -849,6 +849,11 @@ mod tests {
         }
         assert_eq!(p(&["--multitif=(o.gif,C:/a (1),b)"]).files, [Path::new("C:/a (1)"), Path::new("b")]);
         assert!(matches!(&p(&["--resize=(0,600)"]).ops[0], Op::Resize(resize) if resize.height == 600.0));
+        assert!(p(&["-h"]).help && p(&["--help"]).help && p(&["/?"]).help);
+    }
+
+    #[test]
+    fn effects_have_their_strength() {
         assert!(matches!(p(&["--effect=edges"]).ops[..], [Op::Effect(Effect::Edges, 5)]));
         assert!(matches!(p(&["--effect=RainDrops"]).ops[..], [Op::Effect(Effect::RainDrops, 20)]));
         assert!(matches!(p(&["--effect=RainDrops,99"]).ops[..], [Op::Effect(Effect::RainDrops, 99)]));
@@ -859,7 +864,6 @@ mod tests {
                 matches!(p(&[&small]).ops[..], [Op::Effect(found, strength)] if (found, strength) == (*effect, *most))
             );
         }
-        assert!(p(&["-h"]).help && p(&["--help"]).help && p(&["/?"]).help);
     }
 
     #[test]

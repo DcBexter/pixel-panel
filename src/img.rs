@@ -327,36 +327,16 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     // opened once: with a virus scanner that takes longer than all the reading
     let file = std::fs::File::open(path).ok()?;
     let bytes = file.metadata().ok()?.len();
-    let open = || {
-        (&file).rewind().ok()?;
-        Some(std::io::BufReader::new(&file))
-    };
-    let eight_at = |place: SeekFrom| {
-        let (mut file, mut eight) = (&file, [0; 8]);
-        file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
-        Some(eight)
-    };
-    let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
-    let format = ImageReader::new(open()?).with_guessed_format().ok()?.format()?;
-    let one_and_whole = match format {
-        ImageFormat::Jpeg => true,
-        ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
-        ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
-        ImageFormat::Png => end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(open()?).ok()?.is_apng().ok()?,
-        ImageFormat::WebP => {
-            read_number(&start, 4, 4, true)? + 8 <= bytes && !webp::WebPDecoder::new(open()?).ok()?.has_animation()
-        }
-        _ => false,
-    };
-    if !one_and_whole {
+    let format = ImageReader::new(from_start(&file)?).with_guessed_format().ok()?.format()?;
+    if !is_one_and_whole(&file, bytes, format)? {
         return None;
     }
     let ((width, height), bpp, turn) = if format == ImageFormat::Jpeg {
-        let decoder = jpeg_start(open()?)?;
+        let decoder = jpeg_start(from_start(&file)?)?;
         let bpp = if decoder.input_colorspace()? == ColorSpace::Luma { 8 } else { 24 };
         (jpeg_size(&decoder)?, bpp, jpeg_orientation(&decoder))
     } else {
-        let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
+        let mut decoder = ImageReader::with_format(from_start(&file)?, format).into_decoder().ok()?;
         let bpp = decoder.original_color_type().bits_per_pixel() as u32;
         (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
     };
@@ -364,6 +344,34 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     let on_its_side = rotate && turn.to_exif() > 4;
     let size = if on_its_side { (height, width) } else { (width, height) };
     Some(Header { format: format_name(format), size, bpp, bytes })
+}
+
+fn from_start(mut file: &std::fs::File) -> Option<std::io::BufReader<&std::fs::File>> {
+    file.rewind().ok()?;
+    Some(std::io::BufReader::new(file))
+}
+
+/// Whether the file has a single picture and all of it, as far as its first and last bytes tell.
+fn is_one_and_whole(mut file: &std::fs::File, bytes: u64, format: ImageFormat) -> Option<bool> {
+    let mut eight_at = |place: SeekFrom| {
+        let mut eight = [0; 8];
+        file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
+        Some(eight)
+    };
+    let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
+    Some(match format {
+        ImageFormat::Jpeg => true,
+        ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
+        ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
+        ImageFormat::Png => {
+            end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(from_start(file)?).ok()?.is_apng().ok()?
+        }
+        ImageFormat::WebP => {
+            read_number(&start, 4, 4, true)? + 8 <= bytes
+                && !webp::WebPDecoder::new(from_start(file)?).ok()?.has_animation()
+        }
+        _ => false,
+    })
 }
 
 /// The same as `into_rgba8`, on all cores.
@@ -1197,7 +1205,13 @@ mod tests {
                 }
             }
         }
-        // many of them, and many strips on top of each other, are no more work than one large one
+        // what cannot be read stays as it is, and a preview that breaks off goes up to the end
+        assert_eq!(without_previews(b"II*\0\xff\xff\xff\xff"), b"II*\0\xff\xff\xff\xff");
+        assert_eq!(without_previews(&[b"Exif\0\0note", &small[..60]].concat()), b"note");
+    }
+
+    #[test]
+    fn many_previews_are_no_more_work_than_a_large_one() {
         let start = Instant::now();
         let many = [&b"II*\0\x08\0\0\0\0\0\0\0\0\0"[..], &b"\xff\xd8\xff\xd9".repeat(1 << 20), b"note"].concat();
         assert!(without_previews(&many).ends_with(b"\0note"));
@@ -1213,9 +1227,6 @@ mod tests {
         assert!(without_previews(&piled)[44..].iter().all(|&byte| byte == 0));
         // it takes a fraction of a second, and took minutes
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
-        // what cannot be read stays as it is, and a preview that breaks off goes up to the end
-        assert_eq!(without_previews(b"II*\0\xff\xff\xff\xff"), b"II*\0\xff\xff\xff\xff");
-        assert_eq!(without_previews(&[b"Exif\0\0note", &small[..60]].concat()), b"note");
     }
 
     #[test]
