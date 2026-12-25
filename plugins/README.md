@@ -41,7 +41,7 @@ typedef struct {
 /* needed */
 const Info *pp_info(void);
 
-/* for formats: data is the whole file. 0 = worked, everything else = error number */
+/* for formats: data is the whole file. 0 = worked, everything else: it cannot be opened */
 int32_t pp_load(const uint8_t *data, size_t len, Picture *out);
 
 /* for effects: index counts from 0 in the order of Info.effects, strength is 1 to 100 */
@@ -53,7 +53,8 @@ void pp_free(Picture *picture);
 
 - The plugin allocates `out->pixels`. Pixel Panel copies the picture and then calls `pp_free`.
 - `from` may only be read.
-- Pixel Panel calls from several threads at the same time, for instance for thumbnails.
+- `pp_load` runs in processes of its own, several at the same time and each for one file after the other. A process gets at most 4 GB of memory, less when less is free, and about a minute for each file. What it prints is not seen.
+- `pp_effect` runs in the program itself, from several threads at the same time.
 - `pp_load` gets files that may be broken. Check them, and never let an exception or panic leave the function.
 - A plugin with another `abi` number is listed, but not used.
 

@@ -195,7 +195,7 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
     };
     if is_pdf(data, path) {
         let page = crate::pdf::Reader::new(path).page(page)?;
-        (doc.format, doc.page, doc.pages) = ("PDF".into(), page.index, page.pages);
+        (doc.format, doc.page, doc.pages) = ("PDF".into(), page.page, page.pages);
         doc.frames.push((Arc::new(page.picture), 0));
         return Ok(doc);
     }
