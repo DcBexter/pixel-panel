@@ -22,7 +22,6 @@ mod view;
 use conf::{Advance, Conf, Fit, Sort};
 use dialogs::Dialog;
 use eframe::egui::{self, Key, ViewportCommand, vec2};
-use eframe::egui_wgpu::{self, wgpu};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
@@ -218,6 +217,19 @@ pub struct App {
     shown_ms: u128,
 }
 
+/// Gives the title bar the colours of the program before the window shows: set later, Windows may keep it half dark.
+fn title_bar(cc: &eframe::CreationContext<'_>) {
+    use winit::window::Theme;
+    let theme = match cc.egui_ctx.options(|o| o.theme_preference) {
+        egui::ThemePreference::Dark => Some(Theme::Dark),
+        egui::ThemePreference::Light => Some(Theme::Light),
+        egui::ThemePreference::System => None,
+    };
+    if let Some(window) = cc.winit_window() {
+        window.set_theme(theme);
+    }
+}
+
 fn main() {
     sys::attach_console();
     let (conf, problem) = conf::load();
@@ -237,13 +249,7 @@ fn main() {
         std::process::exit(code);
     }
     let conf = if args.screenshot.is_some() { Conf { window_rect: None, maximized: false, ..conf } } else { conf };
-    let mut options = eframe::NativeOptions { viewport: viewport(&conf, &args), ..Default::default() };
-    // every Windows has DirectX 12; trying Vulkan and OpenGL too makes the start a quarter longer
-    if cfg!(windows)
-        && let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
-    {
-        setup.instance_descriptor.backends = wgpu::Backends::DX12.with_env();
-    }
+    let port = viewport(&conf, &args);
     // the picture loads while the window opens
     let (tx, rx) = channel();
     if let [file] = &args.files[..]
@@ -252,16 +258,26 @@ fn main() {
     {
         load_in_back(tx.clone(), file.clone(), args.page, conf.rotate_exif, None);
     }
-    let run = eframe::run_native(
-        sys::NAME,
-        options,
-        Box::new(move |creation| {
-            let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
-            let problem = problem.filter(|_| app.screenshot.is_none());
-            report_problem(&mut app, problem);
-            Ok(Box::new(app))
-        }),
-    );
+    let mut app: Option<eframe::AppCreator> = Some(Box::new(move |creation| {
+        let mut app = App::new(&creation.egui_ctx, conf, std::mem::take(&mut args), tx, rx);
+        let problem = problem.filter(|_| app.screenshot.is_none());
+        report_problem(&mut app, problem);
+        title_bar(creation);
+        Ok(Box::new(app))
+    }));
+    let mut open = |renderer| {
+        let options = eframe::NativeOptions { viewport: port.clone(), renderer, ..Default::default() };
+        eframe::run_native(sys::NAME, options, Box::new(|creation| app.take().ok_or("opened once")?(creation)))
+    };
+    let run = open(eframe::Renderer::Glow);
+    // without a graphics driver Windows has only OpenGL 1.1, but DirectX 12 in software
+    #[cfg(windows)]
+    let run = match run {
+        Err(eframe::Error::OpenGL(_) | eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..)) => {
+            open(eframe::Renderer::Wgpu)
+        }
+        run => run,
+    };
     if let Err(error) = run {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
@@ -1821,7 +1837,7 @@ impl eframe::App for App {
         self.step_and_draw(ui);
     }
 
-    fn on_exit(&mut self) {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // after an update the new version has the settings already
         if self.screenshot.is_some() || self.update.replaced() {
             return;
