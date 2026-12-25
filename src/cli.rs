@@ -337,8 +337,6 @@ fn effect(value: &Value) -> Result<Op, String> {
         Effect::Sepia => 1..=1,
     };
     let strength = match strength {
-        // some have none to choose
-        Some(_) if range.start() == range.end() => *range.start(),
         Some(text) => whole(text.trim(), &range)
             .ok_or_else(|| value.bad(format!("a strength from {} to {}", range.start(), range.end())))?,
         None => 20.clamp(*range.start(), *range.end()),
@@ -564,7 +562,7 @@ impl Args {
             if let Some(header) = only_info.then_some(file).and_then(|file| img::read_header(file, job.rotate)) {
                 return Ok(Collected { infos: describe_picture(file, &header, 1), ..Default::default() });
             }
-            let told = |error| format!("{}: {error}", file.display());
+            let told = |error: String| batch::with_name(file, &error);
             let doc = img::load(file, self.page, job.rotate).and_then(|doc| self.pick_page(doc));
             self.run_one(index, doc.map_err(|error| (1, told(error)))?, job).map_err(|error| (2, told(error)))
         };
@@ -582,7 +580,7 @@ impl Args {
     fn pick_page(&self, mut doc: img::Doc) -> Result<img::Doc, String> {
         let count = doc.pages.max(doc.frames.len());
         if self.page >= count {
-            return Err(format!("{}?", tf("Page {}", &[&format!("{}/{count}", self.page + 1)])));
+            return Err(tf("There is no page {}, the file has {}.", &[&(self.page + 1), &count]));
         }
         if self.one_page && doc.frames.len() > 1 {
             doc.frames = vec![doc.frames.swap_remove(self.page)];
@@ -910,7 +908,11 @@ mod tests {
         let args = parse([at("m.tif")]).unwrap();
         let doc = img::load(at("m.tif").as_ref(), 0, true).unwrap();
         let job = Job { rotate: true, sources: HashSet::new(), count: 1, written: Mutex::default() };
-        assert!(args.convert_to(&at("m.jpg"), 0, &doc, &job).unwrap().contains("1/3"));
+        assert!(
+            args.convert_to(&at("m.jpg"), 0, &doc, &job)
+                .unwrap()
+                .ends_with("Only page 1 of 3 is saved; TIFF keeps all pages.")
+        );
         assert_eq!(args.convert_to(&at("n.tif"), 0, &doc, &job).unwrap(), "");
         // a new file and one to add to get the pages both
         let args = [format!("--multitif=({},{})", at("new.tif"), at("m.gif")), format!("--append={}", at("t.tif"))];

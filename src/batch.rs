@@ -333,6 +333,12 @@ pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(same_file(path)).chain(std::fs::canonicalize(path).ok().map(|real| same_file(&real)))
 }
 
+/// The error with the file it is about, which some name themselves.
+pub fn with_name(file: &Path, error: &str) -> String {
+    let name = file.display().to_string();
+    if error.starts_with(&format!("{name}: ")) { error.into() } else { format!("{name}: {error}") }
+}
+
 fn is_same(a: &Path, b: &Path) -> bool {
     same_files(a).any(|id| same_files(b).any(|other| other == id))
 }
@@ -394,7 +400,7 @@ impl Batch {
                 Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to),
                 Err(error) => {
                     progress.failed.fetch_add(1, Relaxed);
-                    format!("{} {}: {error}", tr("Error:"), file.display())
+                    format!("{} {}", tr("Error:"), with_name(file, &error))
                 }
             };
             progress.report.lock().unwrap().push(line);
@@ -710,13 +716,18 @@ mod tests {
         batch.run(&files, true, &progress);
         assert!(files.iter().all(|file| file.exists()) && at("pages.jpg").exists() && at("film.jpg").exists());
         let report = progress.report.lock().unwrap().join("\n");
-        assert!(progress.failed.load(Relaxed) == 2 && report.contains("1/3") && report.contains("frame"), "{report}");
+        assert!(
+            progress.failed.load(Relaxed) == 2
+                && report.contains("Only page 1 of 3 is saved")
+                && report.contains("frame"),
+            "{report}"
+        );
         // without deleting it is only told
         batch.delete_originals = false;
         let progress = Progress::default();
         batch.run(&files[..1], true, &progress);
         let report = progress.report.lock().unwrap().join("\n");
-        assert!(progress.failed.load(Relaxed) == 0 && report.contains("1/3"), "{report}");
+        assert!(progress.failed.load(Relaxed) == 0 && report.contains("Only page 1 of 3 is saved"), "{report}");
         // an animation under the name of a format without one here would be replaced by its first frame
         std::fs::rename(at("film.gif"), at("film.webp")).unwrap();
         let batch = Batch { format: "webp".into(), overwrite: true, ..Default::default() };
