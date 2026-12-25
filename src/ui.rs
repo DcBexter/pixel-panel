@@ -195,21 +195,7 @@ impl App {
             keep_focus_inside(ui.ctx(), LayerId::new(Order::Middle, dialog_id(&**dialog)), &mut self.last_focus);
         }
         if !self.fullscreen {
-            if self.conf.menu_bar {
-                let frame =
-                    egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(step::XS as i8, 0));
-                egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
-            }
-            if self.conf.toolbar {
-                let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(step::XS as i8));
-                egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
-            }
-            if self.paint.is_some() && !self.in_thumbs {
-                egui::Panel::top("paint").show(ui, |ui| self.paint_bar(ui));
-            }
-            if self.conf.status_bar {
-                egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
-            }
+            self.bars(ui);
         }
         if self.player.is_some() && !self.in_thumbs && !self.fullscreen {
             egui::Panel::bottom("media").show(ui, |ui| self.media_bar(ui));
@@ -223,6 +209,25 @@ impl App {
             });
         }
         self.overlays();
+    }
+
+    /// The menu, toolbar, paint bar and status bar around the picture.
+    fn bars(&mut self, ui: &mut egui::Ui) {
+        if self.conf.menu_bar {
+            let frame =
+                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(step::XS as i8, 0));
+            egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
+        }
+        if self.conf.toolbar {
+            let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(step::XS as i8));
+            egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
+        }
+        if self.paint.is_some() && !self.in_thumbs {
+            egui::Panel::top("paint").show(ui, |ui| self.paint_bar(ui));
+        }
+        if self.conf.status_bar {
+            egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        }
     }
 
     fn overlays(&mut self) {

@@ -337,16 +337,7 @@ impl Op {
             Op::FlipH => imageops::flip_horizontal_in_place(img),
             Op::FlipV => imageops::flip_vertical_in_place(img),
             Op::Turn { degrees, back } => *img = rotate_by_degrees(img, *degrees, *back)?,
-            Op::Resize(settings) => {
-                let (width, height) = settings.target(img.width(), img.height());
-                if (width, height) != img.dimensions() {
-                    check_size(width, height)?;
-                    *img = resize(img, width, height, settings.filter);
-                    if settings.sharpen {
-                        run_effect(img, Effect::Sharpen, 15);
-                    }
-                }
-            }
+            Op::Resize(settings) => resize_picture(img, settings)?,
             Op::Crop([x, y, width, height]) => {
                 let (x, y) = (*x.min(&(img.width() - 1)), *y.min(&(img.height() - 1)));
                 *img = imageops::crop_imm(img, x, y, (*width).max(1), (*height).max(1)).to_image();
@@ -370,21 +361,7 @@ impl Op {
                     *img = imageops::crop_imm(img, x, y, width, height).to_image();
                 }
             }
-            Op::Canvas { add: [left, top, right, bottom], back } => {
-                let width = img.width() as i64 + *left as i64 + *right as i64;
-                let height = img.height() as i64 + *top as i64 + *bottom as i64;
-                if width.min(height) < 1 {
-                    return Err(format!("{}: {width} x {height}", tr("Canvas size")));
-                }
-                if width.max(height) > 60_000 {
-                    return Err(tr("The picture would be too large.").into());
-                }
-                let (width, height) = (width as u32, height as u32);
-                check_size(width, height)?;
-                let mut new = RgbaImage::from_pixel(width, height, Rgba(*back));
-                imageops::replace(&mut new, img, *left as i64, *top as i64);
-                *img = new;
-            }
+            Op::Canvas { add, back } => add_canvas(img, *add, *back)?,
             Op::Frame(rings) => {
                 for (ring_width, back) in rings.iter().rev().filter(|ring| ring.0 > 0) {
                     let amount = *ring_width as i32;
@@ -1283,25 +1260,61 @@ pub fn resize_part(
     resized
 }
 
+/// The side of the squares in which `quarter_turn` works.
+const SQUARE: usize = 32;
+
 /// Turns to the right or to the left: in small squares, as a whole column is spread over all of the memory.
 pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
-    const SQUARE: usize = 32;
     let (width, height) = (img.width() as usize, img.height() as usize);
     let mut turned = RgbaImage::new(img.height(), img.width());
     let source = img.as_chunks::<4>().0;
     let bands = turned.as_chunks_mut::<4>().0.par_chunks_mut((height * SQUARE).max(1));
-    bands.enumerate().for_each(|(band, rows)| {
-        for from in (0..height).step_by(SQUARE) {
-            for (line, row) in rows.chunks_exact_mut(height).enumerate() {
-                let line = band * SQUARE + line;
-                let x = if right { line } else { width - 1 - line };
-                for y in from..(from + SQUARE).min(height) {
-                    row[if right { height - 1 - y } else { y }] = source[y * width + x];
-                }
+    bands.enumerate().for_each(|(band, rows)| turn_band(rows, source, band, (width, height), right));
+    turned
+}
+
+/// Fills the rows of one band of the turned picture from the source.
+fn turn_band(rows: &mut [[u8; 4]], source: &[[u8; 4]], band: usize, (width, height): (usize, usize), right: bool) {
+    for from in (0..height).step_by(SQUARE) {
+        for (line, row) in rows.chunks_exact_mut(height).enumerate() {
+            let line = band * SQUARE + line;
+            let x = if right { line } else { width - 1 - line };
+            for y in from..(from + SQUARE).min(height) {
+                row[if right { height - 1 - y } else { y }] = source[y * width + x];
             }
         }
-    });
-    turned
+    }
+}
+
+/// Changes the size of the picture; the sharpening after it counts as part of the resize.
+fn resize_picture(img: &mut RgbaImage, settings: &Resize) -> Result<(), String> {
+    let (width, height) = settings.target(img.width(), img.height());
+    if (width, height) != img.dimensions() {
+        check_size(width, height)?;
+        *img = resize(img, width, height, settings.filter);
+        if settings.sharpen {
+            run_effect(img, Effect::Sharpen, 15);
+        }
+    }
+    Ok(())
+}
+
+/// Adds a border of these sizes around the picture; less than 0 cuts off.
+fn add_canvas(img: &mut RgbaImage, [left, top, right, bottom]: [i32; 4], back: [u8; 4]) -> Result<(), String> {
+    let width = img.width() as i64 + left as i64 + right as i64;
+    let height = img.height() as i64 + top as i64 + bottom as i64;
+    if width.min(height) < 1 {
+        return Err(format!("{}: {width} x {height}", tr("Canvas size")));
+    }
+    if width.max(height) > 60_000 {
+        return Err(tr("The picture would be too large.").into());
+    }
+    let (width, height) = (width as u32, height as u32);
+    check_size(width, height)?;
+    let mut new = RgbaImage::from_pixel(width, height, Rgba(back));
+    imageops::replace(&mut new, img, left as i64, top as i64);
+    *img = new;
+    Ok(())
 }
 
 /// Fits it into a square, never larger than it was.
