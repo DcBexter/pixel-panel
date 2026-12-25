@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 /// The first argument of such a process, before the file.
 pub const WORKER: &str = "--pdf-worker";
 
-/// The pages that are drawn at once share half of the free memory. This is enough for almost each of them.
+/// The pages that are drawn at once share half of the free memory, but each gets what almost every page needs.
 const USUAL_MEMORY: RangeInclusive<u64> = 256 << 20..=1 << 30;
 /// The few that need more get nearly all of it, one after the other.
 const MOST_MEMORY: RangeInclusive<u64> = 1 << 30..=4 << 30;
@@ -157,8 +157,15 @@ impl Worker {
     }
 
     fn broken(&mut self) -> Result<Option<Page>, String> {
-        let code = self.process.wait().map_err(text)?.code();
-        if matches!(code, Some(TOO_LONG | PANIC)) { Err(cannot_draw()) } else { Ok(None) }
+        // it has ended, or else only the connection is gone and waiting would never end
+        for _ in 0..100 {
+            if let Some(status) = self.process.try_wait().map_err(text)? {
+                let known = matches!(status.code(), Some(TOO_LONG | PANIC));
+                return if known { Err(cannot_draw()) } else { Ok(None) };
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(None)
     }
 }
 
