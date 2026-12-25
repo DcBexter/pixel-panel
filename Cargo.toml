@@ -17,7 +17,7 @@ ab_glyph = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 color_quant = "2"
 eframe = { version = "0.38.1", default-features = false }
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", rev = "620f83f365287e81e51d4b383cb34da769029b5f", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.10", features = ["look", "settings", "update", "window"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 gif = "0.14"
 hayro = "0.10"
