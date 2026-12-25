@@ -240,7 +240,7 @@ fn the_wheel_browses_or_zooms() {
         rig.h.get_by_label(label).click();
         rig.h.run_steps(2);
     }
-    rig.h.get_by_label("OK").click();
+    rig.h.key_press(Key::Escape);
     rig.h.run_steps(3);
     assert!(rig.app().dialog.is_none() && rig.app().conf.wheel_zooms && !rig.app().conf.wheel_browses);
 
