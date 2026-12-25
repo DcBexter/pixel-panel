@@ -50,6 +50,13 @@ pub struct SlideshowOptions {
     pub fullscreen: bool,
 }
 
+impl SlideshowOptions {
+    /// How long a picture stays.
+    pub fn stay(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.seconds.max(0.1))
+    }
+}
+
 impl Default for SlideshowOptions {
     fn default() -> Self {
         Self { advance: Advance::Timer, seconds: 5.0, repeat: false, show_text: true, fullscreen: true }

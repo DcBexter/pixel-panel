@@ -444,6 +444,12 @@ pub fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
     }
 }
 
+/// Whether the ending of the name says a format that can be written.
+pub fn can_be_saved(path: &Path) -> bool {
+    let ending = img::ending(path);
+    img::FORMATS.iter().any(|format| format.0 == ending) || matches!(&*ending, "jpeg" | "tiff")
+}
+
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
@@ -872,7 +878,7 @@ impl App {
             }
         }
         if let (Some(slideshow), true) = (&mut self.slideshow, self.conf.slideshow.advance != Advance::ByHand) {
-            slideshow.next_change = Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+            slideshow.next_change = Instant::now() + self.conf.slideshow.stay();
         }
         if let Some(callback) = self.view.after_shown.take() {
             callback(self);
@@ -1101,7 +1107,7 @@ impl App {
         }
         self.in_thumbs = false;
         self.slideshow = Some(Slideshow {
-            next_change: Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1)),
+            next_change: Instant::now() + self.conf.slideshow.stay(),
             paused: false,
             exit_at_end: exit,
         });
@@ -1141,7 +1147,7 @@ impl App {
             self.go_by(1);
         }
         if let Some(slideshow) = &mut self.slideshow {
-            slideshow.next_change = now + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+            slideshow.next_change = now + self.conf.slideshow.stay();
         }
     }
 
@@ -1457,9 +1463,8 @@ impl App {
 
     fn toggle_auto_view(&mut self) {
         if self.slideshow.take().is_none() {
-            let seconds = self.conf.slideshow.seconds.max(0.1);
             self.slideshow = Some(Slideshow {
-                next_change: Instant::now() + Duration::from_secs_f32(seconds),
+                next_change: Instant::now() + self.conf.slideshow.stay(),
                 paused: false,
                 exit_at_end: false,
             });
@@ -1506,9 +1511,7 @@ impl App {
         match path.filter(|path| {
             // an animation saved as one picture would lose its other frames
             let one_picture_only = self.frames.len() > 1 && !img::can_hold_several(path);
-            !one_picture_only
-                && (img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
-                    || matches!(img::ending(path).as_str(), "jpeg" | "tiff"))
+            !one_picture_only && can_be_saved(path)
         }) {
             Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),

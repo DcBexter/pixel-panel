@@ -587,20 +587,17 @@ impl App {
             self.thumbs.open_requested = true;
             ui.close();
         }
-        for (label, command) in [
-            (tr("Slideshow with this list"), Command::SlideshowNow),
-            (tr("Convert or rename many …"), Command::Batch),
-            (tr("Rename …"), Command::Rename),
-            (tr("Move to folder …"), Command::MoveTo),
-            (tr("Copy to folder …"), Command::CopyTo),
-            (tr("Copy file name"), Command::CopyPath),
-            (tr("Show in folder"), Command::ShowInFolder),
-            (tr("Delete"), Command::Delete),
+        for command in [
+            Command::SlideshowNow,
+            Command::Batch,
+            Command::Rename,
+            Command::MoveTo,
+            Command::CopyTo,
+            Command::CopyPath,
+            Command::ShowInFolder,
+            Command::Delete,
         ] {
-            if ui.add_enabled(self.allowed(command), egui::Button::new(label)).clicked() {
-                ui.close();
-                self.run(command);
-            }
+            self.entry(ui, command);
         }
     }
 }

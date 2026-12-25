@@ -2,6 +2,7 @@
 use crate::batch::{FileFacts, fill_pattern};
 use crate::conf::{Conf, Fit, Look, Sort};
 use crate::img::JpegTurn;
+use crate::keys::label;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
@@ -98,7 +99,7 @@ fn menu(ui: &mut egui::Ui, name: &str, content: impl FnOnce(&mut egui::Ui)) {
 /// What the zoom box offers.
 const ZOOMS: &[f32] = &[10.0, 25.0, 33.0, 50.0, 66.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 500.0];
 
-const FITS: &[(Fit, &str)] = &[
+pub const FITS: &[(Fit, &str)] = &[
     (Fit::Window, mark("Fit to window")),
     (Fit::OnlyBig, mark("Fit only large pictures")),
     (Fit::Width, mark("Fit to width")),
@@ -262,6 +263,16 @@ impl App {
 
     // ---- menus ----
 
+    /// A command under the name it has in the list of the keys.
+    pub fn entry(&mut self, ui: &mut egui::Ui, command: Command) {
+        self.item(ui, label(command), command);
+    }
+
+    /// The same with a check mark while `on`.
+    fn switch(&mut self, ui: &mut egui::Ui, command: Command, on: bool) {
+        self.item_on(ui, label(command), command, Some(on));
+    }
+
     fn item(&mut self, ui: &mut egui::Ui, text: &str, command: Command) {
         self.item_on(ui, text, command, None);
     }
@@ -291,8 +302,8 @@ impl App {
             menu(ui, tr("View"), |ui| self.menu_view(ui));
             menu(ui, tr("Help"), |ui| {
                 ui.set_min_width(200.0);
-                self.item(ui, tr("Keys and mouse"), Command::Help);
-                self.item(ui, tr("Command line"), Command::CommandLine);
+                self.entry(ui, Command::Help);
+                self.entry(ui, Command::CommandLine);
                 ui.separator();
                 self.item(ui, tr("Look for updates"), Command::Update);
                 self.item(ui, tr("About Pixel Panel"), Command::About);
@@ -333,8 +344,8 @@ impl App {
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(290.0);
-        self.item(ui, tr("Open …"), Command::Open);
-        self.item(ui, tr("Reopen"), Command::Reopen);
+        self.entry(ui, Command::Open);
+        self.entry(ui, Command::Reopen);
         ui.add_enabled_ui(!self.conf.recent_files.is_empty(), |ui| {
             look::menu_button(ui, tr("Recent files"), |ui| self.recent(ui, false))
         });
@@ -342,43 +353,43 @@ impl App {
             look::menu_button(ui, tr("Recent folders"), |ui| self.recent(ui, true))
         });
         ui.separator();
-        self.item(ui, tr("Thumbnails"), Command::Thumbs);
-        self.item(ui, tr("Slideshow …"), Command::Slideshow);
-        self.item(ui, tr("Slideshow with this list"), Command::SlideshowNow);
-        self.item(ui, tr("Convert or rename many …"), Command::Batch);
-        self.item(ui, tr("Search files …"), Command::Search);
-        self.item(ui, tr("Scan …"), Command::Scan);
+        self.entry(ui, Command::Thumbs);
+        self.entry(ui, Command::Slideshow);
+        self.entry(ui, Command::SlideshowNow);
+        self.entry(ui, Command::Batch);
+        self.entry(ui, Command::Search);
+        self.entry(ui, Command::Scan);
         ui.separator();
-        self.item(ui, tr("Rename …"), Command::Rename);
-        self.item(ui, tr("Move to folder …"), Command::MoveTo);
-        self.item(ui, tr("Copy to folder …"), Command::CopyTo);
-        self.item(ui, tr("Delete"), Command::Delete);
-        self.item(ui, tr("Show in folder"), Command::ShowInFolder);
+        self.entry(ui, Command::Rename);
+        self.entry(ui, Command::MoveTo);
+        self.entry(ui, Command::CopyTo);
+        self.entry(ui, Command::Delete);
+        self.entry(ui, Command::ShowInFolder);
         ui.separator();
-        self.item(ui, tr("Save"), Command::Save);
-        self.item(ui, tr("Save as …"), Command::SaveAs);
-        self.item(ui, tr("Print …"), Command::Print);
+        self.entry(ui, Command::Save);
+        self.entry(ui, Command::SaveAs);
+        self.entry(ui, Command::Print);
         look::menu_button(ui, tr("Set as wallpaper"), |ui| {
             ui.set_min_width(220.0);
-            self.item(ui, tr("Centred"), Command::Wall(WallpaperMode::Center));
-            self.item(ui, tr("Tiled"), Command::Wall(WallpaperMode::Tile));
-            self.item(ui, tr("Stretched"), Command::Wall(WallpaperMode::Stretch));
-            self.item(ui, tr("Whole picture"), Command::Wall(WallpaperMode::Fit));
-            self.item(ui, tr("Fill the screen"), Command::Wall(WallpaperMode::Fill));
+            self.entry(ui, Command::Wall(WallpaperMode::Center));
+            self.entry(ui, Command::Wall(WallpaperMode::Tile));
+            self.entry(ui, Command::Wall(WallpaperMode::Stretch));
+            self.entry(ui, Command::Wall(WallpaperMode::Fit));
+            self.entry(ui, Command::Wall(WallpaperMode::Fill));
             ui.separator();
-            self.item(ui, tr("The one before"), Command::Wall(WallpaperMode::Previous));
+            self.entry(ui, Command::Wall(WallpaperMode::Previous));
         });
         ui.separator();
-        self.item(ui, tr("Exit"), Command::Exit);
+        self.entry(ui, Command::Exit);
     }
 
     fn menu_edit(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
-        self.item(ui, tr("Undo"), Command::Undo);
-        self.item(ui, tr("Redo"), Command::Redo);
+        self.entry(ui, Command::Undo);
+        self.entry(ui, Command::Redo);
         ui.separator();
-        self.item(ui, tr("Select all"), Command::SelectAll);
-        self.item(ui, tr("Selection by numbers …"), Command::CustomSelection);
+        self.entry(ui, Command::SelectAll);
+        self.entry(ui, Command::CustomSelection);
         ui.add_enabled_ui(!self.frames.is_empty(), |ui| {
             look::menu_button(ui, tr("Largest selection with ratio"), |ui| {
                 for &(width, height) in RATIOS {
@@ -387,49 +398,49 @@ impl App {
             })
         });
         ui.separator();
-        self.item(ui, tr("Crop to selection"), Command::Crop);
-        self.item(ui, tr("Cut selection"), Command::Cut);
-        self.item(ui, tr("Crop borders by itself"), Command::Trim);
+        self.entry(ui, Command::Crop);
+        self.entry(ui, Command::Cut);
+        self.entry(ui, Command::Trim);
         ui.separator();
-        self.item(ui, tr("Insert text …"), Command::InsertText);
-        self.item(ui, tr("Insert picture …"), Command::InsertPicture);
-        self.item_on(ui, tr("Draw"), Command::Paint, Some(self.paint.is_some()));
+        self.entry(ui, Command::InsertText);
+        self.entry(ui, Command::InsertPicture);
+        self.switch(ui, Command::Paint, self.paint.is_some());
         ui.separator();
-        self.item(ui, tr("Copy"), Command::Copy);
-        self.item(ui, tr("Copy file name"), Command::CopyPath);
-        self.item(ui, tr("Paste"), Command::Paste);
-        self.item(ui, tr("Close picture"), Command::Clear);
+        self.entry(ui, Command::Copy);
+        self.entry(ui, Command::CopyPath);
+        self.entry(ui, Command::Paste);
+        self.entry(ui, Command::Clear);
     }
 
     fn menu_image(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(270.0);
         let open = !self.frames.is_empty() && !self.in_thumbs;
-        self.item(ui, tr("Information …"), Command::Info);
-        self.item(ui, tr("Histogram …"), Command::Histogram);
+        self.entry(ui, Command::Info);
+        self.entry(ui, Command::Histogram);
         ui.separator();
-        self.item(ui, tr("New picture …"), Command::New);
-        self.item(ui, tr("Join pictures …"), Command::Panorama);
+        self.entry(ui, Command::New);
+        self.entry(ui, Command::Panorama);
         ui.separator();
-        self.item(ui, tr("Rotate left"), Command::Left);
-        self.item(ui, tr("Rotate right"), Command::Right);
-        self.item(ui, tr("Rotate by angle …"), Command::Turn);
-        self.item(ui, tr("Flip vertically"), Command::FlipV);
-        self.item(ui, tr("Flip horizontally"), Command::FlipH);
+        self.entry(ui, Command::Left);
+        self.entry(ui, Command::Right);
+        self.entry(ui, Command::Turn);
+        self.entry(ui, Command::FlipV);
+        self.entry(ui, Command::FlipH);
         look::menu_button(ui, tr("Turn the JPG file without loss"), |ui| {
             ui.set_min_width(220.0);
-            self.item(ui, tr("Rotate left"), Command::Lossless(JpegTurn::Left));
-            self.item(ui, tr("Rotate right"), Command::Lossless(JpegTurn::Right));
-            self.item(ui, "180°", Command::Lossless(JpegTurn::Half));
-            self.item(ui, tr("Flip vertically"), Command::Lossless(JpegTurn::FlipV));
-            self.item(ui, tr("Flip horizontally"), Command::Lossless(JpegTurn::FlipH));
+            self.entry(ui, Command::Lossless(JpegTurn::Left));
+            self.entry(ui, Command::Lossless(JpegTurn::Right));
+            self.entry(ui, Command::Lossless(JpegTurn::Half));
+            self.entry(ui, Command::Lossless(JpegTurn::FlipV));
+            self.entry(ui, Command::Lossless(JpegTurn::FlipH));
         });
         ui.separator();
-        self.item(ui, tr("Resize …"), Command::Resize);
-        self.item(ui, tr("Canvas size …"), Command::Canvas);
-        self.item(ui, tr("Add frame …"), Command::Frame);
+        self.entry(ui, Command::Resize);
+        self.entry(ui, Command::Canvas);
+        self.entry(ui, Command::Frame);
         ui.separator();
-        self.item(ui, tr("Fewer colours …"), Command::Depth);
-        self.item(ui, tr("Greyscale"), Command::Gray);
+        self.entry(ui, Command::Depth);
+        self.entry(ui, Command::Gray);
         ui.add_enabled_ui(open, |ui| {
             look::menu_button(ui, tr("Negative"), |ui| {
                 self.item(ui, tr("All channels"), Command::Negative(None));
@@ -451,20 +462,20 @@ impl App {
                 self.item(ui, tr("Transparency"), Command::Channel(3));
             });
         });
-        self.item(ui, tr("Replace colour …"), Command::Replace);
+        self.entry(ui, Command::Replace);
         ui.separator();
-        self.item(ui, tr("Adjust colours …"), Command::Colors);
-        self.item(ui, tr("Adjust by itself"), Command::Auto);
-        self.item(ui, tr("Sharpen"), Command::Sharpen);
-        self.item(ui, tr("Remove red eyes in selection"), Command::RedEye);
-        self.item(ui, tr("Effects …"), Command::Effects);
+        self.entry(ui, Command::Colors);
+        self.entry(ui, Command::Auto);
+        self.entry(ui, Command::Sharpen);
+        self.entry(ui, Command::RedEye);
+        self.entry(ui, Command::Effects);
     }
 
     fn menu_options(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
-        self.item(ui, tr("Settings …"), Command::Settings);
-        self.item(ui, tr("Open file types with Pixel Panel …"), Command::Types);
-        self.item(ui, tr("Plugins …"), Command::Plugins);
+        self.entry(ui, Command::Settings);
+        self.entry(ui, Command::Types);
+        self.entry(ui, Command::Plugins);
         look::menu_button(ui, format!("{}  {}", icon::TRANSLATE, tr("Language")), |ui| {
             let now = self.conf.language();
             for (code, name) in crate::lang::available() {
@@ -476,33 +487,33 @@ impl App {
             }
         });
         ui.separator();
-        self.item(ui, tr("Take a screenshot …"), Command::Capture);
-        self.item(ui, tr("Recognize text"), Command::Ocr);
-        self.item(ui, tr("Show the bytes of the file …"), Command::Hex);
+        self.entry(ui, Command::Capture);
+        self.entry(ui, Command::Ocr);
+        self.entry(ui, Command::Hex);
     }
 
     fn menu_view(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(280.0);
-        self.item_on(ui, tr("Status bar"), Command::Status, Some(self.conf.status_bar));
-        self.item_on(ui, tr("Toolbar"), Command::Toolbar, Some(self.conf.toolbar));
-        self.item_on(ui, tr("Menu bar"), Command::Menu, Some(self.conf.menu_bar));
+        self.switch(ui, Command::Status, self.conf.status_bar);
+        self.switch(ui, Command::Toolbar, self.conf.toolbar);
+        self.switch(ui, Command::Menu, self.conf.menu_bar);
         ui.separator();
-        for (fit, name) in FITS {
-            self.item_on(ui, tr(name), Command::Fit(*fit), Some(self.conf.fit == *fit));
+        for (fit, _) in FITS {
+            self.switch(ui, Command::Fit(*fit), self.conf.fit == *fit);
         }
         ui.separator();
-        self.item_on(ui, tr("Full screen"), Command::Fullscreen, Some(self.fullscreen));
-        self.item(ui, tr("Zoom in"), Command::ZoomIn);
-        self.item(ui, tr("Zoom out"), Command::ZoomOut);
-        self.item(ui, tr("100 %"), Command::Original);
-        self.item_on(ui, tr("Keep the zoom for the next picture"), Command::LockZoom, Some(self.conf.zoom_lock));
-        self.item_on(ui, tr("Show transparency as squares"), Command::Checkers, Some(self.conf.checkers));
+        self.switch(ui, Command::Fullscreen, self.fullscreen);
+        self.entry(ui, Command::ZoomIn);
+        self.entry(ui, Command::ZoomOut);
+        self.entry(ui, Command::Original);
+        self.switch(ui, Command::LockZoom, self.conf.zoom_lock);
+        self.switch(ui, Command::Checkers, self.conf.checkers);
         ui.separator();
-        self.item(ui, tr("Next file"), Command::Next);
-        self.item(ui, tr("Previous file"), Command::Previous);
-        self.item(ui, tr("First file"), Command::First);
-        self.item(ui, tr("Last file"), Command::Last);
-        self.item(ui, tr("Random file"), Command::Random);
+        self.entry(ui, Command::Next);
+        self.entry(ui, Command::Previous);
+        self.entry(ui, Command::First);
+        self.entry(ui, Command::Last);
+        self.entry(ui, Command::Random);
         look::menu_button(ui, tr("Sort files by"), |ui| {
             for (sort, name) in SORTS {
                 self.item_on(ui, tr(name), Command::Sort(*sort), Some(self.conf.sort == *sort));
@@ -510,40 +521,40 @@ impl App {
             ui.separator();
             self.item_on(ui, tr("Descending"), Command::SortDown, Some(self.conf.sort_descending));
         });
-        self.item_on(ui, tr("Browse by itself"), Command::AutoView, Some(self.slideshow.is_some()));
+        self.switch(ui, Command::AutoView, self.slideshow.is_some());
         look::menu_button(ui, tr("Pages and frames"), |ui| {
             ui.set_min_width(230.0);
-            self.item(ui, tr("Next page"), Command::NextPage);
-            self.item(ui, tr("Previous page"), Command::PreviousPage);
-            self.item(ui, tr("First page"), Command::FirstPage);
-            self.item(ui, tr("Last page"), Command::LastPage);
+            self.entry(ui, Command::NextPage);
+            self.entry(ui, Command::PreviousPage);
+            self.entry(ui, Command::FirstPage);
+            self.entry(ui, Command::LastPage);
             ui.separator();
-            self.item(ui, tr("Stop or go on with the animation"), Command::Play);
-            self.item(ui, tr("Save all as single files …"), Command::Extract);
+            self.entry(ui, Command::Play);
+            self.entry(ui, Command::Extract);
         });
         ui.separator();
-        self.item(ui, tr("Refresh"), Command::Refresh);
-        self.item(ui, tr("Minimize"), Command::Minimize);
+        self.entry(ui, Command::Refresh);
+        self.entry(ui, Command::Minimize);
     }
 
     pub fn canvas_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(230.0);
         if self.selection.is_some() {
-            self.item(ui, tr("Crop to selection"), Command::Crop);
-            self.item(ui, tr("Cut selection"), Command::Cut);
+            self.entry(ui, Command::Crop);
+            self.entry(ui, Command::Cut);
         }
-        self.item(ui, tr("Copy"), Command::Copy);
-        self.item(ui, tr("Paste"), Command::Paste);
+        self.entry(ui, Command::Copy);
+        self.entry(ui, Command::Paste);
         ui.separator();
-        self.item(ui, tr("Rotate left"), Command::Left);
-        self.item(ui, tr("Rotate right"), Command::Right);
-        self.item(ui, tr("Resize …"), Command::Resize);
-        self.item(ui, tr("Adjust colours …"), Command::Colors);
+        self.entry(ui, Command::Left);
+        self.entry(ui, Command::Right);
+        self.entry(ui, Command::Resize);
+        self.entry(ui, Command::Colors);
         ui.separator();
-        self.item(ui, tr("Full screen"), Command::Fullscreen);
-        self.item(ui, tr("Information …"), Command::Info);
-        self.item(ui, tr("Show in folder"), Command::ShowInFolder);
-        self.item(ui, tr("Save as …"), Command::SaveAs);
+        self.entry(ui, Command::Fullscreen);
+        self.entry(ui, Command::Info);
+        self.entry(ui, Command::ShowInFolder);
+        self.entry(ui, Command::SaveAs);
     }
 
     // ---- bars ----

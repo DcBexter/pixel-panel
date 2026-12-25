@@ -1,6 +1,6 @@
 //! The windows for everything that needs a question first.
 use crate::batch::{self, Batch, Mode, Progress};
-use crate::conf::{Advance, Fit, Look, SlideshowOptions};
+use crate::conf::{Advance, Look, SlideshowOptions};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
@@ -418,8 +418,7 @@ impl Dialog for SaveAs {
 
 /// The name from the window of the system, with an ending when it has none that says the format.
 fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
-    let ending = img::ending(&to);
-    if FORMATS.iter().any(|entry| entry.0 == ending) || matches!(&*ending, "jpeg" | "tiff") {
+    if crate::can_be_saved(&to) {
         return Ok(to);
     }
     let to = PathBuf::from(format!("{}.{end}", to.display()));
@@ -2340,14 +2339,7 @@ impl Dialog for Settings {
             0 => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Open pictures"));
-                    let all = [
-                        (Fit::OnlyBig, mark("Fit only large pictures")),
-                        (Fit::Window, mark("Fit to window")),
-                        (Fit::Width, mark("Fit to width")),
-                        (Fit::Height, mark("Fit to height")),
-                        (Fit::Off, mark("Original size")),
-                    ];
-                    choice(ui, tr("Open pictures"), &mut config.fit, &all);
+                    choice(ui, tr("Open pictures"), &mut config.fit, crate::ui::FITS);
                 });
                 ui.checkbox(&mut config.centered, tr("In the middle of the window"));
                 ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
