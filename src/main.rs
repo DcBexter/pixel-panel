@@ -215,6 +215,10 @@ pub struct App {
     closing: bool,
     last_title: String,
     shown_ms: u128,
+    /// what had the focus in the open dialog or message
+    last_focus: Option<egui::Id>,
+    /// something of the main window had the focus in the last frame
+    had_focus: bool,
 }
 
 fn main() {
@@ -548,6 +552,8 @@ impl App {
             closing: false,
             last_title: String::new(),
             shown_ms: 0,
+            last_focus: None,
+            had_focus: false,
         };
         app.begin(args);
         app
@@ -646,7 +652,14 @@ impl App {
         }
     }
 
+    /// The key that opens a window must not press a button in it at once.
+    fn forget_keys(&self) {
+        let key = |event: &egui::Event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_));
+        self.ctx.input_mut(|input| input.events.retain(|event| !key(event)));
+    }
+
     pub fn error(&mut self, text: impl Into<String>) {
+        self.forget_keys();
         self.message = Some((tr("That did not work").into(), text.into()));
     }
 
@@ -670,6 +683,8 @@ impl App {
 
     pub fn open_dialog(&mut self, dialog: impl Dialog + 'static) {
         self.close_dialog();
+        self.forget_keys();
+        self.ctx.memory_mut(egui::Memory::stop_text_input);
         self.dialog = Some(Box::new(dialog));
     }
 
@@ -1660,9 +1675,20 @@ impl App {
         self.thumbs.refresh();
     }
 
+    /// What has the focus in the main window, except for the picture the arrow keys are at in the overview.
+    fn focus(&self) -> Option<egui::Id> {
+        let at = self.thumbs.cursor_id().filter(|_| self.in_thumbs);
+        self.ctx.memory(|memory| memory.focused()).filter(|id| Some(*id) != at)
+    }
+
     fn keys(&mut self) {
-        let typing = self.ctx.egui_wants_keyboard_input();
-        if self.dialog.is_some() || self.message.is_some() || self.update.is_open() || typing {
+        let busy = self.dialog.is_some() || self.message.is_some() || self.update.is_open();
+        if busy || egui::Popup::is_any_open(&self.ctx) {
+            return;
+        }
+        let focus = self.focus();
+        // a slider or a field needs the keys itself, a button only those that press it
+        if focus.and_then(|id| self.ctx.read_response(id)).is_some_and(|response| response.sense.senses_drag()) {
             return;
         }
         let events = self.ctx.input(|picture| picture.events.clone());
@@ -1673,6 +1699,9 @@ impl App {
                 egui::Event::Cut => self.key_press(Key::X, egui::Modifiers::CTRL),
                 egui::Event::PasteImage(picture) if self.job.is_none() => self.paste_image(&picture),
                 egui::Event::Paste(text) if self.job.is_none() => self.paste_text(&text),
+                egui::Event::Key { key: Key::Enter | Key::Space, .. } if focus.is_some() => {}
+                // Esc has taken the focus away, and that is all it does
+                egui::Event::Key { key: Key::Escape, .. } if self.had_focus => {}
                 egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
                 _ => {}
             }
@@ -1701,9 +1730,16 @@ impl App {
     fn key_press(&mut self, key: Key, modifiers: egui::Modifiers) {
         if key == Key::Escape {
             self.escape();
-        } else if (!self.in_thumbs || !self.thumbs.key(key, modifiers))
-            && let Some(command) = self.conf.keys.command(key, modifiers, self.slideshow.is_some())
+        } else if self.in_thumbs && self.thumbs.key(key, modifiers) {
+            // read aloud, the picture is named; and egui does not move the focus once more
+            self.ctx.memory_mut(|memory| {
+                self.thumbs.cursor_id().into_iter().for_each(|id| memory.request_focus(id));
+                memory.move_focus(egui::FocusDirection::None);
+            });
+        } else if let Some(command) = self.conf.keys.command(key, modifiers, self.slideshow.is_some())
+            && self.allowed(command)
         {
+            self.ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
             self.run(command);
         }
     }
@@ -1839,7 +1875,7 @@ impl App {
             return;
         }
         let files = &mut self.dropped;
-        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(files)) {
+        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&self.ctx, files)) {
             return;
         }
         let files = std::mem::take(files);
@@ -1894,6 +1930,7 @@ impl App {
         self.window_title();
         self.close_request();
         self.screenshot_step();
+        self.had_focus = self.focus().is_some();
         let place = self.ctx.input(|input| {
             let viewport = input.viewport();
             (

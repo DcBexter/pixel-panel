@@ -239,6 +239,11 @@ impl Thumbs {
         self.picked.iter().filter_map(|&index| self.files.get(index).cloned()).collect()
     }
 
+    /// The picture the arrow keys are at, as egui knows it.
+    pub fn cursor_id(&self) -> Option<egui::Id> {
+        self.files.get(self.cursor).map(|path| cell_id(path))
+    }
+
     /// Those picked; when it is one at most, the whole folder.
     pub fn picked_or_all(&self) -> Vec<PathBuf> {
         if self.picked.len() > 1 { self.picked() } else { self.files.clone() }
@@ -565,7 +570,9 @@ impl App {
     /// Draws one picture; true when it shall be opened.
     fn cell(&mut self, ui: &mut egui::Ui, index: usize, rect: Rect, missing: &mut Vec<PathBuf>) -> bool {
         let path = self.thumbs.files[index].clone();
-        let response = ui.interact(rect, egui::Id::unique(("thumb", &path)), Sense::click());
+        // Tab stops at one of them only, from there the arrow keys go on
+        let sense = if index == self.thumbs.cursor { Sense::click() } else { Sense::CLICK };
+        let response = ui.interact(rect, cell_id(&path), sense);
         let visuals = ui.visuals();
         let picked = self.thumbs.picked.contains(&index);
         let (back, text) = cell_colors(visuals, picked, response.hovered());
@@ -593,7 +600,8 @@ impl App {
                 StrokeKind::Inside,
             );
         }
-        if response.clicked() {
+        // Enter opens what is picked
+        if response.clicked() && !ui.input(|input| input.key_pressed(Key::Enter)) {
             let modifiers = ui.input(|input| input.modifiers);
             self.thumbs.pick(index, modifiers.shift, modifiers.command);
         }
@@ -624,6 +632,10 @@ impl App {
             self.entry(ui, command);
         }
     }
+}
+
+fn cell_id(path: &Path) -> egui::Id {
+    egui::Id::unique(("thumb", path))
 }
 
 /// Background and text colour of a picture: picked, hovered, or plain.

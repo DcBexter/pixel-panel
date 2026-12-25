@@ -479,6 +479,7 @@ Opens SVG drawings (resvg)=Ouvre les dessins SVG (resvg)
 The file was not found. It may have been moved, renamed or deleted.=Le fichier est introuvable. Il a peut-être été déplacé, renommé ou supprimé.
 The settings could not be saved: {}=Les réglages n'ont pas pu être enregistrés : {}
 This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}=C'est une erreur de Pixel Panel, pas la vôtre. Tout le reste continue de fonctionner. Détails : {}
+Type a text first.=Saisissez d'abord un texte.
 Windows cannot play this file.=Windows ne peut pas lire ce fichier.
 Windows needs an extension from the Microsoft Store for this file: {}=Pour ce fichier, Windows a besoin d’une extension du Microsoft Store : {}
 {} was taken from: {}={} a été retiré de : {}

@@ -479,6 +479,7 @@ Opens SVG drawings (resvg)=SVG çizimlerini açar (resvg)
 The file was not found. It may have been moved, renamed or deleted.=Dosya bulunamadı. Taşınmış, yeniden adlandırılmış veya silinmiş olabilir.
 The settings could not be saved: {}=Ayarlar kaydedilemedi: {}
 This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}=Bu, Pixel Panel programının hatası, sizin değil. Diğer her şey çalışmaya devam ediyor. Ayrıntılar: {}
+Type a text first.=Önce bir metin yazın.
 Windows cannot play this file.=Windows bu dosyayı oynatamıyor.
 Windows needs an extension from the Microsoft Store for this file: {}=Windows’un bu dosya için Microsoft Store’dan bir uzantıya ihtiyacı var: {}
 {} was taken from: {}={} şu komuttan alındı: {}

@@ -479,6 +479,7 @@ Opens SVG drawings (resvg)=Otevírá kresby SVG (resvg)
 The file was not found. It may have been moved, renamed or deleted.=Soubor nebyl nalezen. Možná byl přesunut, přejmenován nebo smazán.
 The settings could not be saved: {}=Nastavení nelze uložit: {}
 This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}=Toto je chyba programu Pixel Panel, ne vaše. Vše ostatní funguje dál. Podrobnosti: {}
+Type a text first.=Nejdřív napište text.
 Windows cannot play this file.=Systém Windows nemůže tento soubor přehrát.
 Windows needs an extension from the Microsoft Store for this file: {}=Pro tento soubor potřebuje systém Windows rozšíření z Microsoft Store: {}
 {} was taken from: {}={} bylo odebráno příkazu: {}

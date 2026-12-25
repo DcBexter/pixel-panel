@@ -219,7 +219,8 @@ impl App {
             self.media_canvas(ui, area);
             return;
         }
-        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        // no stop for Tab: its keys work wherever the focus is
+        let response = ui.allocate_rect(area, Sense::CLICK | Sense::DRAG);
         self.view.area = area;
         let Some(img) = self.image().cloned() else {
             self.empty(ui, area, back);

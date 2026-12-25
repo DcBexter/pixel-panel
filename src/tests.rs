@@ -971,6 +971,165 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
         rig.h.run_steps(2);
     }
 }
+
+/// The name of what has the focus, for programs that read the screen aloud.
+fn focused(rig: &Rig) -> Option<String> {
+    use egui_kittest::kittest::NodeT;
+    let label = |node: egui_kittest::Node| node.accesskit_node().label();
+    rig.h.root().children_recursive().find(|node| node.accesskit_node().is_focused()).and_then(label)
+}
+
+fn press(rig: &mut Rig, modifiers: Modifiers, key: Key) {
+    rig.h.key_press_modifiers(modifiers, key);
+    rig.h.run_steps(3);
+}
+
+#[test]
+fn enter_presses_the_button_with_the_focus_and_no_other() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let ask = |rig: &mut Rig| {
+        rig.app().title = None;
+        rig.app().open_dialog(dialogs::Confirm::new("Delete", "?".into(), |app| app.title = Some("deleted".into())));
+        rig.h.run_steps(3);
+        assert_eq!(focused(rig).as_deref(), Some("Delete"));
+    };
+    ask(&mut rig);
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("Cancel"));
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_none(), "Cancel deletes nothing");
+    ask(&mut rig);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_some());
+    // what is not saved
+    rig.app().title = None;
+    rig.app().dirty = true;
+    rig.app().save_changes_then(|app| app.title = Some("went on".into()));
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("Do not save"));
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_some() && !rig.app().dirty);
+}
+
+#[test]
+fn the_enter_that_leads_to_a_message_does_not_close_it() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let picture = rig.file("p1.png");
+    rig.app().open_dialog(dialogs::Rename::new(picture));
+    rig.h.run_steps(3);
+    assert_eq!(focused(&rig).as_deref(), Some("New name"));
+    rig.h.event(egui::Event::Text("a/b".into()));
+    rig.h.step();
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_some());
+    assert_eq!(focused(&rig).as_deref(), Some("OK"));
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("OK"), "there is nothing else");
+    // the next one closes the message only, and the name can be typed again
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_none() && rig.app().dialog.is_some());
+    assert_eq!(focused(&rig).as_deref(), Some("New name"));
+    let mut dialog = dialogs::NewPicture::default();
+    dialog.size = [30_000, 30_000];
+    rig.app().open_dialog(dialog);
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_some());
+}
+
+/// In every dialog and in small windows too: the buttons can be seen, and Tab goes round in the dialog.
+#[test]
+fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    rig.app().conf.batch.changes =
+        batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
+    for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
+        rig.h.set_size(size);
+        rig.h.run_steps(2);
+        for &command in ui::MENU_COMMANDS.iter().filter(|command| !matches!(command, Command::Thumbs | Command::About))
+        {
+            rig.app().run(command);
+            rig.h.run_steps(5);
+            let role = egui::accesskit::Role::Button;
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let ends: Vec<_> = ["Close", "Cancel"]
+                .iter()
+                .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
+                .map(|node| node.rect())
+                .collect();
+            assert!(ends.iter().any(|rect| window.contains_rect(*rect)), "{command:?} in {size}: {ends:?}");
+            let layer = rig.app().dialog.as_ref().map(|dialog| ui::dialog_id(&**dialog)).unwrap();
+            let mut reached = Vec::new();
+            // the list of the keys is long
+            let count = if command == Command::Help { 400 } else { 90 };
+            for step in 0..count {
+                rig.h.key_press(Key::Tab);
+                rig.h.step();
+                let ctx = &rig.h.ctx;
+                let Some(response) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else {
+                    continue;
+                };
+                assert_eq!(response.layer_id.id, layer, "{command:?} in {size}, Tab {step}");
+                reached.push(response.id);
+            }
+            assert!(reached.len() > count / 3 * 2, "{command:?} in {size}: {}", reached.len());
+            assert!(reached.iter().filter(|id| **id == reached[0]).count() > 1, "{command:?} in {size}: not round");
+            for _ in 0..3 {
+                rig.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+                rig.h.run_steps(2);
+                let ctx = &rig.h.ctx;
+                let response = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+                assert_eq!(response.map(|response| response.layer_id.id), Some(layer), "{command:?} in {size}, back");
+            }
+            rig.app().close_dialog();
+            rig.h.run_steps(2);
+        }
+    }
+}
+
+#[test]
+fn keys_work_while_a_button_has_the_focus() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    assert_eq!(focused(&rig).as_deref(), Some("Zoom in"));
+    rig.key(NONE, Key::ArrowRight);
+    assert_eq!((rig.app().position, focused(&rig).as_deref()), (1, Some("Zoom in")));
+    // these two press the button
+    let zoom = rig.app().view.zoom;
+    rig.key(NONE, Key::Space);
+    assert!(rig.app().position == 1 && rig.app().view.zoom > zoom);
+    // Esc gives up the focus, the next one means the window
+    rig.key(NONE, Key::Escape);
+    assert!(focused(&rig).is_none() && !rig.app().closing);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    rig.key(NONE, Key::T);
+    assert!(rig.app().in_thumbs);
+    rig.key(NONE, Key::T);
+    rig.key(NONE, Key::Escape);
+    rig.key(NONE, Key::Escape);
+    assert!(rig.app().closing);
+}
+
+#[test]
+fn escape_closes_a_menu_and_not_the_program() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "File").click();
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&rig.h.ctx) && !rig.app().closing);
+}
+
 #[test]
 fn a_file_that_is_not_there_gets_a_message() {
     let _language = LANGUAGE.lock();
@@ -984,6 +1143,24 @@ fn a_file_that_is_not_there_gets_a_message() {
         rig.h.run_steps(2);
         assert!(rig.h.query_by_label_contains("The file was not found.").is_some(), "{name}");
     }
+}
+
+#[test]
+fn the_picture_before_is_shown_with_the_space_bar_too() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.app().run(Command::Effects);
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Hold to compare").focus();
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_some());
+    rig.h.key_down(Key::Space);
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_none());
+    rig.h.key_up(Key::Space);
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_some() && rig.app().dialog.is_some());
 }
 
 #[test]
@@ -1012,4 +1189,35 @@ fn a_mistake_of_the_program_is_told_with_its_details() {
     assert_eq!(caught(|| 1), Ok(1));
     let text = caught(|| panic!("row {}", 7)).unwrap_err();
     assert!(text.contains("Pixel Panel") && text.ends_with("row 7"), "{text}");
+}
+
+#[test]
+fn a_folder_that_is_added_is_read_in_the_background() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_dialog(dialogs::Join::default());
+    rig.h.run_steps(2);
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    let begin = Instant::now();
+    while rig.h.query_by_label("Files: 3").is_none() {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn the_key_that_opens_a_dialog_does_nothing_in_it() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.key(NONE, Key::I);
+    assert!(rig.app().dialog.is_some());
+    rig.key(NONE, Key::I);
+    assert!(rig.app().dialog.is_none());
+    rig.h.get_by_label("Properties/Settings").focus();
+    rig.h.run_steps(2);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_some(), "Enter has opened the settings and not closed them again");
 }

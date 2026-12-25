@@ -479,6 +479,7 @@ Opens SVG drawings (resvg)=Opent SVG-tekeningen (resvg)
 The file was not found. It may have been moved, renamed or deleted.=Het bestand is niet gevonden. Misschien is het verplaatst, hernoemd of verwijderd.
 The settings could not be saved: {}=De instellingen konden niet worden opgeslagen: {}
 This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}=Dit is een fout in Pixel Panel, niet van jou. Al het andere blijft werken. Details: {}
+Type a text first.=Typ eerst een tekst.
 Windows cannot play this file.=Windows kan dit bestand niet afspelen.
 Windows needs an extension from the Microsoft Store for this file: {}=Voor dit bestand heeft Windows een extensie uit de Microsoft Store nodig: {}
 {} was taken from: {}={} hoorde eerst bij: {}

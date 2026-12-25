@@ -1,12 +1,16 @@
 //! The window around the picture: menus, toolbar, status bar.
 use crate::batch::{FileFacts, fill_pattern};
 use crate::conf::{Conf, Fit, Look, Sort};
+use crate::dialogs::Dialog;
 use crate::img::JpegTurn;
 use crate::keys::label;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, FocusDirection, FontId, Id, Key, LayerId, Layout, Modifiers, Order, RichText, Vec2,
+    pos2, vec2,
+};
 use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -55,9 +59,74 @@ pub fn choose_look(ctx: &egui::Context, look: Look) {
     });
 }
 
-/// The button Enter presses.
+/// The button Enter presses. It takes the focus whenever nothing else has it, so what Enter does can be seen.
 pub fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
-    look::main_button(ui, text).clicked()
+    let response = look::main_button(ui, text);
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    let free = ctx.memory(|memory| memory.focused().is_none() && memory.allows_interaction(layer));
+    if !free || ctx.any_popup_open() {
+        return response.clicked();
+    }
+    response.request_focus();
+    // Enter in a field of one line gives up its focus; taken out, it does not also close the message this may lead to
+    response.clicked() || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+}
+
+/// The keyboard stays in a window: Tab goes round in it, and an arrow key does not lead out. `last` had the focus before.
+fn keep_focus_inside(ctx: &egui::Context, layer: LayerId, last: &mut Option<Id>) {
+    // a message or a job stands in front of it
+    if !ctx.memory(|memory| memory.allows_interaction(layer)) {
+        return;
+    }
+    let inside: Vec<Id> = ctx.viewport(|viewport| {
+        let widgets = viewport.prev_pass.widgets.get_layer(layer);
+        widgets.filter(|widget| widget.enabled && widget.sense.is_focusable()).map(|widget| widget.id).collect()
+    });
+    let (Some(&first), Some(&end), false) = (inside.first(), inside.last(), egui::Popup::is_any_open(ctx)) else {
+        return;
+    };
+    let tab = |modifiers| ctx.input(|input| input.key_pressed(Key::Tab) && input.modifiers == modifiers);
+    let (next, previous) = (tab(Modifiers::NONE), tab(Modifiers::SHIFT));
+    ctx.memory_mut(|memory| {
+        if memory.focused().is_some_and(|id| !inside.contains(&id)) {
+            match last.filter(|id| inside.contains(id)) {
+                Some(id) => memory.request_focus(id),
+                None => memory.stop_text_input(),
+            }
+        }
+        let now = memory.focused();
+        if next && now.is_none_or(|id| id == end) {
+            memory.stop_text_input();
+            // as if it was the first one behind the last
+            memory.interested_in_focus(first, layer);
+        } else if previous && now.is_none_or(|id| id == first) {
+            memory.request_focus(end);
+            memory.move_focus(FocusDirection::None);
+        }
+        *last = memory.focused();
+    });
+}
+
+pub fn dialog_id(dialog: &dyn Dialog) -> Id {
+    Id::unique(("dialog", dialog.title()))
+}
+
+/// The width of a small window in the middle, less when the program has less.
+fn message_width(ctx: &egui::Context, usual: f32) -> f32 {
+    usual.min(ctx.content_rect().width() - 2.0 * (look::sizes(ctx).dialog + step::S))
+}
+
+/// egui does not scroll to what Tab has just reached. To be called at the end of what scrolls.
+fn scroll_to_focus(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let (id, moved) = ctx.memory(|memory| (memory.focused(), memory.focused_via() != Some(FocusDirection::None)));
+    if let Some(id) = id.filter(|id| moved && ctx.viewport(|viewport| viewport.this_pass.widgets.contains(*id)))
+        && let Some(response) = ctx.read_response(id)
+        && response.layer_id == ui.layer_id()
+        && response.gained_focus()
+    {
+        ui.scroll_to_rect(response.rect, None);
+    }
 }
 
 pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
@@ -120,6 +189,11 @@ const RATIOS: &[(u32, u32)] = &[(1, 1), (3, 2), (4, 3), (16, 9), (16, 10), (21, 
 
 impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        if self.message.is_some() {
+            keep_focus_inside(ui.ctx(), LayerId::new(Order::Foreground, Id::unique("message")), &mut self.last_focus);
+        } else if let Some(dialog) = &self.dialog {
+            keep_focus_inside(ui.ctx(), LayerId::new(Order::Middle, dialog_id(&**dialog)), &mut self.last_focus);
+        }
         if !self.fullscreen {
             if self.conf.menu_bar {
                 let frame =
@@ -178,7 +252,7 @@ impl App {
         if let Some(job) = self.job.as_ref().filter(|job| job.since.elapsed() > Duration::from_millis(250)) {
             let mut stop = false;
             egui::Modal::new(egui::Id::unique("job")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
-                ui.set_width(300.0);
+                ui.set_width(message_width(ctx, 300.0));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(&job.title);
@@ -200,7 +274,8 @@ impl App {
         }
     }
 
-    /// The open dialog, in a window of its own; it closes when it says so, or with Escape.
+    /// The open dialog, in a window of its own; it closes when it says so, or with Escape. Its buttons stay in sight
+    /// while the rest scrolls.
     fn dialog_window(&mut self, ctx: &egui::Context) {
         if let Some(mut dialog) = self.dialog.take() {
             let mut open = true;
@@ -211,7 +286,7 @@ impl App {
             let max_size = vec2((place.width() - 40.0).max(200.0), (place.height() - 90.0).max(120.0));
             egui::Window::new(RichText::new(&title).font(look::bold(16.0))) // look: beside the cross
                 .frame(egui::Frame::window(&ctx.global_style()).inner_margin(step::M))
-                .id(egui::Id::unique(("dialog", &title)))
+                .id(dialog_id(&*dialog))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -220,7 +295,19 @@ impl App {
                 .default_height(max_size.y)
                 .show(ctx, |ui| {
                     ui.set_width(dialog.width().min(max_size.x));
-                    egui::ScrollArea::vertical().max_height(max_size.y).show(ui, |ui| stay = dialog.show(self, ui));
+                    // as high as they were in the last frame: they take a second line in a narrow window
+                    let row = ui.scope_id().with("buttons");
+                    let height = ui.data(|data| data.get_temp(row)).unwrap_or(look::sizes(ctx).height + step::L);
+                    egui::ScrollArea::vertical().max_height(max_size.y - height).show(ui, |ui| {
+                        dialog.show(self, ui);
+                        scroll_to_focus(ui);
+                    });
+                    let buttons = ui.scope(|ui| {
+                        ui.add_space(step::S);
+                        ui.horizontal_wrapped(|ui| stay = dialog.buttons(self, ui));
+                    });
+                    let height = buttons.response.rect.height() + ui.spacing().item_spacing.y;
+                    ui.data_mut(|data| data.insert_temp(row, height));
                 });
             let escape_pressed =
                 self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
@@ -244,16 +331,17 @@ impl App {
         }
     }
 
-    /// The message of an error or of a finished job, closed with OK or Enter.
+    /// The message of an error or of a finished job.
     fn message_box(&mut self, ctx: &egui::Context) {
         if let Some((title, text)) = self.message.clone() {
-            let mut close = ctx.input(|input| input.key_pressed(Key::Enter));
+            let mut close = false;
+            let height = (ctx.content_rect().height() - 150.0).clamp(60.0, 300.0);
             let response =
                 egui::Modal::new(egui::Id::unique("message")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
-                    ui.set_width(400.0);
+                    ui.set_width(message_width(ctx, 400.0));
                     ui.heading(title);
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(text));
-                    look::buttons(ui, |ui| close |= main_button(ui, tr("OK")));
+                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| ui.label(text));
+                    look::buttons(ui, |ui| close = main_button(ui, tr("OK")));
                 });
             if close || response.should_close() {
                 self.message = None;
