@@ -327,14 +327,13 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     // opened once: with a virus scanner that takes longer than all the reading
     let file = std::fs::File::open(path).ok()?;
     let bytes = file.metadata().ok()?.len();
-    let at = |place: SeekFrom| {
-        (&file).seek(place).ok()?;
+    let open = || {
+        (&file).rewind().ok()?;
         Some(std::io::BufReader::new(&file))
     };
-    let open = || at(SeekFrom::Start(0));
     let eight_at = |place: SeekFrom| {
-        let mut eight = [0; 8];
-        at(place)?.read_exact(&mut eight).ok()?;
+        let (mut file, mut eight) = (&file, [0; 8]);
+        file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
         Some(eight)
     };
     let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);

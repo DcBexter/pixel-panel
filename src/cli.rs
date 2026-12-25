@@ -474,7 +474,9 @@ impl Args {
         if files.is_empty() && !self.exit {
             return Some(exit_code(self.silent, Err(tr("No picture was found.").into())));
         }
-        let sources = files.par_iter().flat_map_iter(|file| batch::same_files(file)).collect();
+        // where nothing is written, nothing can be overwritten: that saves opening each file for it
+        let writes = self.convert.is_some() || self.extract.is_some();
+        let sources = files.par_iter().filter(|_| writes).flat_map_iter(|file| batch::same_files(file)).collect();
         let job = Job { rotate, sources, count: files.len(), written: Mutex::default() };
         let (mut code, found) = self.run_all(&files, &job);
         match self.write_pages(&found.pages) {
