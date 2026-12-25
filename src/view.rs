@@ -3,6 +3,7 @@
 //! Only what can be seen, with some space around it, goes to the graphics card, already in the size of the screen.
 //! So every picture size works, and moving it costs nothing until the space around is used up.
 use crate::conf::{Conf, Fit};
+use crate::lang::mark;
 use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
 use eframe::egui::text::LayoutJob;
@@ -215,10 +216,11 @@ impl App {
         let back = Color32::from_rgb(r, g, b);
         ui.painter().rect_filled(area, 0.0, back);
         if self.player.is_some() {
-            self.media_canvas(ui, area);
+            self.media_canvas(ui, area, text_on(back));
             return;
         }
-        let response = ui.allocate_rect(area, Sense::click_and_drag());
+        // no stop for Tab: its keys work wherever the focus is
+        let response = ui.allocate_rect(area, Sense::CLICK | Sense::DRAG);
         self.view.area = area;
         let Some(img) = self.image().cloned() else {
             self.empty(ui, area, back);
@@ -227,6 +229,8 @@ impl App {
             }
             return;
         };
+        let name = self.doc.as_ref().map_or(String::new(), |doc| crate::ui::file_name(&doc.path));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         let pixels_per_point = self.ctx.pixels_per_point();
         let size = vec2(img.width() as f32, img.height() as f32);
         if self.view.zoom == 0.0 {
@@ -272,8 +276,7 @@ impl App {
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
-        // look: on the ground the person has chosen for pictures
-        let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
+        let gray = text_on(back);
         let mut job = match self.failed() {
             Some((path, error)) => failure_text(path, error, gray),
             None if self.loading() => {
@@ -291,7 +294,8 @@ impl App {
         };
         job.wrap.max_width = area.width() - 40.0;
         let galley = ui.painter().layout_job(job);
-        let start = self.failed().is_none();
+        // a low window has room for the text only
+        let start = self.failed().is_none() && area.height() > 180.0;
         let text_center = area.center() + vec2(0.0, if start { 58.0 } else { 0.0 });
         if start {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -299,8 +303,8 @@ impl App {
             ui.painter().image(self.logo(), place, whole, Color32::WHITE);
         }
         let below = text_center.y + galley.size().y / 2.0 + 16.0;
-        ui.painter().galley(text_center - galley.size() / 2.0, galley, gray);
-        self.media_offers(ui, pos2(area.center().x, below));
+        ui.put(Rect::from_center_size(text_center, galley.size()), egui::Label::new(galley).selectable(false));
+        self.media_offers(ui, pos2(area.center().x, below), gray);
     }
 
     pub fn loading(&self) -> bool {
@@ -689,20 +693,41 @@ impl App {
     }
 }
 
+/// The colour for text on the ground the person has chosen for pictures: as quiet as it can be read well (WCAG: 4.5).
+fn text_on(back: Color32) -> Color32 {
+    let light = |color: Color32| {
+        let [r, g, b, _] = egui::Rgba::from(color).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let contrast = |color: &Color32| {
+        let (a, b) = (light(*color), light(back));
+        a.max(b) / a.min(b)
+    };
+    // look: black or white is always enough
+    let colors = [150, 70, 255, 0].map(Color32::from_gray);
+    colors.into_iter().find(|color| contrast(color) >= 4.5).unwrap_or(Color32::BLACK) // look: see above
+}
+
 fn text_format(size: f32, color: Color32) -> egui::TextFormat {
     egui::TextFormat::simple(egui::FontId::proportional(size), color)
 }
 
+/// The words about a file that is not there.
+pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
+
 /// What the window says about a file that cannot be shown.
 fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
-    let details = format!("{}\n{error}", path.display());
-    if crate::media::is_media(path) {
-        // these errors already say what to do
-        return LayoutJob::single_section(details, text_format(15.0, color));
+    let (mut text, mut details) = (error, path.display().to_string());
+    // these say already what is the matter
+    if error != crate::tr(NO_FILE) {
+        details = format!("{details}\n{error}");
+        if crate::media::is_media(path) {
+            return LayoutJob::single_section(details, text_format(15.0, color));
+        }
+        // what happened first; the words of the library about it stay small below
+        text =
+            crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
     }
-    // what happened first; the words of the library about it stay small below
-    let text =
-        crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
     let mut job = LayoutJob::single_section(format!("{text}\n"), text_format(15.0, color));
     job.append(&details, 0.0, text_format(12.0, color));
     job
@@ -738,6 +763,16 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_can_be_read_on_every_background() {
+        for gray in 0..=255 {
+            let back = Color32::from_gray(gray);
+            let light = |color: Color32| egui::Rgba::from(color).r() + 0.05;
+            let (a, b) = (light(text_on(back)), light(back));
+            assert!(a.max(b) / a.min(b) >= 4.5, "{gray}");
+        }
+    }
 
     #[test]
     fn only_a_picture_gets_the_words_about_a_picture() {

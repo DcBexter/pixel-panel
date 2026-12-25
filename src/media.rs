@@ -109,6 +109,8 @@ const ENGINES: &[Open] = &[
 /// A file that is playing.
 pub struct Player {
     pub path: PathBuf,
+    /// the size of the file
+    pub bytes: u64,
     engine: Box<dyn Engine>,
     /// the place in `ENGINES` of the one to try when this cannot play the file
     next: usize,
@@ -123,7 +125,8 @@ impl Player {
             match open(path) {
                 Ok(engine) => {
                     engine.set_volume(volume);
-                    return Ok(Self { path: path.to_path_buf(), engine, next: index + 1, texture: None });
+                    let bytes = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+                    return Ok(Self { path: path.to_path_buf(), bytes, engine, next: index + 1, texture: None });
                 }
                 Err(error) => told = told.or(error),
             }
@@ -254,16 +257,17 @@ impl App {
         });
     }
 
-    /// The ways out when a file cannot be played, below the message.
-    pub fn media_offers(&mut self, ui: &mut egui::Ui, top: egui::Pos2) {
+    /// The ways out when a file cannot be played, below the message; `color` is that of the text.
+    pub fn media_offers(&mut self, ui: &mut egui::Ui, top: egui::Pos2, color: Color32) {
         if !self.unplayable {
             return;
         }
         let place = |row: f32| Rect::from_center_size(top + vec2(0.0, 40.0 + row * 36.0), vec2(280.0, 28.0));
         let text = tr("The free libmpv of the mpv project plays nearly every file.");
-        // look: on the ground the person has chosen for pictures
-        let gray = Color32::from_gray(150);
-        ui.painter().text(top + vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), gray);
+        // a widget and not only painted, so that it is read out too
+        let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(15.0), color);
+        let line = Rect::from_center_size(top + vec2(0.0, 6.0), galley.size());
+        ui.put(line, egui::Label::new(galley).selectable(false));
         let mut at = |row: f32, add: fn(&mut egui::Ui, &str) -> egui::Response, text: &str| {
             ui.scope_builder(
                 egui::UiBuilder::new().max_rect(place(row)).layout(Layout::top_down_justified(Align::Center)),
@@ -283,10 +287,13 @@ impl App {
         }
     }
 
-    /// The video, or the name of the sound file, in place of the picture.
-    pub fn media_canvas(&mut self, ui: &mut egui::Ui, area: Rect) {
-        let response = ui.allocate_rect(area, Sense::click());
+    /// The video, or the name of the sound file, in place of the picture; `color` is that of the text.
+    pub fn media_canvas(&mut self, ui: &mut egui::Ui, area: Rect, color: Color32) {
+        // no stop for Tab, like the picture
+        let response = ui.allocate_rect(area, Sense::CLICK);
         let Some(player) = &mut self.player else { return };
+        let name = crate::ui::file_name(&player.path);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         player.take_frame(&self.ctx, area.size() * ui.pixels_per_point());
         if let Some(texture) = &player.texture {
             let size = texture.resolution_vec2();
@@ -294,12 +301,9 @@ impl App {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), Rect::from_center_size(area.center(), size), whole, Color32::WHITE);
         } else {
-            // look: on the ground the person has chosen for pictures
-            let (center, gray) = (area.center(), Color32::from_gray(150));
-            let middle = egui::Align2::CENTER_CENTER;
-            ui.painter().text(center - vec2(0.0, 24.0), middle, sign(&player.path), FontId::proportional(72.0), gray);
-            let name = crate::ui::file_name(&player.path);
-            ui.painter().text(center + vec2(0.0, 44.0), middle, name, FontId::proportional(15.0), gray);
+            let (center, middle) = (area.center(), egui::Align2::CENTER_CENTER);
+            ui.painter().text(center - vec2(0.0, 24.0), middle, sign(&player.path), FontId::proportional(72.0), color);
+            ui.painter().text(center + vec2(0.0, 44.0), middle, name, FontId::proportional(15.0), color);
         }
         if response.clicked() {
             // the second click of two takes back what the first one did
@@ -374,7 +378,7 @@ mod system {
             unsafe {
                 // COM is there for tests too, where no window has started it
                 let _ = CoIncrementMTAUsage();
-                let library = libloading::Library::new(r"C:\Windows\System32\mfplat.dll").ok()?;
+                let library = libloading::Library::new(crate::sys::system_folder().join("mfplat.dll")).ok()?;
                 (library.get::<Startup>(b"MFStartup").ok()?(MF_VERSION, 0) == S_OK).then_some(library)
             }
         };
@@ -531,7 +535,7 @@ mod free {
         let archive = new.path().join("libmpv.zip");
         std::fs::write(&archive, data)?;
         // part of Windows since 10
-        let mut tar = std::process::Command::new(r"C:\Windows\System32\tar.exe");
+        let mut tar = std::process::Command::new(crate::sys::system_folder().join("tar.exe"));
         tar.arg("-xf").arg(&archive).arg("-C").arg(new.path()).args(["libmpv-2.dll", "LICENSE.LGPL"]);
         // no black window
         #[cfg(windows)]
@@ -899,7 +903,13 @@ mod tests {
         }
     }
 
-    /// Lists that call themselves a video must not reach the internet. Like above, only where the library is there.
+    /// A part of an MP4 file: length, name, content.
+    fn part(name: &str, content: &[&[u8]]) -> Vec<u8> {
+        let content = content.concat();
+        [&(content.len() as u32 + 8).to_be_bytes()[..], name.as_bytes(), &content].concat()
+    }
+
+    /// Lists that call themselves a video must not reach the internet, whatever plays them.
     #[test]
     fn a_video_that_names_an_address_opens_nothing() {
         let _one = crate::tests::one_player();
@@ -914,26 +924,49 @@ mod tests {
             profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period><AdaptationSet mimeType=\"video/mp4\">\
             <Representation id=\"1\" bandwidth=\"1\">";
         let manifest_end = "</Representation></AdaptationSet></Period></MPD>";
-        for (name, text) in [
-            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}")),
-            ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
-            ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
-            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
-            ("edl.mp4", format!("# mpv EDL v0\n{address}\n")),
-            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n")),
-        ] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
-                Ok(player) => player,
-                Err(error) => return skipped(error),
-            };
-            let start = Instant::now();
-            while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(5));
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n");
+        let asx = format!("<asx version=\"3.0\"><entry><ref href=\"{address}\"/></entry></asx>");
+        let smil = format!("<?wpl version=\"1.0\"?><smil><body><seq><media src=\"{address}\"/></seq></body></smil>");
+        // a film of parts that lie elsewhere, as QuickTime has them
+        let place = [b"\0\0\0\0url ", &(address.len() as u32 + 1).to_be_bytes()[..], address.as_bytes(), b"\0"];
+        let elsewhere = part("rmra", &[&part("rmda", &[&part("rdrf", &place)])]);
+        let film = [part("ftyp", &[b"qt  \0\0\0\0qt  "]), part("moov", &[&elsewhere])].concat();
+        let cases: [(&str, Vec<u8>); 16] = [
+            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}").into()),
+            ("m3u.mp4", format!("#EXTM3U\n{address}\n").into()),
+            ("hls.mp4", hls.clone().into()),
+            ("hls.ts", hls.clone().into()),
+            ("hls.mp3", hls.clone().into()),
+            ("hls.wmv", hls.into()),
+            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n").into()),
+            ("pls.mp3", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n").into()),
+            ("asx.wmv", asx.clone().into()),
+            ("asx.asf", asx.clone().into()),
+            ("asx.wma", asx.into()),
+            ("ref.asf", format!("[Reference]\r\nRef1={address}\r\n").into()),
+            ("wpl.wma", smil.into()),
+            ("film.mov", film),
+            ("edl.mp4", format!("# mpv EDL v0\n{address}\n").into()),
+            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n").into()),
+        ];
+        for first in 0..ENGINES.len() {
+            for (name, content) in &cases {
+                let path = dir.path().join(name);
+                std::fs::write(&path, content).unwrap();
+                let player = match Player::open(&path, 0.0, first) {
+                    Ok(player) => player,
+                    Err(error) => {
+                        skipped(error);
+                        break;
+                    }
+                };
+                let start = Instant::now();
+                while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(listener.accept().is_err(), "{name} opens the address");
+                assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
             }
-            assert!(listener.accept().is_err(), "{name} opens the address");
-            assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
         }
     }
 

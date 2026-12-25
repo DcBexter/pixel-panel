@@ -26,7 +26,7 @@ use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
 use rust_bausteine::settings::Problem;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
@@ -216,16 +216,25 @@ pub struct App {
     closing: bool,
     last_title: String,
     shown_ms: u128,
+    /// what had the focus in the open dialog or message
+    last_focus: Option<egui::Id>,
+    /// something of the main window had the focus in the last frame
+    had_focus: bool,
 }
 
 fn main() {
+    sys::only_system_libraries();
     sys::attach_console();
     let (conf, problem) = conf::load();
     lang::set_language(&conf.language());
-    let mut args = match cli::parse(std::env::args().skip(1)) {
+    let mut args = match cli::parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(error) => {
-            eprintln!("{error}\n\n{}", cli::HELP);
+            let silent =
+                |arg: std::ffi::OsString| ["/silent", "--silent"].iter().any(|name| arg.eq_ignore_ascii_case(name));
+            if !std::env::args_os().any(silent) {
+                cli::tell(&format!("{error}\n\npixel-panel --help"));
+            }
             std::process::exit(1);
         }
     };
@@ -319,13 +328,22 @@ fn loaded_bytes(loaded: &Loaded) -> usize {
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
-        let result =
-            std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result = caught(|| img::load(&path, page, rotate)).flatten();
+        let result = result.map_err(|error| if path.exists() { error } else { tr(view::NO_FILE).into() });
         let _ = tx.send((path, page, result.map(Arc::new)));
         if let Some(context) = ctx {
             context.request_repaint();
         }
     });
+}
+
+/// Does it, and when the program itself fails at it, says so with what is known about it.
+pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|cause| {
+        let text = cause.downcast_ref::<String>().map(String::as_str);
+        let details = text.or(cause.downcast_ref::<&str>().copied()).unwrap_or("?");
+        tf("This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}", &[&details])
+    })
 }
 
 /// "img2" comes before "img10".
@@ -383,12 +401,22 @@ impl Eq for NaturalName {}
 
 /// The pictures of a folder.
 pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
-    list_files(dir, img::is_picture)
+    list_files(dir, img::is_picture, Sort::Name, false)
 }
 
 /// Everything in a folder that can be shown: pictures, video and sound.
-pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
-    list_files(dir, |path| img::is_picture(path) || media::is_media(path))
+fn list_viewable(dir: &Path, key: Sort, down: bool) -> Vec<PathBuf> {
+    list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
+}
+
+/// Does what may take long on a thread, and wakes the window when the answer is there.
+pub fn in_back<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let ((tx, rx), ctx) = (channel(), ctx.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+        ctx.request_repaint();
+    });
+    rx
 }
 
 /// The viewable files of a folder, sorted, read on a thread: a network folder takes long. `shown` is in the list even
@@ -400,20 +428,17 @@ pub fn list_sorted_in_back(
     down: bool,
     ctx: egui::Context,
 ) -> Receiver<Vec<PathBuf>> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut list = list_viewable(&dir);
-        sort(&mut list, key, down);
+    in_back(&ctx, move || {
+        let mut list = list_viewable(&dir, key, down);
         if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
             list.insert(0, path);
         }
-        let _ = tx.send(list);
-        ctx.request_repaint();
-    });
-    rx
+        list
+    })
 }
 
-fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Vec<PathBuf> {
+    let mut known = HashMap::new();
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -421,17 +446,33 @@ fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .filter_map(|entry| {
             let path = entry.path();
             // the listing knows the type already; only a link has to be looked at
-            let is_file = || entry.file_type().is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file());
-            (wanted(&path) && is_file()).then_some(path)
+            let kind = entry.file_type().ok().filter(|_| wanted(&path))?;
+            if !(kind.is_file() || kind.is_symlink() && path.is_file()) {
+                return None;
+            }
+            if matches!(key, Sort::Date | Sort::Size) {
+                // on Windows the listing knows these too, asking for each file takes a hundred times as long
+                let metadata = if kind.is_symlink() { std::fs::metadata(&path) } else { entry.metadata() };
+                known.extend(metadata.map(|metadata| (path.clone(), metadata)));
+            }
+            Some(path)
         })
         .collect();
-    sort(&mut list, Sort::Name, false);
+    // by name first, which also puts files in order that have the same date or size
+    sort(&mut list, Sort::Name, key == Sort::Name && down);
+    if key != Sort::Name {
+        sort_with(&mut list, key, down, |path| known.remove(path));
+    }
     list
 }
 
-pub fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
+fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
+    sort_with(list, key, down, |path| std::fs::metadata(path).ok());
+}
+
+/// `meta` is asked once for each file.
+fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>) {
     let name = |path: &Path| NaturalName(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    let meta = |path: &Path| std::fs::metadata(path).ok();
     match key {
         Sort::Off => return,
         Sort::Name => list.sort_by_cached_key(|path| name(path)),
@@ -443,6 +484,12 @@ pub fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
     if down {
         list.reverse();
     }
+}
+
+/// Whether the ending of the name says a format that can be written.
+pub fn can_be_saved(path: &Path) -> bool {
+    let ending = img::ending(path);
+    img::FORMATS.iter().any(|format| format.0 == ending) || matches!(&*ending, "jpeg" | "tiff")
 }
 
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
@@ -520,6 +567,8 @@ impl App {
             closing: false,
             last_title: String::new(),
             shown_ms: 0,
+            last_focus: None,
+            had_focus: false,
         };
         app.begin(args);
         app
@@ -562,8 +611,7 @@ impl App {
             }
             [folder] if folder.is_dir() => {
                 // a slideshow needs the list before it starts
-                self.files = list_viewable(folder);
-                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
+                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending);
                 if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
@@ -572,8 +620,8 @@ impl App {
                 }
             }
             [file] if !args.listed => {
-                // it is loading already
-                if !media::is_media(file) {
+                // it is loading already, see `main`
+                if file.is_file() && !media::is_media(file) {
                     self.loading.insert((file.clone(), args.page));
                 }
                 self.open_page(file, args.page);
@@ -607,7 +655,7 @@ impl App {
         for name in names.split(',') {
             let found = ui::MENU_COMMANDS
                 .iter()
-                .chain(&[Command::Paint, Command::Ocr, Command::Scan, Command::Update])
+                .chain(&[Command::Paint, Command::Ocr, Command::Scan, Command::Update, Command::WhatsNew])
                 .find(|command| format!("{command:?}").eq_ignore_ascii_case(name))
                 .copied();
             if let Some(command) = found {
@@ -619,12 +667,39 @@ impl App {
         }
     }
 
+    /// The key that opens a window must not press a button in it at once.
+    fn forget_keys(&self) {
+        let key = |event: &egui::Event| matches!(event, egui::Event::Key { .. } | egui::Event::Text(_));
+        self.ctx.input_mut(|input| input.events.retain(|event| !key(event)));
+    }
+
     pub fn error(&mut self, text: impl Into<String>) {
+        self.forget_keys();
         self.message = Some((tr("That did not work").into(), text.into()));
+    }
+
+    /// What went wrong with single files, all of it; `done` is the number of those that went well.
+    pub fn report_failures(&mut self, done: usize, bad: &[String]) {
+        match bad {
+            [] => {}
+            [error] if done == 0 => self.error(error),
+            _ => {
+                let count = tf("Done: {}, not possible: {}", &[&done, &bad.len()]);
+                self.error(format!("{count}\n\n{}", bad.join("\n")));
+            }
+        }
+    }
+
+    pub fn store_settings(&mut self) {
+        if let Err(error) = self.conf.store() {
+            self.error(tf("The settings could not be saved: {}", &[&error]));
+        }
     }
 
     pub fn open_dialog(&mut self, dialog: impl Dialog + 'static) {
         self.close_dialog();
+        self.forget_keys();
+        self.ctx.memory_mut(egui::Memory::stop_text_input);
         self.dialog = Some(Box::new(dialog));
     }
 
@@ -816,7 +891,8 @@ impl App {
 
     /// The wanted picture is shown when it is in the cache, otherwise it is loaded.
     fn show_or_load(&mut self, wanted: (PathBuf, usize)) {
-        if media::is_media(&wanted.0) {
+        // one that is not there goes the way of the pictures, which ends with a message that says so
+        if media::is_media(&wanted.0) && wanted.0.exists() {
             self.wanted = None;
             self.show_media(&wanted.0);
         } else if let Some(index) = self.loaded.iter().position(|loaded| (&loaded.0, loaded.1) == (&wanted.0, wanted.1))
@@ -839,10 +915,13 @@ impl App {
                 let path = self.files[(self.position + offset) % count].clone();
                 let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
                 let known = self.prefetched.contains(&path) || self.loaded.iter().any(|loaded| loaded.0 == path);
-                if !media::is_media(&path) && !known && small() {
+                if !media::is_media(&path) && !known {
+                    // also one that is too large, so that it is looked at once and not with every frame
                     self.prefetched.push(path.clone());
-                    self.start_load((path, 0));
-                    break;
+                    if small() {
+                        self.start_load((path, 0));
+                        break;
+                    }
                 }
             }
         }
@@ -873,7 +952,7 @@ impl App {
             }
         }
         if let (Some(slideshow), true) = (&mut self.slideshow, self.conf.slideshow.advance != Advance::ByHand) {
-            slideshow.next_change = Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+            slideshow.next_change = Instant::now() + self.conf.slideshow.stay();
         }
         if let Some(callback) = self.view.after_shown.take() {
             callback(self);
@@ -931,8 +1010,7 @@ impl App {
         let ((tx, rx), ctx) = (channel(), self.ctx.clone());
         self.job = Some(Job { title: title.into(), since: Instant::now(), progress, rx });
         std::thread::spawn(move || {
-            let then = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Box::new(|app: &mut App| app.error("panic")));
+            let then = caught(work).unwrap_or_else(|error| Box::new(|app: &mut App| app.error(error)));
             let _ = tx.send(then);
             ctx.request_repaint();
         });
@@ -1044,6 +1122,7 @@ impl App {
             }
         }
         if !gone.is_empty() {
+            let gone: HashSet<&PathBuf> = gone.iter().collect();
             let playing = self.player.as_ref().map(|player| &player.path).or(self.released.as_ref());
             let failed = self.error.as_ref().map(|failed| &failed.0);
             let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing).or(failed);
@@ -1052,7 +1131,7 @@ impl App {
             let (position, next) = (left(self.position), self.next_place.map(left));
             self.files.retain(|file| !gone.contains(file));
             (self.position, self.next_place) = (position.min(self.files.len().saturating_sub(1)), next);
-            gone.iter().for_each(|path| self.forget_loaded(path));
+            self.loaded.retain(|loaded| !gone.contains(&loaded.0));
             if shown_gone {
                 (self.dirty, self.error, self.next_place) = (false, None, None);
                 if self.files.is_empty() {
@@ -1077,19 +1156,17 @@ impl App {
     pub fn delete(&mut self, files: Vec<PathBuf>) {
         self.release(&files);
         self.run_in_background(tr("Deleting …"), move || {
-            let (mut gone, mut bad) = (Vec::new(), None);
+            let (mut gone, mut bad) = (Vec::new(), Vec::new());
             for file in files {
                 match trash::delete(&file) {
                     Ok(()) => gone.push(file),
-                    Err(error) => bad = Some(format!("{}: {error}", file.display())),
+                    Err(error) => bad.push(format!("{}: {error}", file.display())),
                 }
             }
             Box::new(move |app| {
                 app.files_changed(&gone, &[]);
                 app.show_again();
-                if let Some(error) = bad {
-                    app.error(error);
-                }
+                app.report_failures(gone.len(), &bad);
             })
         });
     }
@@ -1102,7 +1179,7 @@ impl App {
         }
         self.in_thumbs = false;
         self.slideshow = Some(Slideshow {
-            next_change: Instant::now() + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1)),
+            next_change: Instant::now() + self.conf.slideshow.stay(),
             paused: false,
             exit_at_end: exit,
         });
@@ -1142,7 +1219,7 @@ impl App {
             self.go_by(1);
         }
         if let Some(slideshow) = &mut self.slideshow {
-            slideshow.next_change = now + Duration::from_secs_f32(self.conf.slideshow.seconds.max(0.1));
+            slideshow.next_change = now + self.conf.slideshow.stay();
         }
     }
 
@@ -1392,8 +1469,9 @@ impl App {
         files.retain(|path| img::is_jpeg(path));
         let keep_date = self.conf.save_options.keep_date;
         self.run_in_background(tr("Working …"), move || {
-            let bad =
-                files.iter().filter_map(|file| img::turn_jpeg(file, turn, keep_date).err()).reduce(|_, error| error);
+            // each error names its file
+            let bad: Vec<String> =
+                files.iter().filter_map(|file| img::turn_jpeg(file, turn, keep_date).err()).collect();
             Box::new(move |app| {
                 for file in &files {
                     app.forget_loaded(file);
@@ -1402,9 +1480,7 @@ impl App {
                 if app.doc.as_ref().is_some_and(|doc| files.contains(&doc.path)) {
                     app.reopen_shown();
                 }
-                if let Some(error) = bad {
-                    app.error(error);
-                }
+                app.report_failures(files.len() - bad.len(), &bad);
             })
         });
     }
@@ -1459,9 +1535,8 @@ impl App {
 
     fn toggle_auto_view(&mut self) {
         if self.slideshow.take().is_none() {
-            let seconds = self.conf.slideshow.seconds.max(0.1);
             self.slideshow = Some(Slideshow {
-                next_change: Instant::now() + Duration::from_secs_f32(seconds),
+                next_change: Instant::now() + self.conf.slideshow.stay(),
                 paused: false,
                 exit_at_end: false,
             });
@@ -1508,9 +1583,7 @@ impl App {
         match path.filter(|path| {
             // an animation saved as one picture would lose its other frames
             let one_picture_only = self.frames.len() > 1 && !img::can_hold_several(path);
-            !one_picture_only
-                && (img::FORMATS.iter().any(|known_format| known_format.0 == img::ending(path))
-                    || matches!(img::ending(path).as_str(), "jpeg" | "tiff"))
+            !one_picture_only && can_be_saved(path)
         }) {
             Some(path) => self.save_to(path, self.conf.save_options.clone(), None),
             None => self.run(Command::SaveAs),
@@ -1519,12 +1592,8 @@ impl App {
 
     /// Prints the picture, or sets it as the wallpaper when the command is a wall one.
     fn print_or_wallpaper(&mut self, command: Command) {
-        let Some(picture) = self.image().cloned() else {
-            if let Err(error) = sys::set_wallpaper(&RgbaImage::new(1, 1), sys::WallpaperMode::Previous) {
-                self.error(error);
-            }
-            return;
-        };
+        // the wallpaper before needs none
+        let picture = self.image().cloned().unwrap_or_default();
         self.run_in_background(tr("Working …"), move || {
             let result = if let Command::Wall(mode) = command {
                 sys::set_wallpaper(&picture, mode)
@@ -1622,9 +1691,20 @@ impl App {
         self.thumbs.refresh();
     }
 
+    /// What has the focus in the main window, except for the picture the arrow keys are at in the overview.
+    fn focus(&self) -> Option<egui::Id> {
+        let at = self.thumbs.cursor_id().filter(|_| self.in_thumbs);
+        self.ctx.memory(|memory| memory.focused()).filter(|id| Some(*id) != at)
+    }
+
     fn keys(&mut self) {
-        let typing = self.ctx.egui_wants_keyboard_input();
-        if self.dialog.is_some() || self.message.is_some() || self.update.is_open() || typing {
+        let busy = self.dialog.is_some() || self.message.is_some() || self.update.is_open();
+        if busy || egui::Popup::is_any_open(&self.ctx) {
+            return;
+        }
+        let focus = self.focus();
+        // a slider or a field needs the keys itself, a button only those that press it
+        if focus.and_then(|id| self.ctx.read_response(id)).is_some_and(|response| response.sense.senses_drag()) {
             return;
         }
         let events = self.ctx.input(|picture| picture.events.clone());
@@ -1635,6 +1715,9 @@ impl App {
                 egui::Event::Cut => self.key_press(Key::X, egui::Modifiers::CTRL),
                 egui::Event::PasteImage(picture) if self.job.is_none() => self.paste_image(&picture),
                 egui::Event::Paste(text) if self.job.is_none() => self.paste_text(&text),
+                egui::Event::Key { key: Key::Enter | Key::Space, .. } if focus.is_some() => {}
+                // Esc has taken the focus away, and that is all it does
+                egui::Event::Key { key: Key::Escape, .. } if self.had_focus => {}
                 egui::Event::Key { key, pressed: true, modifiers: held, .. } => self.key_press(key, held),
                 _ => {}
             }
@@ -1663,9 +1746,16 @@ impl App {
     fn key_press(&mut self, key: Key, modifiers: egui::Modifiers) {
         if key == Key::Escape {
             self.escape();
-        } else if (!self.in_thumbs || !self.thumbs.key(key, modifiers))
-            && let Some(command) = self.conf.keys.command(key, modifiers, self.slideshow.is_some())
+        } else if self.in_thumbs && self.thumbs.key(key, modifiers) {
+            // read aloud, the picture is named; and egui does not move the focus once more
+            self.ctx.memory_mut(|memory| {
+                self.thumbs.cursor_id().into_iter().for_each(|id| memory.request_focus(id));
+                memory.move_focus(egui::FocusDirection::None);
+            });
+        } else if let Some(command) = self.conf.keys.command(key, modifiers, self.slideshow.is_some())
+            && self.allowed(command)
         {
+            self.ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
             self.run(command);
         }
     }
@@ -1801,7 +1891,7 @@ impl App {
             return;
         }
         let files = &mut self.dropped;
-        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(files)) {
+        if files.is_empty() || self.dialog.as_mut().is_some_and(|dialog| dialog.drop_files(&self.ctx, files)) {
             return;
         }
         let files = std::mem::take(files);
@@ -1824,7 +1914,16 @@ impl eframe::App for App {
         {
             progress.stop.store(true, Relaxed);
         }
-        self.conf.store();
+        // that a file which cannot be read is not replaced was said at the start
+        if let Err(error) = self.conf.store()
+            && error.kind() != std::io::ErrorKind::Other
+        {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(sys::NAME)
+                .set_description(tf("The settings could not be saved: {}", &[&error]))
+                .show();
+        }
     }
 }
 
@@ -1847,6 +1946,7 @@ impl App {
         self.window_title();
         self.close_request();
         self.screenshot_step();
+        self.had_focus = self.focus().is_some();
         let place = self.ctx.input(|input| {
             let viewport = input.viewport();
             (

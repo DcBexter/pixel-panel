@@ -1,7 +1,9 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
-use crate::ops::Palette;
+use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
+use hayro::hayro_syntax::Pdf;
 use image::codecs::{bmp, gif, ico, png, webp};
+use image::metadata::Orientation;
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
 };
@@ -9,11 +11,14 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::io::{BufRead, Cursor, Read, Seek, SeekFrom};
+use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
+use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
+use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::{JpegDecoder, JpegScale};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
 const LIMIT: u64 = 2 << 30;
@@ -69,6 +74,15 @@ impl Doc {
             return Err(tr("The animation is too long to be saved as a whole.").into());
         }
         Ok(())
+    }
+
+    /// What to tell when a file made from this one has only so many of its pages or frames.
+    pub fn missing_in(&self, written: usize) -> Option<String> {
+        if self.pages > written {
+            return Some(tf("Only page {} of {} is saved; TIFF keeps all pages.", &[&(self.page + 1), &self.pages]));
+        }
+        let whole = written >= self.frames.len() && !self.cut_off;
+        (!whole).then(|| tr("Only the first frame is saved; GIF keeps the animation.").into())
     }
 }
 
@@ -132,7 +146,12 @@ pub fn map_pages<T: Send>(
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
     let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
+    // read once and not for each page
+    let file = if is_pdf(&data, &doc.path) { Some(open_pdf(&data)?) } else { None };
     let page = |index| {
+        if let Some(file) = &file {
+            return work(index, Arc::new(pdf_page(file, index)?.0), 0);
+        }
         let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
         work(index, img, millis)
     };
@@ -176,8 +195,8 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
         load_ms: 0,
         cut_off: false,
     };
-    if data.starts_with(b"%PDF") || ending(path) == "pdf" {
-        let (picture, page, pages) = pdf_page(data, page)?;
+    if is_pdf(data, path) {
+        let (picture, page, pages) = pdf_page(&open_pdf(data)?, page)?;
         (doc.format, doc.page, doc.pages) = ("PDF".into(), page, pages);
         doc.frames.push((Arc::new(picture), 0));
         return Ok(doc);
@@ -211,6 +230,10 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
     Ok(doc)
 }
 
+fn is_pdf(data: &[u8], path: &Path) -> bool {
+    data.starts_with(b"%PDF") || ending(path) == "pdf"
+}
+
 fn format_name(format: ImageFormat) -> String {
     match format {
         ImageFormat::Jpeg => "JPEG".into(),
@@ -233,22 +256,61 @@ fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc,
     doc.exif = decoder.exif_metadata().ok().flatten();
     let icc = decoder.icc_profile().ok().flatten();
     let turn = decoder.orientation().ok();
-    let mut img = DynamicImage::from_decoder(decoder).map_err(text)?;
-    if let Some(turn) = turn.filter(|_| rotate) {
-        img.apply_orientation(turn);
-        if let Some(exif) = &mut doc.exif {
-            let _ = image::metadata::Orientation::remove_from_exif_chunk(exif);
-        }
-    }
-    let mut img = match img {
+    let mut img = match DynamicImage::from_decoder(decoder).map_err(text)? {
         DynamicImage::ImageRgb8(img) => with_alpha(&img),
         img => img.into_rgba8(),
     };
+    if let Some(turn) = turn.filter(|_| rotate) {
+        img = turned(img, turn);
+        if let Some(exif) = &mut doc.exif {
+            let _ = Orientation::remove_from_exif_chunk(exif);
+        }
+    }
     if let Some(icc) = icc {
         to_srgb(&mut img, &icc);
     }
     doc.frames.push((Arc::new(img), 0));
     Ok(())
+}
+
+fn turned(img: RgbaImage, turn: Orientation) -> RgbaImage {
+    use Orientation::*;
+    let (img, turn) = match turn {
+        Rotate90 => (quarter_turn(&img, true), NoTransforms),
+        Rotate90FlipH => (quarter_turn(&img, true), FlipHorizontal),
+        Rotate270 => (quarter_turn(&img, false), NoTransforms),
+        Rotate270FlipH => (quarter_turn(&img, false), FlipHorizontal),
+        turn => (img, turn),
+    };
+    let mut img = DynamicImage::ImageRgba8(img);
+    img.apply_orientation(turn);
+    img.into_rgba8()
+}
+
+/// Reads the beginning of a JPEG with the settings of `image`, which would read all of the file for it.
+fn jpeg_start<R: ZByteReaderTrait>(source: R) -> Option<JpegDecoder<R>> {
+    let options = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::MAX);
+    let mut decoder = JpegDecoder::new_with_options(source, options.set_max_height(usize::MAX));
+    decoder.decode_headers().ok()?;
+    Some(decoder)
+}
+
+fn jpeg_size<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Option<(u32, u32)> {
+    let (width, height) = decoder.dimensions()?;
+    Some((width as u32, height as u32))
+}
+
+fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientation {
+    decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms)
+}
+
+/// Width and height as they are in the file, before it is turned.
+pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
+    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if reader.format() == Some(ImageFormat::Jpeg) {
+        return jpeg_size(&jpeg_start(reader.into_inner())?);
+    }
+    reader.into_dimensions().ok()
 }
 
 /// What the beginning of a file tells about the picture, without reading its pixels.
@@ -262,45 +324,67 @@ pub struct Header {
 /// None for files with several pictures, for those of plugins and for those whose beginning is damaged or whose end is
 /// missing: they have to be read. Damage in between goes unnoticed.
 pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
-    let open = || Some(std::io::BufReader::new(std::fs::File::open(path).ok()?));
-    let bytes = std::fs::metadata(path).ok()?.len();
-    let eight_at = |place: SeekFrom| {
-        let (mut file, mut eight) = (std::fs::File::open(path).ok()?, [0; 8]);
+    // opened once: with a virus scanner that takes longer than all the reading
+    let file = std::fs::File::open(path).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    let format = ImageReader::new(from_start(&file)?).with_guessed_format().ok()?.format()?;
+    if !is_one_and_whole(&file, bytes, format)? {
+        return None;
+    }
+    let ((width, height), bpp, turn) = if format == ImageFormat::Jpeg {
+        let decoder = jpeg_start(from_start(&file)?)?;
+        let bpp = if decoder.input_colorspace()? == ColorSpace::Luma { 8 } else { 24 };
+        (jpeg_size(&decoder)?, bpp, jpeg_orientation(&decoder))
+    } else {
+        let mut decoder = ImageReader::with_format(from_start(&file)?, format).into_decoder().ok()?;
+        let bpp = decoder.original_color_type().bits_per_pixel() as u32;
+        (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
+    };
+    check_size(width, height).ok()?;
+    let on_its_side = rotate && turn.to_exif() > 4;
+    let size = if on_its_side { (height, width) } else { (width, height) };
+    Some(Header { format: format_name(format), size, bpp, bytes })
+}
+
+fn from_start(mut file: &std::fs::File) -> Option<std::io::BufReader<&std::fs::File>> {
+    file.rewind().ok()?;
+    Some(std::io::BufReader::new(file))
+}
+
+/// Whether the file has a single picture and all of it, as far as its first and last bytes tell.
+fn is_one_and_whole(mut file: &std::fs::File, bytes: u64, format: ImageFormat) -> Option<bool> {
+    let mut eight_at = |place: SeekFrom| {
+        let mut eight = [0; 8];
         file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
         Some(eight)
     };
     let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
-    let format = ImageReader::new(open()?).with_guessed_format().ok()?.format()?;
-    let one_and_whole = match format {
+    Some(match format {
         ImageFormat::Jpeg => true,
         ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
         ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
-        ImageFormat::Png => end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(open()?).ok()?.is_apng().ok()?,
+        ImageFormat::Png => {
+            end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(from_start(file)?).ok()?.is_apng().ok()?
+        }
         ImageFormat::WebP => {
-            read_number(&start, 4, 4, true)? + 8 <= bytes && !webp::WebPDecoder::new(open()?).ok()?.has_animation()
+            read_number(&start, 4, 4, true)? + 8 <= bytes
+                && !webp::WebPDecoder::new(from_start(file)?).ok()?.has_animation()
         }
         _ => false,
-    };
-    if !one_and_whole {
-        return None;
-    }
-    let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
-    let (width, height) = decoder.dimensions();
-    check_size(width, height).ok()?;
-    let on_its_side = rotate && decoder.orientation().is_ok_and(|turn| turn.to_exif() > 4);
-    Some(Header {
-        format: format_name(format),
-        size: if on_its_side { (height, width) } else { (width, height) },
-        bpp: decoder.original_color_type().bits_per_pixel() as u32,
-        bytes,
     })
 }
 
-/// A page of a PDF with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture,
-/// the page it shows and the number of pages.
-fn pdf_page(data: &[u8], page: usize) -> Result<(RgbaImage, usize, usize), String> {
+// A small PDF can still fill the memory or take hours: parts that unpack to gigabytes, pictures that claim a huge size,
+// forms and patterns shown millions of times, to name some. The library has no limits, and looking at the file first
+// refused harmless ones and was easy to get around. What would help is a process of its own with limited memory and time.
+fn open_pdf(data: &[u8]) -> Result<Pdf, String> {
+    Pdf::new(data.to_vec()).map_err(|error| error.to_string())
+}
+
+/// A page with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture, the page
+/// it shows and the number of pages.
+fn pdf_page(pdf: &Pdf, page: usize) -> Result<(RgbaImage, usize, usize), String> {
     use hayro::vello_cpu::color::palette::css::WHITE;
-    let pdf = hayro::hayro_syntax::Pdf::new(data.to_vec()).map_err(|error| error.to_string())?;
     let pages = pdf.pages();
     let index = page.min(pages.len().saturating_sub(1));
     let sheet = pages.get(index).ok_or("PDF: 0")?;
@@ -311,7 +395,9 @@ fn pdf_page(data: &[u8], page: usize) -> Result<(RgbaImage, usize, usize), Strin
         return Err(format!("PDF: {width} x {height}"));
     }
     let paper = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
-    let drawn = hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
+    let draw = || hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
+    // a mistake of the library costs this page and not the other files of a run
+    let drawn = crate::caught(draw)?;
     let size = (drawn.width() as u32, drawn.height() as u32);
     let picture = RgbaImage::from_raw(size.0, size.1, drawn.data_as_u8_slice().to_vec()).ok_or("size")?;
     Ok((picture, index, pages.len()))
@@ -491,14 +577,26 @@ pub fn save(
     opt: &SaveOptions,
     exif: Option<&[u8]>,
 ) -> Result<(), String> {
+    save_and_wait(frames, path, opt, exif, true)
+}
+
+/// The same; without `wait` a new file need not be on the disk yet, which for many small ones takes half of the time.
+/// That is enough where the picture is still in another file too.
+pub fn save_and_wait(
+    frames: &[(Arc<RgbaImage>, u32)],
+    path: &Path,
+    opt: &SaveOptions,
+    exif: Option<&[u8]>,
+    wait: bool,
+) -> Result<(), String> {
     let data = encode(frames, &ending(path), opt, exif)?;
-    write_keeping_date(path, &data, opt.keep_date).map_err(|error| format!("{}: {error}", path.display()))
+    write_keeping_date(path, &data, opt.keep_date, wait).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// Writes the file; with `keep_date` it gets the date the file had before.
-fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool) -> std::io::Result<()> {
+fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool, wait: bool) -> std::io::Result<()> {
     let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
-    write_file(path, data)?;
+    write_beside(path, wait, |part| std::fs::write(part, data))?;
     if let Some(modified) = date {
         set_date(path, modified);
     }
@@ -533,7 +631,7 @@ pub fn turn_jpeg(path: &Path, turn: JpegTurn, keep_date: bool) -> Result<(), Str
     let told = |error: String| format!("{}: {error}", path.display());
     let data = std::fs::read(path).map_err(|error| told(error.to_string()))?;
     let turned = with_turn(&data, turn).ok_or_else(|| told("JPEG / EXIF?".into()))?;
-    write_keeping_date(path, &turned, keep_date).map_err(|error| told(error.to_string()))
+    write_keeping_date(path, &turned, keep_date, true).map_err(|error| told(error.to_string()))
 }
 
 /// The number of the orientation after one more turn.
@@ -612,19 +710,122 @@ fn with_orientation(mut tiff: Vec<u8>, turn: JpegTurn) -> Option<Vec<u8>> {
     Some(tiff)
 }
 
-/// First beside the file and then in its place, so that a full disk does not cost the picture that was there.
-fn write_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+/// The EXIF data without the small pictures in it. They show the picture as it was before it was cropped or painted
+/// over, and other programs show them instead of the picture. Everything else stays where it is.
+fn without_previews(exif: &[u8]) -> Vec<u8> {
+    // some WebP files have the mark of a JPG here
+    let mut tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif).to_vec();
+    let _ = remove_second_table(&mut tiff);
+    // cameras put larger ones into notes of their own; a picture begins with FF D8 FF, wherever it is
+    let mut from = 0;
+    while let Some(found) = tiff[from..].windows(3).position(|bytes| bytes == b"\xff\xd8\xff") {
+        let start = from + found;
+        // the next one begins behind it at the earliest
+        from = start + jpeg_length(&tiff[start..]);
+        if from == tiff.len() {
+            tiff.truncate(start)
+        } else {
+            tiff[start..from].fill(0)
+        }
+        from = from.min(tiff.len());
+    }
+    tiff
+}
+
+/// How long the JPG at the beginning of the data is, up to where it stops making sense.
+fn jpeg_length(data: &[u8]) -> usize {
+    let mut at = 2;
+    while let Some(&[0xff, kind]) = data.get(at..at + 2) {
+        at += 2;
+        if kind == 0xd9 {
+            break;
+        }
+        at += read_number(data, at as u64, 2, false).unwrap_or(0) as usize;
+        if kind == 0xda {
+            // the packed pixels follow, in which FF 00 is a value and FF D0 to FF D7 are marks of their own
+            let is_mark = |pair: &[u8]| pair[0] == 0xff && !matches!(pair[1], 0 | 0xd0..=0xd7);
+            at += data.get(at..).and_then(|rest| rest.windows(2).position(is_mark)).unwrap_or(data.len());
+        }
+    }
+    at.min(data.len())
+}
+
+/// Empties the table of the preview (IFD1), the strips it leads to, and the link to it in the first table.
+fn remove_second_table(tiff: &mut [u8]) -> Option<()> {
+    const STRIPS: [u64; 2] = [0x111, 0x117];
+    let little = tiff.starts_with(b"II");
+    let link = |tiff: &[u8], table: u64| Some(table + 2 + read_number(tiff, table, 2, little)? * 12);
+    let first = link(tiff, read_number(tiff, 4, 4, little)?)?;
+    let table = read_number(tiff, first, 4, little).filter(|&table| table != 0)?;
+    let end = link(tiff, table)?;
+    // where the strips are, and how long each is: one number in the entry itself, or a list elsewhere
+    let [places, lengths] = STRIPS.map(|tag| -> Vec<u64> {
+        let entry = (table + 2..end).step_by(12).find(|&entry| read_number(tiff, entry, 2, little) == Some(tag));
+        let list = entry.and_then(|entry| {
+            let size = if read_number(tiff, entry + 2, 2, little)? == 3 { 2 } else { 4 };
+            let count = read_number(tiff, entry + 4, 4, little)?.min(tiff.len() as u64);
+            let at = if count * size > 4 { read_number(tiff, entry + 8, 4, little)? } else { entry + 8 };
+            (0..count).map(|index| read_number(tiff, at + index * size, size as usize, little)).collect()
+        });
+        list.unwrap_or_default()
+    });
+    let strips = places.iter().zip(&lengths).map(|(place, length)| (*place, place + length));
+    let mut parts: Vec<_> = strips.chain([(table, end + 4), (first, first + 4)]).collect();
+    // in order, so that strips on top of each other are not emptied again and again
+    parts.sort();
+    let mut done = 0;
+    for (from, to) in parts {
+        let to = (to as usize).min(tiff.len()).max(done);
+        tiff[(from as usize).clamp(done, to)..to].fill(0);
+        done = to;
+    }
+    Some(())
+}
+
+/// First beside the file and then in its place, so that a full disk does not cost the picture that was there. The new
+/// file is on the disk before it takes the place of another one, or when the caller wants to wait for that: after a
+/// power cut there is the old picture or the new one, not half of it. `fill` writes the file it is given.
+pub fn write_beside(path: &Path, wait: bool, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> std::io::Result<()> {
     // a number of its own, because several files can be written at once
     static COUNT: AtomicU32 = AtomicU32::new(0);
-    let mut part = path.as_os_str().to_owned();
+    // a link stays one, and the file it leads to gets the picture
+    let real = if path.is_symlink() { Cow::Owned(std::fs::canonicalize(path)?) } else { Cow::Borrowed(path) };
+    let mut part = real.as_os_str().to_owned();
     part.push(format!(".{}-{}.part", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-    let done = std::fs::write(&part, data).and_then(|()| {
-        if let Ok(metadata) = std::fs::metadata(path) {
-            std::fs::set_permissions(&part, metadata.permissions())?;
+    let part = Path::new(&part);
+    let write = || {
+        fill(part)?;
+        if wait || real.exists() {
+            flush(part)?;
         }
-        std::fs::rename(&part, path)
-    });
-    done.inspect_err(|_| _ = std::fs::remove_file(&part))
+        if let Ok(metadata) = std::fs::metadata(&real) {
+            std::fs::set_permissions(part, metadata.permissions())?;
+        }
+        std::fs::rename(part, &real)
+    };
+    write().inspect_err(|_| _ = std::fs::remove_file(part))
+}
+
+/// Waits until the file is on the disk.
+fn flush(path: &Path) -> std::io::Result<()> {
+    // Windows wants the right to write for it, which the copy of a write-protected file does not give
+    let protected = std::fs::metadata(path)?.permissions();
+    let locked = cfg!(windows) && protected.readonly();
+    if locked {
+        let mut open = protected.clone();
+        #[allow(clippy::permissions_set_readonly_false, reason = "only in Windows, where it is a mark of the file")]
+        open.set_readonly(false);
+        std::fs::set_permissions(path, open)?;
+    }
+    let file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
+    // some network drives have no way to do it
+    file.sync_all().or_else(|error| match (error.kind(), error.raw_os_error()) {
+        (ErrorKind::Unsupported | ErrorKind::InvalidInput, _) => Ok(()),
+        // ERROR_INVALID_FUNCTION
+        (_, Some(1)) if cfg!(windows) => Ok(()),
+        _ => Err(error),
+    })?;
+    if locked { std::fs::set_permissions(path, protected) } else { Ok(()) }
 }
 
 pub fn encode(
@@ -644,7 +845,7 @@ pub fn encode(
             (Cow::Borrowed(img.as_raw().as_slice()), ExtendedColorType::Rgba8)
         }
     };
-    let exif = exif.filter(|_| opt.keep_exif).map(<[u8]>::to_vec);
+    let exif = exif.filter(|_| opt.keep_exif).map(without_previews);
     match ending {
         "jpg" | "jpeg" | "jpe" | "jfif" => return jpeg_file(img, opt, exif),
         "png" => {
@@ -828,9 +1029,51 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     {
         return Ok(r);
     }
-    let doc = load_up_to(0, path, 0, rotate)?;
+    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    if let Some(small) = small_jpeg(&data, path, side, rotate) {
+        return Ok(small);
+    }
+    let doc = decode_up_to(0, &data, path, 0, rotate)?;
     let img = &doc.frames[0].0;
-    Ok((crate::ops::shrink(img, side), img.dimensions()))
+    Ok((shrink(img, side), img.dimensions()))
+}
+
+/// A large JPEG made smaller while it is unpacked, which takes half the time and a small part of the memory. None when
+/// it is not that large, or damaged: then the usual way says what is wrong.
+fn small_jpeg(data: &[u8], path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
+    if image::guess_format(data).ok()? != ImageFormat::Jpeg || is_pdf(data, path) {
+        return None;
+    }
+    let mut decoder = jpeg_start(ZCursor::new(data))?;
+    let mut size = jpeg_size(&decoder)?;
+    check_size(size.0, size.1).ok()?;
+    // twice what is wanted is left for `shrink`, so that it looks the same
+    let scales = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half];
+    let (scale, (width, height)) = scales.into_iter().find_map(|scale| {
+        let (width, height) = decoder.scaled_dimensions(scale)?;
+        (width.max(height) >= side as usize * 2).then_some((scale, (width as u32, height as u32)))
+    })?;
+    let gray = decoder.input_colorspace()? == ColorSpace::Luma;
+    let colors = if gray { ColorSpace::Luma } else { ColorSpace::RGB };
+    decoder.set_options(decoder.options().jpeg_set_out_colorspace(colors));
+    let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
+    decoder.decode_scaled_into(scale, &mut pixels).ok()?;
+    let mut img = if gray {
+        DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, pixels)?).into_rgba8()
+    } else {
+        with_alpha(&image::RgbImage::from_raw(width, height, pixels)?)
+    };
+    if let Some(icc) = decoder.icc_profile() {
+        to_srgb(&mut img, &icc);
+    }
+    if rotate {
+        let turn = jpeg_orientation(&decoder);
+        img = turned(img, turn);
+        if turn.to_exif() > 4 {
+            size = (size.1, size.0);
+        }
+    }
+    Some((shrink_part_way(&img, size, side), size))
 }
 
 fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
@@ -843,7 +1086,7 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
         num(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)? as usize,
     );
     let small = image::load_from_memory_with_format(exif_data.buf().get(at..)?.get(..len)?, ImageFormat::Jpeg).ok()?;
-    let (width, height) = image::image_dimensions(path).ok()?;
+    let (width, height) = size_in_file(path)?;
     // cameras put black bars around small pictures, and edited files keep the old one: then the proportions differ
     let differ = |a: f32, b: f32| (a / b - 1.0).abs() > 0.02;
     if small.width().max(small.height()) < side * 3 / 4
@@ -852,13 +1095,13 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
         return None;
     }
     let orientation = num(Tag::Orientation, In::PRIMARY).unwrap_or(1);
-    let turn = image::metadata::Orientation::from_exif(orientation as u8)?;
+    let turn = Orientation::from_exif(orientation as u8)?;
     let mut small = small;
     if rotate {
         small.apply_orientation(turn);
     }
     let turned = rotate && orientation > 4;
-    Some((crate::ops::shrink(&small.into_rgba8(), side), if turned { (height, width) } else { (width, height) }))
+    Some((shrink(&small.into_rgba8(), side), if turned { (height, width) } else { (width, height) }))
 }
 
 /// All EXIF entries as text: name and value.
@@ -888,6 +1131,7 @@ pub fn date_taken(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moxcms::ColorProfile;
 
     fn sample(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| image::Rgba([(x * 8) as u8, (y * 8) as u8, 90, 255]))
@@ -936,6 +1180,82 @@ mod tests {
         let gray = Arc::new(RgbaImage::from_pixel(8, 8, image::Rgba([90, 90, 90, 255])));
         let data = encode(&[(gray, 0)], "jpg", &opt, None).unwrap();
         assert_eq!(decode(&data, Path::new("x.jpg"), 0, true).unwrap().frames[0].0[(3, 3)].0, [90, 90, 90, 255]);
+    }
+
+    #[test]
+    fn camera_data_keeps_no_old_picture() {
+        let small = encode(&[(Arc::new(sample(16, 12)), 0)], "jpg", &SaveOptions::default(), None).unwrap();
+        for little in [true, false] {
+            let number = |value: usize, len: usize| {
+                let bytes = (value as u32).to_be_bytes()[4 - len..].to_vec();
+                if little { bytes.into_iter().rev().collect() } else { bytes }
+            };
+            let entry = |tag, kind, count, value: Vec<u8>| {
+                let mut entry = [number(tag, 2), number(kind, 2), number(count, 4), value].concat();
+                entry.resize(12, 0);
+                entry
+            };
+            // a note of the camera with a picture, a table with a packed preview and one with three strips of pixels
+            let strips: Vec<_> = [500, 510, 520].map(|place| number(place, 4)).concat();
+            let lengths: Vec<_> = [10, 10, 5].map(|length| number(length, 2)).concat();
+            let previews: [&[Vec<u8>]; 2] = [
+                &[entry(0x201, 4, 1, number(600, 4)), entry(0x202, 4, 1, number(small.len(), 4))],
+                &[entry(0x111, 4, 3, number(400, 4)), entry(0x117, 3, 3, number(420, 4))],
+            ];
+            for (has_strips, preview) in [false, true].into_iter().zip(previews) {
+                let mut tiff = vec![0; 600];
+                let mut put = |at: usize, bytes: &[u8]| tiff[at..at + bytes.len()].copy_from_slice(bytes);
+                put(0, if little { b"II*\0" } else { b"MM\0*" });
+                put(4, &number(8, 4));
+                put(8, &number(2, 2));
+                put(10, &entry(0x131, 2, 7, number(200, 4)));
+                put(22, &entry(0x927c, 7, small.len() + 8, number(600, 4)));
+                put(34, &number(300, 4));
+                put(200, b"Camera");
+                put(300, &[number(2, 2), preview.concat()].concat());
+                put(400, &strips);
+                put(420, &lengths);
+                put(500, &[77; 25]);
+                tiff.extend([&small[..], b"the rest"].concat());
+                let has_table = |tiff: &[u8]| {
+                    let read = exif::Reader::new().read_raw(tiff.to_vec()).unwrap();
+                    read.fields().any(|field| field.ifd_num == exif::In::THUMBNAIL)
+                };
+                assert!(has_table(&tiff));
+                let picture = [(Arc::new(sample(9, 9)), 0)];
+                for ending in ["jpg", "png", "webp"] {
+                    let data = encode(&picture, ending, &SaveOptions::default(), Some(&tiff)).unwrap();
+                    let kept = decode(&data, Path::new("x"), 0, true).unwrap().exif.unwrap();
+                    assert!(!has_table(&kept) && !kept.windows(3).any(|bytes| bytes == [0xff, 0xd8, 0xff]), "{ending}");
+                    assert_eq!(kept.windows(4).any(|bytes| bytes == [77; 4]), !has_strips, "{ending}");
+                    assert_eq!(kept.len(), tiff.len(), "{ending}");
+                    assert!(kept.ends_with(b"the rest"));
+                    assert_eq!(exif_entries(&kept)[0], ("Software".into(), "\"Camera\"".into()));
+                }
+            }
+        }
+        // what cannot be read stays as it is, and a preview that breaks off goes up to the end
+        assert_eq!(without_previews(b"II*\0\xff\xff\xff\xff"), b"II*\0\xff\xff\xff\xff");
+        assert_eq!(without_previews(&[b"Exif\0\0note", &small[..60]].concat()), b"note");
+    }
+
+    #[test]
+    fn many_previews_are_no_more_work_than_a_large_one() {
+        let start = Instant::now();
+        let many = [&b"II*\0\x08\0\0\0\0\0\0\0\0\0"[..], &b"\xff\xd8\xff\xd9".repeat(1 << 20), b"note"].concat();
+        assert!(without_previews(&many).ends_with(b"\0note"));
+        let count = 200_000_u32;
+        let entry = |tag: u16, place: u32| {
+            [&tag.to_le_bytes()[..], &4_u16.to_le_bytes(), &count.to_le_bytes(), &place.to_le_bytes()].concat()
+        };
+        let mut piled =
+            [b"II*\0\x08\0\0\0\0\0\x0e\0\0\0\x02\0", &entry(0x111, 44)[..], &entry(0x117, 44 + count * 4)].concat();
+        piled.resize(44, 0);
+        piled.extend(44_u32.to_le_bytes().repeat(count as usize));
+        piled.extend((count * 8).to_le_bytes().repeat(count as usize));
+        assert!(without_previews(&piled)[44..].iter().all(|&byte| byte == 0));
+        // it takes a fraction of a second, and took minutes
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]
@@ -1000,6 +1320,101 @@ mod tests {
         assert!(check_size(20_000, 20_000).is_ok());
     }
 
+    /// The kinds of JPG there are, each a picture of this size.
+    fn all_kinds_of_jpg(width: u16, height: u16) -> Vec<(String, Vec<u8>)> {
+        use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+        let profile = ColorProfile::new_display_p3().encode().unwrap();
+        let exif =
+            |turn: u8| [b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0", &[turn, 0, 0, 0, 0, 0, 0, 0][..]].concat();
+        let kinds = [(ColorType::Luma, 1), (ColorType::Rgb, 3), (ColorType::Cmyk, 4), (ColorType::CmykAsYcck, 4)];
+        let mut list = Vec::new();
+        for (index, (kind, channels)) in kinds.into_iter().enumerate() {
+            // soft, as in a photo
+            let wave = |x: usize, y: usize, channel: usize| {
+                let turns = x as f32 / 300.0 * (channel + 1) as f32 + y as f32 / 250.0;
+                (128.0 + 100.0 * turns.sin()) as u8
+            };
+            let pixels: Vec<u8> = (0..height as usize)
+                .flat_map(|y| {
+                    (0..width as usize).flat_map(move |x| (0..channels).map(move |channel| wave(x, y, channel)))
+                })
+                .collect();
+            for turn in 1..=8 {
+                let mut data = Vec::new();
+                let mut encoder = Encoder::new(&mut data, 90);
+                encoder.set_progressive(turn % 2 == 0);
+                encoder.set_sampling_factor(if turn % 3 == 0 { SamplingFactor::F_2_2 } else { SamplingFactor::F_1_1 });
+                encoder.add_exif_metadata(&exif(turn)).unwrap();
+                if turn > 4 {
+                    encoder.add_icc_profile(&profile).unwrap();
+                }
+                encoder.encode(&pixels, width, height, kind).unwrap();
+                list.push((format!("{index}, turn {turn}"), data));
+            }
+        }
+        list
+    }
+
+    #[test]
+    fn a_large_jpg_made_smaller_while_unpacking_looks_the_same() {
+        let name = Path::new("x.jpg");
+        // at 1601 the last column stands for one pixel and not for eight, which moves things by a third of a pixel
+        let even = all_kinds_of_jpg(1600, 160).into_iter().map(|(what, data)| (what, data, 4));
+        for (what, data, most) in
+            even.chain(all_kinds_of_jpg(1601, 163).into_iter().map(|(what, data)| (what, data, 20)))
+        {
+            for rotate in [false, true] {
+                let whole = decode(&data, name, 0, rotate).unwrap().frames.swap_remove(0).0;
+                for side in [80, 140, 320] {
+                    let (small, size) = small_jpeg(&data, name, side, rotate).unwrap();
+                    let usual = shrink(&whole, side);
+                    assert_eq!((size, small.dimensions()), (whole.dimensions(), usual.dimensions()), "{what}, {side}");
+                    let far = small.iter().zip(usual.iter()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                    assert!(far <= most, "{what}, {side}: {far}");
+                }
+            }
+            // one that is damaged is shown or refused as before
+            for part in [2, 3, 5] {
+                let cut = &data[..data.len() / part];
+                let usual = decode(cut, name, 0, true).map(|doc| shrink(&doc.frames[0].0, 140).dimensions());
+                let small = small_jpeg(cut, name, 140, true).map(|small| small.0.dimensions());
+                assert_eq!(small, usual.ok(), "{what}, one part of {part}");
+            }
+        }
+        // small ones stay as they are
+        let data = encode(&[(Arc::new(sample(500, 300)), 0)], "jpg", &SaveOptions::default(), None).unwrap();
+        assert!(small_jpeg(&data, name, 140, true).is_none());
+        assert!(small_jpeg(&data, name, 125, true).is_some());
+        assert!(small_jpeg(&data, Path::new("x.pdf"), 125, true).is_none());
+    }
+
+    #[test]
+    fn the_beginning_of_a_jpg_tells_what_all_of_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        // the content counts, not the name
+        let path = dir.path().join("x.png");
+        for (what, data) in all_kinds_of_jpg(33, 20) {
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(size_in_file(&path), Some((33, 20)), "{what}");
+            for rotate in [false, true] {
+                let (header, doc) = (read_header(&path, rotate).unwrap(), load(&path, 0, rotate).unwrap());
+                let size = doc.frames[0].0.dimensions();
+                assert_eq!((header.size, header.bpp, header.format), (size, doc.bpp, doc.format), "{what}");
+            }
+        }
+        std::fs::write(&path, b"\xff\xd8\xff\xe0\0\x02 nothing").unwrap();
+        assert!(size_in_file(&path).is_none() && read_header(&path, true).is_none());
+    }
+
+    #[test]
+    fn every_turn_is_the_one_of_the_library() {
+        for turn in (1..=8).filter_map(Orientation::from_exif) {
+            let mut usual = DynamicImage::ImageRgba8(sample(41, 33));
+            usual.apply_orientation(turn);
+            assert_eq!(turned(sample(41, 33), turn), usual.into_rgba8(), "{turn:?}");
+        }
+    }
+
     #[test]
     fn a_jpg_turns_without_loss() {
         use crate::ops::Op;
@@ -1041,35 +1456,6 @@ mod tests {
     }
 
     #[test]
-    fn pages_of_a_pdf() {
-        // two pages: a red one, and a wide one that is half blue
-        let parts = [
-            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
-            "<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 144]/Contents 4 0 R>>".into(),
-            "<</Length 25>>stream\n1 0 0 rg 0 0 72 144 re f \nendstream".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
-            "<</Length 25>>stream\n0 0 1 rg 0 0 72  72 re f \nendstream".into(),
-        ];
-        let (mut pdf, mut places) = ("%PDF-1.4\n".to_string(), String::new());
-        for (index, part) in parts.iter().enumerate() {
-            places += &format!("{:010} 00000 n \n", pdf.len());
-            pdf += &format!("{} 0 obj{part}endobj\n", index + 1);
-        }
-        let start = pdf.len();
-        pdf += &format!(
-            "xref\n0 7\n0000000000 65535 f \n{places}trailer<</Size 7/Root 1 0 R>>\nstartxref\n{start}\n%%EOF"
-        );
-        let page = |index| decode(pdf.as_bytes(), Path::new("x.pdf"), index, true).unwrap();
-        let (first, second) = (page(0), page(1));
-        assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
-        assert_eq!(first.frames[0].0[(100, 200)].0, [255, 0, 0, 255]);
-        assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
-        assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
-        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
-    }
-
-    #[test]
     fn damaged_files_are_told() {
         for data in [
             &b""[..],
@@ -1094,5 +1480,97 @@ mod tests {
         let path = path.with_extension("png");
         save(&[(Arc::new(sample(2, 2)), 0)], &path, &SaveOptions::default(), None).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_link_stays_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("photos")).unwrap();
+        let [file, link, gone] = ["photos/a.png", "link.png", "gone.png"].map(|name| dir.path().join(name));
+        std::fs::write(&file, "old").unwrap();
+        // Windows takes a slash in a link for a part of the name
+        let inside = |name| Path::new("photos").join(name);
+        if !crate::tests::link_file(&link, &inside("a.png")) {
+            return;
+        }
+        let picture = [(Arc::new(sample(2, 2)), 0)];
+        save(&picture, &link, &SaveOptions::default(), None).unwrap();
+        assert!(link.is_symlink() && image::image_dimensions(&file).unwrap() == (2, 2));
+        // one that leads nowhere is told and stays too
+        assert!(crate::tests::link_file(&gone, &inside("b.png")));
+        assert!(save(&picture, &gone, &SaveOptions::default(), None).is_err() && gone.is_symlink());
+        assert_eq!(std::fs::read_dir(dir.path().join("photos")).unwrap().count(), 1);
+    }
+
+    /// A file with these objects, the first of which is its catalogue.
+    fn pdf(parts: &[Vec<u8>]) -> Vec<u8> {
+        let (mut pdf, mut places) = (b"%PDF-1.4\n".to_vec(), String::new());
+        for (index, part) in parts.iter().enumerate() {
+            places += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{} 0 obj", index + 1).as_bytes(), part, b"endobj\n"].concat());
+        }
+        let (start, count) = (pdf.len(), parts.len() + 1);
+        pdf.extend(format!("xref\n0 {count}\n0000000000 65535 f \n{places}").as_bytes());
+        pdf.extend(format!("trailer<</Size {count}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF").as_bytes());
+        pdf
+    }
+
+    fn stream(facts: &str, data: &[u8]) -> Vec<u8> {
+        [format!("<<{facts}/Length {}>>stream\n", data.len()).as_bytes(), data, b"\nendstream"].concat()
+    }
+
+    #[test]
+    fn pages_of_a_pdf() {
+        // two pages: a red one, and a wide one that is half blue
+        let pdf = pdf(&[
+            b"<</Type/Catalog/Pages 2 0 R>>".into(),
+            b"<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>".into(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 144]/Contents 4 0 R>>".into(),
+            stream("", b"1 0 0 rg 0 0 72 144 re f"),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
+            stream("", b"0 0 1 rg 0 0 72 72 re f"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let page = |index| decode(&pdf, &path, index, true).unwrap();
+        let (first, second) = (page(0), page(1));
+        assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
+        assert_eq!(first.frames[0].0[(100, 200)].0, [255, 0, 0, 255]);
+        assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
+        assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
+        assert_eq!(all_pages(&first, true).unwrap(), [&first, &second].map(|doc| doc.frames[0].clone()));
+        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
+    }
+
+    #[test]
+    fn harmless_pdf_files_open() {
+        // each of these was taken for a trap once: even bytes that look like packed ones, a huge picture in the list
+        // of all pages that none of them shows, and a large file that is attached
+        let picture = |facts: &str, data: &[u8]| {
+            let kind = "/Type/XObject/Subtype/Image/ColorSpace/DeviceGray/BitsPerComponent 8";
+            stream(&format!("{kind}{facts}"), data)
+        };
+        let small = |gray| picture("/Width 8/Height 8/Filter/FlateDecode", &packed(&mut &[gray; 64][..]));
+        let file = pdf(&[
+            b"<</Type/Catalog/Pages 2 0 R/Names<</EmbeddedFiles<</Names[(m) 9 0 R]>>>>>>".into(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1/Resources 5 0 R>>".into(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Contents 4 0 R>>".into(),
+            stream("", b"q 36 0 0 72 0 0 cm /A Do Q 36 0 0 72 36 0 cm /B Do"),
+            b"<</XObject<</A 6 0 R/B 7 0 R/C 8 0 R>>>>".into(),
+            small(0x12),
+            small(0x32),
+            picture("/Width 60000/Height 60000", b""),
+            b"<</Type/Filespec/F(m)/EF<</F 10 0 R>>>>".into(),
+            stream("/Type/EmbeddedFile/Filter/FlateDecode", &packed(&mut std::io::repeat(b' ').take(600 << 20))),
+        ]);
+        let doc = decode(&file, Path::new("x.pdf"), 0, true).unwrap();
+        assert_eq!([50, 150].map(|x| doc.frames[0].0[(x, 100)].0[0]), [0x12, 0x32]);
+    }
+
+    fn packed(data: &mut dyn Read) -> Vec<u8> {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::copy(data, &mut encoder).unwrap();
+        encoder.finish().unwrap()
     }
 }

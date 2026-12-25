@@ -3460,6 +3460,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "fast_image_resize",
+ "flate2",
  "gif",
  "hayro",
  "image",
@@ -3480,6 +3481,7 @@ dependencies = [
  "windows-core",
  "windows-sys 0.101.0",
  "winresource",
+ "zune-jpeg",
 ]
 
 [[package]]

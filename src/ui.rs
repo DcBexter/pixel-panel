@@ -1,11 +1,16 @@
 //! The window around the picture: menus, toolbar, status bar.
 use crate::batch::{FileFacts, fill_pattern};
 use crate::conf::{Conf, Fit, Look, Sort};
+use crate::dialogs::Dialog;
 use crate::img::JpegTurn;
+use crate::keys::label;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, FocusDirection, FontId, Id, Key, LayerId, Layout, Modifiers, Order, RichText, Vec2,
+    pos2, vec2,
+};
 use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -54,9 +59,74 @@ pub fn choose_look(ctx: &egui::Context, look: Look) {
     });
 }
 
-/// The button Enter presses.
+/// The button Enter presses. It takes the focus whenever nothing else has it, so what Enter does can be seen.
 pub fn main_button(ui: &mut egui::Ui, text: &str) -> bool {
-    look::main_button(ui, text).clicked()
+    let response = look::main_button(ui, text);
+    let (ctx, layer) = (ui.ctx(), ui.layer_id());
+    let free = ctx.memory(|memory| memory.focused().is_none() && memory.allows_interaction(layer));
+    if !free || ctx.any_popup_open() {
+        return response.clicked();
+    }
+    response.request_focus();
+    // Enter in a field of one line gives up its focus; taken out, it does not also close the message this may lead to
+    response.clicked() || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+}
+
+/// The keyboard stays in a window: Tab goes round in it, and an arrow key does not lead out. `last` had the focus before.
+fn keep_focus_inside(ctx: &egui::Context, layer: LayerId, last: &mut Option<Id>) {
+    // a message or a job stands in front of it
+    if !ctx.memory(|memory| memory.allows_interaction(layer)) {
+        return;
+    }
+    let inside: Vec<Id> = ctx.viewport(|viewport| {
+        let widgets = viewport.prev_pass.widgets.get_layer(layer);
+        widgets.filter(|widget| widget.enabled && widget.sense.is_focusable()).map(|widget| widget.id).collect()
+    });
+    let (Some(&first), Some(&end), false) = (inside.first(), inside.last(), egui::Popup::is_any_open(ctx)) else {
+        return;
+    };
+    let tab = |modifiers| ctx.input(|input| input.key_pressed(Key::Tab) && input.modifiers == modifiers);
+    let (next, previous) = (tab(Modifiers::NONE), tab(Modifiers::SHIFT));
+    ctx.memory_mut(|memory| {
+        if memory.focused().is_some_and(|id| !inside.contains(&id)) {
+            match last.filter(|id| inside.contains(id)) {
+                Some(id) => memory.request_focus(id),
+                None => memory.stop_text_input(),
+            }
+        }
+        let now = memory.focused();
+        if next && now.is_none_or(|id| id == end) {
+            memory.stop_text_input();
+            // as if it was the first one behind the last
+            memory.interested_in_focus(first, layer);
+        } else if previous && now.is_none_or(|id| id == first) {
+            memory.request_focus(end);
+            memory.move_focus(FocusDirection::None);
+        }
+        *last = memory.focused();
+    });
+}
+
+pub fn dialog_id(dialog: &dyn Dialog) -> Id {
+    Id::unique(("dialog", dialog.title()))
+}
+
+/// The width of a small window in the middle, less when the program has less.
+fn message_width(ctx: &egui::Context, usual: f32) -> f32 {
+    usual.min(ctx.content_rect().width() - 2.0 * (look::sizes(ctx).dialog + step::S))
+}
+
+/// egui does not scroll to what Tab has just reached. To be called at the end of what scrolls.
+fn scroll_to_focus(ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let (id, moved) = ctx.memory(|memory| (memory.focused(), memory.focused_via() != Some(FocusDirection::None)));
+    if let Some(id) = id.filter(|id| moved && ctx.viewport(|viewport| viewport.this_pass.widgets.contains(*id)))
+        && let Some(response) = ctx.read_response(id)
+        && response.layer_id == ui.layer_id()
+        && response.gained_focus()
+    {
+        ui.scroll_to_rect(response.rect, None);
+    }
 }
 
 pub fn button(ui: &mut egui::Ui, text: &str) -> bool {
@@ -98,7 +168,7 @@ fn menu(ui: &mut egui::Ui, name: &str, content: impl FnOnce(&mut egui::Ui)) {
 /// What the zoom box offers.
 const ZOOMS: &[f32] = &[10.0, 25.0, 33.0, 50.0, 66.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 500.0];
 
-const FITS: &[(Fit, &str)] = &[
+pub const FITS: &[(Fit, &str)] = &[
     (Fit::Window, mark("Fit to window")),
     (Fit::OnlyBig, mark("Fit only large pictures")),
     (Fit::Width, mark("Fit to width")),
@@ -119,22 +189,13 @@ const RATIOS: &[(u32, u32)] = &[(1, 1), (3, 2), (4, 3), (16, 9), (16, 10), (21, 
 
 impl App {
     pub fn draw(&mut self, ui: &mut egui::Ui) {
+        if self.message.is_some() {
+            keep_focus_inside(ui.ctx(), LayerId::new(Order::Foreground, Id::unique("message")), &mut self.last_focus);
+        } else if let Some(dialog) = &self.dialog {
+            keep_focus_inside(ui.ctx(), LayerId::new(Order::Middle, dialog_id(&**dialog)), &mut self.last_focus);
+        }
         if !self.fullscreen {
-            if self.conf.menu_bar {
-                let frame =
-                    egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(step::XS as i8, 0));
-                egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
-            }
-            if self.conf.toolbar {
-                let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(step::XS as i8));
-                egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
-            }
-            if self.paint.is_some() && !self.in_thumbs {
-                egui::Panel::top("paint").show(ui, |ui| self.paint_bar(ui));
-            }
-            if self.conf.status_bar {
-                egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
-            }
+            self.bars(ui);
         }
         if self.player.is_some() && !self.in_thumbs && !self.fullscreen {
             egui::Panel::bottom("media").show(ui, |ui| self.media_bar(ui));
@@ -148,6 +209,25 @@ impl App {
             });
         }
         self.overlays();
+    }
+
+    /// The menu, toolbar, paint bar and status bar around the picture.
+    fn bars(&mut self, ui: &mut egui::Ui) {
+        if self.conf.menu_bar {
+            let frame =
+                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(step::XS as i8, 0));
+            egui::Panel::top("menu").frame(frame).show(ui, |ui| self.menu_bar(ui));
+        }
+        if self.conf.toolbar {
+            let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::same(step::XS as i8));
+            egui::Panel::top("toolbar").frame(frame).show(ui, |ui| self.toolbar(ui));
+        }
+        if self.paint.is_some() && !self.in_thumbs {
+            egui::Panel::top("paint").show(ui, |ui| self.paint_bar(ui));
+        }
+        if self.conf.status_bar {
+            egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
+        }
     }
 
     fn overlays(&mut self) {
@@ -177,7 +257,7 @@ impl App {
         if let Some(job) = self.job.as_ref().filter(|job| job.since.elapsed() > Duration::from_millis(250)) {
             let mut stop = false;
             egui::Modal::new(egui::Id::unique("job")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
-                ui.set_width(300.0);
+                ui.set_width(message_width(ctx, 300.0));
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label(&job.title);
@@ -199,7 +279,8 @@ impl App {
         }
     }
 
-    /// The open dialog, in a window of its own; it closes when it says so, or with Escape.
+    /// The open dialog, in a window of its own; it closes when it says so, or with Escape. Its buttons stay in sight
+    /// while the rest scrolls.
     fn dialog_window(&mut self, ctx: &egui::Context) {
         if let Some(mut dialog) = self.dialog.take() {
             let mut open = true;
@@ -210,7 +291,7 @@ impl App {
             let max_size = vec2((place.width() - 40.0).max(200.0), (place.height() - 90.0).max(120.0));
             egui::Window::new(RichText::new(&title).font(look::bold(16.0))) // look: beside the cross
                 .frame(egui::Frame::window(&ctx.global_style()).inner_margin(step::M))
-                .id(egui::Id::unique(("dialog", &title)))
+                .id(dialog_id(&*dialog))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -219,7 +300,19 @@ impl App {
                 .default_height(max_size.y)
                 .show(ctx, |ui| {
                     ui.set_width(dialog.width().min(max_size.x));
-                    egui::ScrollArea::vertical().max_height(max_size.y).show(ui, |ui| stay = dialog.show(self, ui));
+                    // as high as they were in the last frame: they take a second line in a narrow window
+                    let row = ui.scope_id().with("buttons");
+                    let height = ui.data(|data| data.get_temp(row)).unwrap_or(look::sizes(ctx).height + step::L);
+                    egui::ScrollArea::vertical().max_height(max_size.y - height).show(ui, |ui| {
+                        dialog.show(self, ui);
+                        scroll_to_focus(ui);
+                    });
+                    let buttons = ui.scope(|ui| {
+                        ui.add_space(step::S);
+                        ui.horizontal_wrapped(|ui| stay = dialog.buttons(self, ui));
+                    });
+                    let height = buttons.response.rect.height() + ui.spacing().item_spacing.y;
+                    ui.data_mut(|data| data.insert_temp(row, height));
                 });
             let escape_pressed =
                 self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
@@ -243,16 +336,17 @@ impl App {
         }
     }
 
-    /// The message of an error or of a finished job, closed with OK or Enter.
+    /// The message of an error or of a finished job.
     fn message_box(&mut self, ctx: &egui::Context) {
         if let Some((title, text)) = self.message.clone() {
-            let mut close = ctx.input(|input| input.key_pressed(Key::Enter));
+            let mut close = false;
+            let height = (ctx.content_rect().height() - 150.0).clamp(60.0, 300.0);
             let response =
                 egui::Modal::new(egui::Id::unique("message")).frame(look::dialog_frame(ctx)).show(ctx, |ui| {
-                    ui.set_width(400.0);
+                    ui.set_width(message_width(ctx, 400.0));
                     ui.heading(title);
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| ui.label(text));
-                    look::buttons(ui, |ui| close |= main_button(ui, tr("OK")));
+                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| ui.label(text));
+                    look::buttons(ui, |ui| close = main_button(ui, tr("OK")));
                 });
             if close || response.should_close() {
                 self.message = None;
@@ -261,6 +355,16 @@ impl App {
     }
 
     // ---- menus ----
+
+    /// A command under the name it has in the list of the keys.
+    pub fn entry(&mut self, ui: &mut egui::Ui, command: Command) {
+        self.item(ui, label(command), command);
+    }
+
+    /// The same with a check mark while `on`.
+    fn switch(&mut self, ui: &mut egui::Ui, command: Command, on: bool) {
+        self.item_on(ui, label(command), command, Some(on));
+    }
 
     fn item(&mut self, ui: &mut egui::Ui, text: &str, command: Command) {
         self.item_on(ui, text, command, None);
@@ -277,7 +381,7 @@ impl App {
                 ui.add(if let Some(shortcut) = shortcut { button.shortcut_text(shortcut) } else { button })
             }
         };
-        if ui.add_enabled_ui(self.allowed(command), entry).inner.clicked() {
+        if with_spoken_name(ui.add_enabled_ui(self.allowed(command), entry).inner, text).clicked() {
             ui.close();
             self.run(command);
         }
@@ -292,12 +396,12 @@ impl App {
             menu(ui, tr("View"), |ui| self.menu_view(ui));
             menu(ui, tr("Help"), |ui| {
                 ui.set_min_width(200.0);
-                self.item(ui, tr("Keys and mouse"), Command::Help);
-                self.item(ui, tr("Command line"), Command::CommandLine);
+                self.entry(ui, Command::Help);
+                self.entry(ui, Command::CommandLine);
                 ui.separator();
-                self.item(ui, tr("Look for updates"), Command::Update);
-                self.item(ui, tr("What is new?"), Command::WhatsNew);
-                self.item(ui, tr("About Pixel Panel"), Command::About);
+                self.entry(ui, Command::Update);
+                self.entry(ui, Command::WhatsNew);
+                self.entry(ui, Command::About);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
         });
@@ -335,8 +439,8 @@ impl App {
 
     fn menu_file(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(290.0);
-        self.item(ui, tr("Open …"), Command::Open);
-        self.item(ui, tr("Reopen"), Command::Reopen);
+        self.entry(ui, Command::Open);
+        self.entry(ui, Command::Reopen);
         ui.add_enabled_ui(!self.conf.recent_files.is_empty(), |ui| {
             look::menu_button(ui, tr("Recent files"), |ui| self.recent(ui, false))
         });
@@ -344,43 +448,43 @@ impl App {
             look::menu_button(ui, tr("Recent folders"), |ui| self.recent(ui, true))
         });
         ui.separator();
-        self.item(ui, tr("Thumbnails"), Command::Thumbs);
-        self.item(ui, tr("Slideshow …"), Command::Slideshow);
-        self.item(ui, tr("Slideshow with this list"), Command::SlideshowNow);
-        self.item(ui, tr("Convert or rename many …"), Command::Batch);
-        self.item(ui, tr("Search files …"), Command::Search);
-        self.item(ui, tr("Scan …"), Command::Scan);
+        self.entry(ui, Command::Thumbs);
+        self.entry(ui, Command::Slideshow);
+        self.entry(ui, Command::SlideshowNow);
+        self.entry(ui, Command::Batch);
+        self.entry(ui, Command::Search);
+        self.entry(ui, Command::Scan);
         ui.separator();
-        self.item(ui, tr("Rename …"), Command::Rename);
-        self.item(ui, tr("Move to folder …"), Command::MoveTo);
-        self.item(ui, tr("Copy to folder …"), Command::CopyTo);
-        self.item(ui, tr("Delete"), Command::Delete);
-        self.item(ui, tr("Show in folder"), Command::ShowInFolder);
+        self.entry(ui, Command::Rename);
+        self.entry(ui, Command::MoveTo);
+        self.entry(ui, Command::CopyTo);
+        self.entry(ui, Command::Delete);
+        self.entry(ui, Command::ShowInFolder);
         ui.separator();
-        self.item(ui, tr("Save"), Command::Save);
-        self.item(ui, tr("Save as …"), Command::SaveAs);
-        self.item(ui, tr("Print …"), Command::Print);
+        self.entry(ui, Command::Save);
+        self.entry(ui, Command::SaveAs);
+        self.entry(ui, Command::Print);
         look::menu_button(ui, tr("Set as wallpaper"), |ui| {
             ui.set_min_width(220.0);
-            self.item(ui, tr("Centred"), Command::Wall(WallpaperMode::Center));
-            self.item(ui, tr("Tiled"), Command::Wall(WallpaperMode::Tile));
-            self.item(ui, tr("Stretched"), Command::Wall(WallpaperMode::Stretch));
-            self.item(ui, tr("Whole picture"), Command::Wall(WallpaperMode::Fit));
-            self.item(ui, tr("Fill the screen"), Command::Wall(WallpaperMode::Fill));
+            self.entry(ui, Command::Wall(WallpaperMode::Center));
+            self.entry(ui, Command::Wall(WallpaperMode::Tile));
+            self.entry(ui, Command::Wall(WallpaperMode::Stretch));
+            self.entry(ui, Command::Wall(WallpaperMode::Fit));
+            self.entry(ui, Command::Wall(WallpaperMode::Fill));
             ui.separator();
-            self.item(ui, tr("The one before"), Command::Wall(WallpaperMode::Previous));
+            self.entry(ui, Command::Wall(WallpaperMode::Previous));
         });
         ui.separator();
-        self.item(ui, tr("Exit"), Command::Exit);
+        self.entry(ui, Command::Exit);
     }
 
     fn menu_edit(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
-        self.item(ui, tr("Undo"), Command::Undo);
-        self.item(ui, tr("Redo"), Command::Redo);
+        self.entry(ui, Command::Undo);
+        self.entry(ui, Command::Redo);
         ui.separator();
-        self.item(ui, tr("Select all"), Command::SelectAll);
-        self.item(ui, tr("Selection by numbers …"), Command::CustomSelection);
+        self.entry(ui, Command::SelectAll);
+        self.entry(ui, Command::CustomSelection);
         ui.add_enabled_ui(!self.frames.is_empty(), |ui| {
             look::menu_button(ui, tr("Largest selection with ratio"), |ui| {
                 for &(width, height) in RATIOS {
@@ -389,49 +493,49 @@ impl App {
             })
         });
         ui.separator();
-        self.item(ui, tr("Crop to selection"), Command::Crop);
-        self.item(ui, tr("Cut selection"), Command::Cut);
-        self.item(ui, tr("Crop borders by itself"), Command::Trim);
+        self.entry(ui, Command::Crop);
+        self.entry(ui, Command::Cut);
+        self.entry(ui, Command::Trim);
         ui.separator();
-        self.item(ui, tr("Insert text …"), Command::InsertText);
-        self.item(ui, tr("Insert picture …"), Command::InsertPicture);
-        self.item_on(ui, tr("Draw"), Command::Paint, Some(self.paint.is_some()));
+        self.entry(ui, Command::InsertText);
+        self.entry(ui, Command::InsertPicture);
+        self.switch(ui, Command::Paint, self.paint.is_some());
         ui.separator();
-        self.item(ui, tr("Copy"), Command::Copy);
-        self.item(ui, tr("Copy file name"), Command::CopyPath);
-        self.item(ui, tr("Paste"), Command::Paste);
-        self.item(ui, tr("Close picture"), Command::Clear);
+        self.entry(ui, Command::Copy);
+        self.entry(ui, Command::CopyPath);
+        self.entry(ui, Command::Paste);
+        self.entry(ui, Command::Clear);
     }
 
     fn menu_image(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(270.0);
         let open = !self.frames.is_empty() && !self.in_thumbs;
-        self.item(ui, tr("Information …"), Command::Info);
-        self.item(ui, tr("Histogram …"), Command::Histogram);
+        self.entry(ui, Command::Info);
+        self.entry(ui, Command::Histogram);
         ui.separator();
-        self.item(ui, tr("New picture …"), Command::New);
-        self.item(ui, tr("Join pictures …"), Command::Panorama);
+        self.entry(ui, Command::New);
+        self.entry(ui, Command::Panorama);
         ui.separator();
-        self.item(ui, tr("Rotate left"), Command::Left);
-        self.item(ui, tr("Rotate right"), Command::Right);
-        self.item(ui, tr("Rotate by angle …"), Command::Turn);
-        self.item(ui, tr("Flip vertically"), Command::FlipV);
-        self.item(ui, tr("Flip horizontally"), Command::FlipH);
+        self.entry(ui, Command::Left);
+        self.entry(ui, Command::Right);
+        self.entry(ui, Command::Turn);
+        self.entry(ui, Command::FlipV);
+        self.entry(ui, Command::FlipH);
         look::menu_button(ui, tr("Turn the JPG file without loss"), |ui| {
             ui.set_min_width(220.0);
-            self.item(ui, tr("Rotate left"), Command::Lossless(JpegTurn::Left));
-            self.item(ui, tr("Rotate right"), Command::Lossless(JpegTurn::Right));
-            self.item(ui, "180°", Command::Lossless(JpegTurn::Half));
-            self.item(ui, tr("Flip vertically"), Command::Lossless(JpegTurn::FlipV));
-            self.item(ui, tr("Flip horizontally"), Command::Lossless(JpegTurn::FlipH));
+            self.entry(ui, Command::Lossless(JpegTurn::Left));
+            self.entry(ui, Command::Lossless(JpegTurn::Right));
+            self.entry(ui, Command::Lossless(JpegTurn::Half));
+            self.entry(ui, Command::Lossless(JpegTurn::FlipV));
+            self.entry(ui, Command::Lossless(JpegTurn::FlipH));
         });
         ui.separator();
-        self.item(ui, tr("Resize …"), Command::Resize);
-        self.item(ui, tr("Canvas size …"), Command::Canvas);
-        self.item(ui, tr("Add frame …"), Command::Frame);
+        self.entry(ui, Command::Resize);
+        self.entry(ui, Command::Canvas);
+        self.entry(ui, Command::Frame);
         ui.separator();
-        self.item(ui, tr("Fewer colours …"), Command::Depth);
-        self.item(ui, tr("Greyscale"), Command::Gray);
+        self.entry(ui, Command::Depth);
+        self.entry(ui, Command::Gray);
         ui.add_enabled_ui(open, |ui| {
             look::menu_button(ui, tr("Negative"), |ui| {
                 self.item(ui, tr("All channels"), Command::Negative(None));
@@ -453,20 +557,20 @@ impl App {
                 self.item(ui, tr("Transparency"), Command::Channel(3));
             });
         });
-        self.item(ui, tr("Replace colour …"), Command::Replace);
+        self.entry(ui, Command::Replace);
         ui.separator();
-        self.item(ui, tr("Adjust colours …"), Command::Colors);
-        self.item(ui, tr("Adjust by itself"), Command::Auto);
-        self.item(ui, tr("Sharpen"), Command::Sharpen);
-        self.item(ui, tr("Remove red eyes in selection"), Command::RedEye);
-        self.item(ui, tr("Effects …"), Command::Effects);
+        self.entry(ui, Command::Colors);
+        self.entry(ui, Command::Auto);
+        self.entry(ui, Command::Sharpen);
+        self.entry(ui, Command::RedEye);
+        self.entry(ui, Command::Effects);
     }
 
     fn menu_options(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
-        self.item(ui, tr("Settings …"), Command::Settings);
-        self.item(ui, tr("Open file types with Pixel Panel …"), Command::Types);
-        self.item(ui, tr("Plugins …"), Command::Plugins);
+        self.entry(ui, Command::Settings);
+        self.entry(ui, Command::Types);
+        self.entry(ui, Command::Plugins);
         look::menu_button(ui, format!("{}  {}", icon::TRANSLATE, tr("Language")), |ui| {
             let now = self.conf.language();
             for (code, name) in crate::lang::available() {
@@ -478,33 +582,33 @@ impl App {
             }
         });
         ui.separator();
-        self.item(ui, tr("Take a screenshot …"), Command::Capture);
-        self.item(ui, tr("Recognize text"), Command::Ocr);
-        self.item(ui, tr("Show the bytes of the file …"), Command::Hex);
+        self.entry(ui, Command::Capture);
+        self.entry(ui, Command::Ocr);
+        self.entry(ui, Command::Hex);
     }
 
     fn menu_view(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(280.0);
-        self.item_on(ui, tr("Status bar"), Command::Status, Some(self.conf.status_bar));
-        self.item_on(ui, tr("Toolbar"), Command::Toolbar, Some(self.conf.toolbar));
-        self.item_on(ui, tr("Menu bar"), Command::Menu, Some(self.conf.menu_bar));
+        self.switch(ui, Command::Status, self.conf.status_bar);
+        self.switch(ui, Command::Toolbar, self.conf.toolbar);
+        self.switch(ui, Command::Menu, self.conf.menu_bar);
         ui.separator();
-        for (fit, name) in FITS {
-            self.item_on(ui, tr(name), Command::Fit(*fit), Some(self.conf.fit == *fit));
+        for (fit, _) in FITS {
+            self.switch(ui, Command::Fit(*fit), self.conf.fit == *fit);
         }
         ui.separator();
-        self.item_on(ui, tr("Full screen"), Command::Fullscreen, Some(self.fullscreen));
-        self.item(ui, tr("Zoom in"), Command::ZoomIn);
-        self.item(ui, tr("Zoom out"), Command::ZoomOut);
-        self.item(ui, tr("100 %"), Command::Original);
-        self.item_on(ui, tr("Keep the zoom for the next picture"), Command::LockZoom, Some(self.conf.zoom_lock));
-        self.item_on(ui, tr("Show transparency as squares"), Command::Checkers, Some(self.conf.checkers));
+        self.switch(ui, Command::Fullscreen, self.fullscreen);
+        self.entry(ui, Command::ZoomIn);
+        self.entry(ui, Command::ZoomOut);
+        self.entry(ui, Command::Original);
+        self.switch(ui, Command::LockZoom, self.conf.zoom_lock);
+        self.switch(ui, Command::Checkers, self.conf.checkers);
         ui.separator();
-        self.item(ui, tr("Next file"), Command::Next);
-        self.item(ui, tr("Previous file"), Command::Previous);
-        self.item(ui, tr("First file"), Command::First);
-        self.item(ui, tr("Last file"), Command::Last);
-        self.item(ui, tr("Random file"), Command::Random);
+        self.entry(ui, Command::Next);
+        self.entry(ui, Command::Previous);
+        self.entry(ui, Command::First);
+        self.entry(ui, Command::Last);
+        self.entry(ui, Command::Random);
         look::menu_button(ui, tr("Sort files by"), |ui| {
             for (sort, name) in SORTS {
                 self.item_on(ui, tr(name), Command::Sort(*sort), Some(self.conf.sort == *sort));
@@ -512,40 +616,40 @@ impl App {
             ui.separator();
             self.item_on(ui, tr("Descending"), Command::SortDown, Some(self.conf.sort_descending));
         });
-        self.item_on(ui, tr("Browse by itself"), Command::AutoView, Some(self.slideshow.is_some()));
+        self.switch(ui, Command::AutoView, self.slideshow.is_some());
         look::menu_button(ui, tr("Pages and frames"), |ui| {
             ui.set_min_width(230.0);
-            self.item(ui, tr("Next page"), Command::NextPage);
-            self.item(ui, tr("Previous page"), Command::PreviousPage);
-            self.item(ui, tr("First page"), Command::FirstPage);
-            self.item(ui, tr("Last page"), Command::LastPage);
+            self.entry(ui, Command::NextPage);
+            self.entry(ui, Command::PreviousPage);
+            self.entry(ui, Command::FirstPage);
+            self.entry(ui, Command::LastPage);
             ui.separator();
-            self.item(ui, tr("Stop or go on with the animation"), Command::Play);
-            self.item(ui, tr("Save all as single files …"), Command::Extract);
+            self.entry(ui, Command::Play);
+            self.entry(ui, Command::Extract);
         });
         ui.separator();
-        self.item(ui, tr("Refresh"), Command::Refresh);
-        self.item(ui, tr("Minimize"), Command::Minimize);
+        self.entry(ui, Command::Refresh);
+        self.entry(ui, Command::Minimize);
     }
 
     pub fn canvas_menu(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(230.0);
         if self.selection.is_some() {
-            self.item(ui, tr("Crop to selection"), Command::Crop);
-            self.item(ui, tr("Cut selection"), Command::Cut);
+            self.entry(ui, Command::Crop);
+            self.entry(ui, Command::Cut);
         }
-        self.item(ui, tr("Copy"), Command::Copy);
-        self.item(ui, tr("Paste"), Command::Paste);
+        self.entry(ui, Command::Copy);
+        self.entry(ui, Command::Paste);
         ui.separator();
-        self.item(ui, tr("Rotate left"), Command::Left);
-        self.item(ui, tr("Rotate right"), Command::Right);
-        self.item(ui, tr("Resize …"), Command::Resize);
-        self.item(ui, tr("Adjust colours …"), Command::Colors);
+        self.entry(ui, Command::Left);
+        self.entry(ui, Command::Right);
+        self.entry(ui, Command::Resize);
+        self.entry(ui, Command::Colors);
         ui.separator();
-        self.item(ui, tr("Full screen"), Command::Fullscreen);
-        self.item(ui, tr("Information …"), Command::Info);
-        self.item(ui, tr("Show in folder"), Command::ShowInFolder);
-        self.item(ui, tr("Save as …"), Command::SaveAs);
+        self.entry(ui, Command::Fullscreen);
+        self.entry(ui, Command::Info);
+        self.entry(ui, Command::ShowInFolder);
+        self.entry(ui, Command::SaveAs);
     }
 
     // ---- bars ----
@@ -570,30 +674,37 @@ impl App {
         }
     }
 
+    /// The toolbar takes more lines in a narrow window, but in a low one the picture needs the room: there it scrolls.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().button_padding = Vec2::splat(step::XS);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
-            self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
-            self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
-            self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
-            self.tool(ui, icon::PRINTER, tr("Print …"), Command::Print);
-            self.tool(ui, icon::TRASH, tr("Delete file"), Command::Delete);
-            self.tool(ui, icon::SCISSORS, tr("Cut selection"), Command::Cut);
-            self.tool(ui, icon::COPY, tr("Copy"), Command::Copy);
-            self.tool(ui, icon::CLIPBOARD_TEXT, tr("Paste"), Command::Paste);
-            self.tool(ui, icon::ARROW_U_UP_LEFT, tr("Undo"), Command::Undo);
-            self.tool(ui, icon::INFO, tr("Image information"), Command::Info);
-            self.zoom_box(ui);
-            self.tool(ui, icon::MAGNIFYING_GLASS_PLUS, tr("Zoom in"), Command::ZoomIn);
-            self.tool(ui, icon::MAGNIFYING_GLASS_MINUS, tr("Zoom out"), Command::ZoomOut);
-            self.tool(ui, icon::ARROW_LEFT, tr("Previous file of the folder or list"), Command::Previous);
-            self.tool(ui, icon::ARROW_RIGHT, tr("Next file of the folder or list"), Command::Next);
-            self.tool(ui, icon::ARROW_UP, tr("Previous page"), Command::PreviousPage);
-            self.tool(ui, icon::ARROW_DOWN, tr("Next page"), Command::NextPage);
-            self.tool(ui, icon::GEAR, tr("Properties/Settings"), Command::Settings);
-            self.tool(ui, icon::QUESTION, tr("About Pixel Panel"), Command::About);
-        });
+        if ui.ctx().content_rect().height() >= 300.0 {
+            ui.horizontal_wrapped(|ui| self.tools(ui));
+        } else {
+            egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| self.tools(ui)));
+        }
+    }
+
+    fn tools(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
+        self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
+        self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
+        self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
+        self.tool(ui, icon::PRINTER, tr("Print …"), Command::Print);
+        self.tool(ui, icon::TRASH, tr("Delete file"), Command::Delete);
+        self.tool(ui, icon::SCISSORS, tr("Cut selection"), Command::Cut);
+        self.tool(ui, icon::COPY, tr("Copy"), Command::Copy);
+        self.tool(ui, icon::CLIPBOARD_TEXT, tr("Paste"), Command::Paste);
+        self.tool(ui, icon::ARROW_U_UP_LEFT, tr("Undo"), Command::Undo);
+        self.tool(ui, icon::INFO, tr("Image information"), Command::Info);
+        self.zoom_box(ui);
+        self.tool(ui, icon::MAGNIFYING_GLASS_PLUS, tr("Zoom in"), Command::ZoomIn);
+        self.tool(ui, icon::MAGNIFYING_GLASS_MINUS, tr("Zoom out"), Command::ZoomOut);
+        self.tool(ui, icon::ARROW_LEFT, tr("Previous file of the folder or list"), Command::Previous);
+        self.tool(ui, icon::ARROW_RIGHT, tr("Next file of the folder or list"), Command::Next);
+        self.tool(ui, icon::ARROW_UP, tr("Previous page"), Command::PreviousPage);
+        self.tool(ui, icon::ARROW_DOWN, tr("Next page"), Command::NextPage);
+        self.tool(ui, icon::GEAR, tr("Properties/Settings"), Command::Settings);
+        self.tool(ui, icon::QUESTION, tr("About Pixel Panel"), Command::About);
     }
 
     fn zoom_box(&mut self, ui: &mut egui::Ui) {
@@ -643,7 +754,7 @@ impl App {
                 if index > 0 {
                     ui.separator();
                 }
-                ui.label(part);
+                ui.add(egui::Label::new(part).truncate());
             }
             let (Some(picture), false) = (self.image(), self.in_thumbs) else { return };
             let right = self.selection_text(picture);
@@ -686,8 +797,7 @@ impl App {
             }
             parts
         } else if let Some(player) = &self.player {
-            let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
-            vec![file_name(&player.path), self.place(), crate::batch::file_size(size)]
+            vec![file_name(&player.path), self.place(), crate::batch::file_size(player.bytes)]
         } else if self.loading() {
             // a quick load shows a blank line of text; "No file is open" would only flicker
             vec![" ".into()]
@@ -726,14 +836,15 @@ impl App {
             text = format!("{}  {text}", icon::PAUSE);
         }
         let top_left = self.view.area.left_top() + vec2(12.0, 10.0);
-        let font = FontId::proportional(15.0);
+        // look: on the picture
+        let (green, black) = (Color32::from_rgb(120, 230, 120), Color32::from_black_alpha(200));
+        // a long name goes on in the next line
+        let galley = ui.painter().layout(text, FontId::proportional(15.0), green, self.view.area.width() - 24.0);
         // readable on bright and dark pictures
         for offset in [vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0)] {
-            // look: on the picture
-            ui.painter().text(top_left + offset, Align2::LEFT_TOP, &text, font.clone(), Color32::from_black_alpha(200));
+            ui.painter().galley_with_override_text_color(top_left + offset, galley.clone(), black);
         }
-        // look: on the picture
-        ui.painter().text(top_left, Align2::LEFT_TOP, &text, font, Color32::from_rgb(120, 230, 120));
+        ui.painter().galley(top_left, galley, green);
     }
 }
 

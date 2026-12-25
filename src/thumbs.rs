@@ -5,7 +5,8 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use rust_bausteine::look::{self, icon, slider, step};
-use std::collections::{BTreeSet, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -41,7 +42,7 @@ struct Wanted {
     side: u32,
     rotate: bool,
     /// in the hands of a thread, or finished and not taken in yet
-    busy: std::collections::HashSet<PathBuf>,
+    busy: HashSet<PathBuf>,
     stop: bool,
 }
 
@@ -84,28 +85,48 @@ pub struct Thumbs {
     textures: HashMap<PathBuf, Thumb>,
     side: u32,
     workers: Option<Workers>,
-    subfolders: HashMap<PathBuf, Vec<PathBuf>>,
+    subfolders: HashMap<PathBuf, Subfolders>,
     columns: usize,
     reload: bool,
     /// the folder listing on its way
     listing: Option<Receiver<Vec<PathBuf>>>,
+    /// the size of the one file the status bar tells about, looked up once and not with every frame
+    told_size: RefCell<Option<(PathBuf, u64)>>,
     scroll_to_cursor: bool,
     /// the folder shown comes into sight in the tree
     scroll_to_folder: bool,
     open_requested: bool,
 }
 
-fn subfolders(dir: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
+/// The folders inside one of the tree, read on a thread: a network folder takes long.
+#[derive(Default)]
+struct Subfolders {
+    /// true: the system hides it
+    list: Vec<(PathBuf, bool)>,
+    /// to be read again; the list from before stays in sight meanwhile
+    old: bool,
+    coming: Option<Receiver<Vec<(PathBuf, bool)>>>,
+}
+
+/// How a line of the tree came out the last time it was drawn.
+#[derive(Clone, Copy)]
+struct FolderLine {
+    scale: f32,
+    size: Vec2,
+    widgets: [egui::Id; 2],
+}
+
+/// The folders in this one, and whether the system hides them.
+fn subfolders(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         // the listing knows the type already; only a link has to be looked at
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir()))
-        .filter(|entry| !hidden(entry))
-        .map(|entry| entry.path())
+        .map(|entry| (entry.path(), hidden(&entry)))
         .collect();
-    folders.sort_by(|a, b| compare_natural(&ui::file_name(a), &ui::file_name(b)));
+    folders.sort_by(|(a, _), (b, _)| compare_natural(&ui::file_name(a), &ui::file_name(b)));
     folders
 }
 
@@ -135,7 +156,25 @@ impl Thumbs {
 
     pub fn refresh(&mut self) {
         self.reload = true;
-        self.subfolders.clear();
+        self.subfolders.values_mut().for_each(|inside| inside.old = true);
+    }
+
+    /// The folders to show in this one: a hidden one only on the way to the folder that is open.
+    fn subfolders(&mut self, ctx: &egui::Context, dir: &Path) -> Vec<PathBuf> {
+        let mut wait = Duration::ZERO;
+        let inside = self.subfolders.entry(dir.to_path_buf()).or_insert_with(|| {
+            wait = SHORT_WAIT;
+            Subfolders { old: true, ..Default::default() }
+        });
+        if std::mem::take(&mut inside.old) {
+            let dir = dir.to_path_buf();
+            inside.coming = Some(crate::in_back(ctx, move || subfolders(&dir)));
+        }
+        if let Some(list) = inside.coming.as_ref().and_then(|rx| rx.recv_timeout(wait).ok()) {
+            (inside.list, inside.coming) = (list, None);
+        }
+        let shown = inside.list.iter().filter(|(folder, hidden)| !hidden || self.folder.starts_with(folder));
+        shown.map(|(folder, _)| folder.clone()).collect()
     }
 
     /// Files are gone or have another name: seen at once, before the folder is listed again.
@@ -143,6 +182,7 @@ impl Thumbs {
         for (old_path, new_path) in renamed {
             self.files.iter_mut().filter(|file| *file == old_path).for_each(|file| *file = new_path.clone());
         }
+        let gone: HashSet<&PathBuf> = gone.iter().collect();
         let left = self.files.iter().filter(|file| !gone.contains(file)).cloned().collect();
         self.set_files(left);
         self.refresh();
@@ -161,6 +201,7 @@ impl Thumbs {
             self.picked.insert(self.cursor);
         }
         self.files = files;
+        self.told_size.take();
     }
 
     /// Takes in the folder listing once the background has read it, which may take a moment.
@@ -194,7 +235,7 @@ impl Thumbs {
         let mut order: Vec<(usize, &PathBuf)> = places.map(|(index, file)| (distance(index), file)).collect();
         order.sort_by_key(|(distance, _)| *distance);
         let (mut kept, mut size) = (0, 0);
-        let mut near = std::collections::HashSet::new();
+        let mut near = HashSet::new();
         for (away, file) in order {
             let of = texture_bytes(&self.textures[file]);
             if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
@@ -207,10 +248,16 @@ impl Thumbs {
 
     pub fn forget(&mut self, path: &Path) {
         self.textures.remove(path);
+        self.told_size.take();
     }
 
     pub fn picked(&self) -> Vec<PathBuf> {
         self.picked.iter().filter_map(|&index| self.files.get(index).cloned()).collect()
+    }
+
+    /// The picture the arrow keys are at, as egui knows it.
+    pub fn cursor_id(&self) -> Option<egui::Id> {
+        self.files.get(self.cursor).map(|path| cell_id(path))
     }
 
     /// Those picked; when it is one at most, the whole folder.
@@ -228,7 +275,11 @@ impl Thumbs {
             if let Some(Thumb::Ready(_, (width, height))) = self.textures.get(path) {
                 lines.push(format!("{width} × {height}"));
             }
-            lines.push(crate::batch::file_size(std::fs::metadata(path).map_or(0, |metadata| metadata.len())));
+            let mut told = self.told_size.borrow_mut();
+            if told.as_ref().is_none_or(|told| told.0 != *path) {
+                *told = Some((path.clone(), std::fs::metadata(path).map_or(0, |metadata| metadata.len())));
+            }
+            lines.extend(told.as_ref().map(|told| crate::batch::file_size(told.1)));
         }
         lines
     }
@@ -310,8 +361,7 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
 fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<Finished>, ctx: &egui::Context) {
     while let Some((path, side, rotate)) = next_job(wanted) {
-        let result =
-            std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result = crate::caught(|| img::thumbnail(&path, side, rotate)).flatten();
         if tx.send((path, side, result)).is_err() {
             return;
         }
@@ -384,7 +434,9 @@ impl App {
 
     /// The tree of the folders at the left.
     fn folder_panel(&mut self, ui: &mut egui::Ui, target_folder: &mut Option<PathBuf>) {
-        egui::Panel::left("folders").default_size(240.0).size_range(150.0..=500.0).show(ui, |ui| {
+        // in a narrow window the pictures keep more than half of it
+        let most = (ui.available_width() * 0.4).clamp(100.0, 500.0);
+        egui::Panel::left("folders").default_size(240.0).size_range(most.min(150.0)..=most).show(ui, |ui| {
             egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                 // look: the lines of the tree
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -439,8 +491,7 @@ impl App {
             ui.scroll_to_rect(line, Some(egui::Align::Center));
         }
         if open && depth < 40 {
-            let inside = self.thumbs.subfolders.entry(dir.to_path_buf()).or_insert_with(|| subfolders(dir)).clone();
-            for child in inside {
+            for child in self.thumbs.subfolders(ui.ctx(), dir) {
                 self.folder_row(ui, &child, depth + 1, target_folder);
             }
         }
@@ -456,31 +507,55 @@ impl App {
         open: &mut bool,
         target_folder: &mut Option<PathBuf>,
     ) -> Rect {
+        // Out of sight a line only takes its room, thousands of folders would hold up every frame. The lines close by
+        // are there for Tab, the one with the focus keeps it, and a program that reads aloud finds them all.
+        let known: Option<FolderLine> = ui.data(|data| data.get_temp(id));
+        let scale = ui.pixels_per_point();
+        if let Some(known) = known.filter(|known| known.scale == scale)
+            && !ui.clip_rect().y_range().expand(500.0).contains(ui.cursor().top())
+            && !ui.memory(|memory| memory.focused().is_some_and(|focus| known.widgets.contains(&focus)))
+            && ui.ctx().accesskit_node_builder(ui.unique_id(), |_| ()).is_none()
+        {
+            return ui.allocate_space(known.size).1;
+        }
         let line = ui.horizontal(|ui| {
             // look: one level of the tree
             ui.add_space(depth as f32 * 14.0);
             // look: the caret belongs to its folder
             ui.spacing_mut().item_spacing.x = 2.0;
-            Self::folder_caret(ui, id, open);
+            let caret = Self::folder_caret(ui, dir, id, open);
             let sign = if depth == 0 { icon::HARD_DRIVE } else { icon::FOLDER };
-            let label = ui.selectable_label(here, format!("{sign}  {}", ui::file_name(dir)));
+            let name = ui::file_name(dir);
+            let label = ui::with_spoken_name(ui.selectable_label(here, format!("{sign}  {name}")), &name);
             if label.clicked() {
                 *target_folder = Some(dir.to_path_buf());
             }
             if label.double_clicked() {
                 ui.data_mut(|data| data.insert_temp(id, !*open));
             }
+            for widget in [&caret, &label] {
+                if widget.gained_focus() && !ui.clip_rect().contains_rect(widget.rect) {
+                    widget.scroll_to_me(None);
+                }
+            }
+            [caret.id, label.id]
         });
-        line.response.rect
+        let rect = line.response.rect;
+        ui.data_mut(|data| data.insert_temp(id, FolderLine { scale, size: rect.size(), widgets: line.inner }));
+        rect
     }
 
     /// The caret that opens or closes a folder; a click toggles it and remembers it under the id.
-    fn folder_caret(ui: &mut egui::Ui, id: egui::Id, open: &mut bool) {
+    fn folder_caret(ui: &mut egui::Ui, dir: &Path, id: egui::Id, open: &mut bool) -> egui::Response {
         let sign = if *open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-        if ui.add(egui::Button::new(RichText::new(sign).size(11.0)).frame(false).min_size(vec2(16.0, 20.0))).clicked() {
+        let caret = egui::Button::new(RichText::new(sign).size(11.0)).frame(false).min_size(vec2(16.0, 20.0));
+        let caret = ui::with_spoken_name(ui.add(caret), &tf("Folders in {}", &[&ui::file_name(dir)]));
+        caret.ctx.accesskit_node_builder(caret.id, |node| node.set_expanded(*open));
+        if caret.clicked() {
             *open = !*open;
             ui.data_mut(|data| data.insert_temp(id, *open));
         }
+        caret
     }
 
     fn grid(&mut self, ui: &mut egui::Ui) {
@@ -541,9 +616,13 @@ impl App {
     /// Draws one picture; true when it shall be opened.
     fn cell(&mut self, ui: &mut egui::Ui, index: usize, rect: Rect, missing: &mut Vec<PathBuf>) -> bool {
         let path = self.thumbs.files[index].clone();
-        let response = ui.interact(rect, egui::Id::unique(("thumb", &path)), Sense::click());
+        // Tab stops at one of them only, from there the arrow keys go on
+        let sense = if index == self.thumbs.cursor { Sense::click() } else { Sense::CLICK };
+        let response = ui.interact(rect, cell_id(&path), sense);
         let visuals = ui.visuals();
         let picked = self.thumbs.picked.contains(&index);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, picked, ui::file_name(&path)));
         let (back, text) = cell_colors(visuals, picked, response.hovered());
         ui.painter().rect_filled(rect, 6.0, back);
         let room = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.right() - 5.0, rect.bottom() - 23.0));
@@ -569,7 +648,8 @@ impl App {
                 StrokeKind::Inside,
             );
         }
-        if response.clicked() {
+        // Enter opens what is picked
+        if response.clicked() && !ui.input(|input| input.key_pressed(Key::Enter)) {
             let modifiers = ui.input(|input| input.modifiers);
             self.thumbs.pick(index, modifiers.shift, modifiers.command);
         }
@@ -587,22 +667,23 @@ impl App {
             self.thumbs.open_requested = true;
             ui.close();
         }
-        for (label, command) in [
-            (tr("Slideshow with this list"), Command::SlideshowNow),
-            (tr("Convert or rename many …"), Command::Batch),
-            (tr("Rename …"), Command::Rename),
-            (tr("Move to folder …"), Command::MoveTo),
-            (tr("Copy to folder …"), Command::CopyTo),
-            (tr("Copy file name"), Command::CopyPath),
-            (tr("Show in folder"), Command::ShowInFolder),
-            (tr("Delete"), Command::Delete),
+        for command in [
+            Command::SlideshowNow,
+            Command::Batch,
+            Command::Rename,
+            Command::MoveTo,
+            Command::CopyTo,
+            Command::CopyPath,
+            Command::ShowInFolder,
+            Command::Delete,
         ] {
-            if ui.add_enabled(self.allowed(command), egui::Button::new(label)).clicked() {
-                ui.close();
-                self.run(command);
-            }
+            self.entry(ui, command);
         }
     }
+}
+
+fn cell_id(path: &Path) -> egui::Id {
+    egui::Id::unique(("thumb", path))
 }
 
 /// Background and text colour of a picture: picked, hovered, or plain.
@@ -657,6 +738,31 @@ mod tests {
     }
 
     #[test]
+    fn the_size_told_is_the_one_of_the_file_picked_and_looked_up_again_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["a.png", "b.png"].map(|name| dir.path().join(name));
+        std::fs::write(&files[0], "1").unwrap();
+        std::fs::write(&files[1], "22").unwrap();
+        let mut thumbs = Thumbs::default();
+        thumbs.set_files(files.to_vec());
+        let size = |thumbs: &Thumbs| thumbs.status().pop().unwrap();
+        let bytes = crate::batch::file_size;
+        assert_eq!(size(&thumbs), bytes(1));
+        thumbs.pick(1, false, false);
+        assert_eq!(size(&thumbs), bytes(2));
+        for (length, saved) in [(3, true), (4, false)] {
+            std::fs::write(&files[1], vec![0; length]).unwrap();
+            assert_eq!(size(&thumbs), bytes(length as u64 - 1), "not asked again");
+            if saved {
+                thumbs.forget(&files[1])
+            } else {
+                thumbs.set_files(files.to_vec())
+            }
+            assert_eq!(size(&thumbs), bytes(length as u64));
+        }
+    }
+
+    #[test]
     fn a_listing_that_breaks_off_does_not_load_forever() {
         let (_, rx) = channel();
         let mut thumbs = Thumbs { listing: Some(rx), ..Default::default() };
@@ -677,7 +783,77 @@ mod tests {
         std::fs::create_dir(at("gone")).unwrap();
         link("f5", "gone");
         std::fs::remove_dir(at("gone")).unwrap();
-        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(at));
+        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(|name| (at(name), false)));
+    }
+
+    #[test]
+    fn a_hidden_folder_is_in_the_tree_while_it_is_open() {
+        let list = [("a", false), ("b", true), ("c", true)].map(|(name, hidden)| (Path::new("x").join(name), hidden));
+        let inside = Subfolders { list: list.into(), ..Default::default() };
+        let mut thumbs = Thumbs { subfolders: [("x".into(), inside)].into(), ..Default::default() };
+        for (open, shown) in [("x", &["a"][..]), ("x/a", &["a"]), ("x/b/deep", &["a", "b"]), ("x/c", &["a", "c"])] {
+            thumbs.folder = open.into();
+            let found = thumbs.subfolders(&egui::Context::default(), "x".as_ref());
+            assert_eq!(found, shown.iter().map(|name| Path::new("x").join(name)).collect::<Vec<_>>(), "{open}");
+        }
+    }
+
+    #[test]
+    fn lines_of_the_tree_out_of_sight_only_take_their_room() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        let mut app = App::new(&ctx, Default::default(), Default::default(), tx, rx);
+        let dirs: Vec<PathBuf> = (0..300).map(|index| format!("{index}{}", "x".repeat(index / 9)).into()).collect();
+        // the lines drawn, the room all of them take, and how far it is scrolled
+        let mut frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0));
+            let mut seen = (0, Vec2::ZERO, 0.0);
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let mut area = egui::ScrollArea::both().auto_shrink(false);
+                    area = if let Some(offset) = offset { area.vertical_scroll_offset(offset) } else { area };
+                    let out = area.show(ui, |ui| dirs.iter().for_each(|dir| app.folder_row(ui, dir, 1, &mut None)));
+                    let drawn = |dir: &&PathBuf| {
+                        let line: FolderLine =
+                            ui.data(|data| data.get_temp(egui::Id::unique(("folder", *dir)))).unwrap();
+                        ui.ctx().viewport(|viewport| viewport.this_pass.widgets.contains(line.widgets[1]))
+                    };
+                    seen = (dirs.iter().filter(drawn).count(), out.content_size, out.state.clamped_offset().y);
+                });
+            out.textures_delta.clear();
+            seen
+        };
+        let (all, size, _) = frame(Vec::new(), None);
+        assert_eq!(all, dirs.len(), "each is measured once");
+        for offset in [0.0, 3000.0] {
+            let (drawn, room, _) = frame(Vec::new(), Some(offset));
+            assert!((10..100).contains(&drawn), "{drawn}");
+            assert_eq!(room, size);
+        }
+        // Tab goes through all of them and takes the tree along, two stops for each
+        frame(Vec::new(), Some(0.0));
+        let tab = |pressed| egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for _ in 0..200 {
+            frame(vec![tab(true), tab(false)], None);
+            frame(Vec::new(), None);
+        }
+        let focus = ctx.memory(|memory| memory.focused());
+        let line = |dir: &PathBuf| ctx.data(|data| data.get_temp::<FolderLine>(egui::Id::unique(("folder", dir))));
+        let at = dirs.iter().position(|dir| line(dir).is_some_and(|line| line.widgets.contains(&focus.unwrap())));
+        assert_eq!(at, Some(99));
+        // the one with the focus keeps it when it is scrolled away
+        frame(Vec::new(), Some(0.0));
+        frame(Vec::new(), Some(0.0));
+        assert_eq!(ctx.memory(|memory| memory.focused()), focus);
+        // a program that reads the screen aloud finds all of them
+        ctx.enable_accesskit();
+        assert_eq!(frame(Vec::new(), None).0, dirs.len());
     }
 
     #[test]

@@ -77,6 +77,18 @@ pub fn link_folder(from: &Path, to: &Path) {
     std::os::unix::fs::symlink(to, from).unwrap();
 }
 
+/// False: Windows lets only administrators and developers make links to files.
+pub fn link_file(from: &Path, to: &Path) -> bool {
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(to, from);
+    #[cfg(not(windows))]
+    let made = std::os::unix::fs::symlink(to, from);
+    if let Err(error) = &made {
+        eprintln!("nothing checked, no link: {error}");
+    }
+    made.is_ok()
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::CTRL;
 
@@ -297,6 +309,7 @@ pub fn silence() -> Vec<u8> {
 /// A server plays nothing. There the message takes the place of the sound, and everything else is the same.
 #[test]
 fn a_sound_between_pictures() {
+    use egui_kittest::kittest::Queryable;
     let _one = one_player();
     let mut rig = Rig::new(2);
     let (sound, moved) = (rig.file("p1a.wav"), rig.file("p3.wav"));
@@ -308,6 +321,8 @@ fn a_sound_between_pictures() {
     if rig.app().player.is_some() {
         rig.h.run_steps(2);
         assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+        // the painted name is told to a screen reader too
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Image, "p1a.wav");
         assert_eq!(rig.app().path(), Some(&*sound));
         // closed for as long as another name takes
         rig.app().release(std::slice::from_ref(&sound));
@@ -508,6 +523,40 @@ fn sorting_keeps_the_picture_shown() {
 }
 
 #[test]
+fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let write = |path: &Path, bytes: usize, seconds: u64| {
+        std::fs::write(path, vec![0; bytes]).unwrap();
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000 + seconds);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+    };
+    let at = |name: &str| dir.path().join(name);
+    write(&at("a.png"), 30, 2);
+    write(&at("b.png"), 10, 3);
+    write(&at("c10.png"), 20, 1);
+    write(&at("c9.png"), 20, 1);
+    let target = elsewhere.path().join("far.png");
+    write(&target, 15, 9);
+    let linked = link_file(&at("link.png"), &target);
+    assert!(linked || cfg!(windows));
+    let sorted = |key, down| {
+        let list = list_viewable(dir.path(), key, down);
+        list.iter().map(|path| ui::file_name(path)).collect::<Vec<_>>()
+    };
+    let wanted = |names: &[&str]| {
+        names.iter().filter(|name| linked || **name != "link.png").map(|name| name.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(sorted(Sort::Size, false), wanted(&["b.png", "link.png", "c9.png", "c10.png", "a.png"]));
+    assert_eq!(sorted(Sort::Size, true), wanted(&["a.png", "c10.png", "c9.png", "link.png", "b.png"]));
+    assert_eq!(sorted(Sort::Date, false), wanted(&["c9.png", "c10.png", "a.png", "b.png", "link.png"]));
+    assert_eq!(sorted(Sort::Name, true), wanted(&["link.png", "c10.png", "c9.png", "b.png", "a.png"]));
+    // a list of its own is sorted the same way
+    let mut list = list_viewable(dir.path(), Sort::Name, false);
+    sort(&mut list, Sort::Date, true);
+    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true));
+}
+
+#[test]
 fn a_running_job_keeps_the_picture_it_started_with() {
     let mut rig = Rig::new(2);
     // loaded ahead, so nothing but the job holds it back
@@ -598,6 +647,8 @@ fn renaming_replaces_no_other_file() {
     for (new, taken) in [("k", false), ("K", cfg!(not(windows))), ("\u{212a}", true)] {
         let to = rig.file(&format!("{new}.png"));
         if taken {
+            // a list on its way would have the other file in it
+            rig.wait(|app| app.list_rx.is_none());
             std::fs::write(&to, "other").unwrap();
         }
         rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
@@ -734,6 +785,8 @@ fn browsing_goes_on_from_the_same_place_after_saving_under_another_name() {
 fn a_damaged_file_that_is_renamed_or_deleted_does_not_come_back() {
     let mut rig = Rig::new(3);
     let (old, new) = (rig.file("p2.png"), rig.file("q.png"));
+    // it is loaded before it is asked for, and must not come in as it was
+    rig.wait(|app| app.loading.is_empty());
     std::fs::write(&old, "damaged").unwrap();
     rig.app().loaded.clear();
     rig.key(NONE, Key::Space);
@@ -970,6 +1023,360 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
         rig.h.key_press(Key::Escape);
         rig.h.run_steps(2);
     }
+}
+
+/// The name of what has the focus, for programs that read the screen aloud.
+fn focused(rig: &Rig) -> Option<String> {
+    use egui_kittest::kittest::NodeT;
+    let label = |node: egui_kittest::Node| node.accesskit_node().label();
+    rig.h.root().children_recursive().find(|node| node.accesskit_node().is_focused()).and_then(label)
+}
+
+fn press(rig: &mut Rig, modifiers: Modifiers, key: Key) {
+    rig.h.key_press_modifiers(modifiers, key);
+    rig.h.run_steps(3);
+}
+
+#[test]
+fn enter_presses_the_button_with_the_focus_and_no_other() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let ask = |rig: &mut Rig| {
+        rig.app().title = None;
+        rig.app().open_dialog(dialogs::Confirm::new("Delete", "?".into(), |app| app.title = Some("deleted".into())));
+        rig.h.run_steps(3);
+        assert_eq!(focused(rig).as_deref(), Some("Delete"));
+    };
+    ask(&mut rig);
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("Cancel"));
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_none(), "Cancel deletes nothing");
+    ask(&mut rig);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_some());
+    // what is not saved
+    rig.app().title = None;
+    rig.app().dirty = true;
+    rig.app().save_changes_then(|app| app.title = Some("went on".into()));
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("Do not save"));
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_none() && rig.app().title.is_some() && !rig.app().dirty);
+}
+
+#[test]
+fn the_enter_that_leads_to_a_message_does_not_close_it() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let picture = rig.file("p1.png");
+    rig.app().open_dialog(dialogs::Rename::new(picture));
+    rig.h.run_steps(3);
+    assert_eq!(focused(&rig).as_deref(), Some("New name"));
+    rig.h.event(egui::Event::Text("a/b".into()));
+    rig.h.step();
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_some());
+    assert_eq!(focused(&rig).as_deref(), Some("OK"));
+    press(&mut rig, NONE, Key::Tab);
+    assert_eq!(focused(&rig).as_deref(), Some("OK"), "there is nothing else");
+    // the next one closes the message only, and the name can be typed again
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_none() && rig.app().dialog.is_some());
+    assert_eq!(focused(&rig).as_deref(), Some("New name"));
+    let mut dialog = dialogs::NewPicture::default();
+    dialog.size = [30_000, 30_000];
+    rig.app().open_dialog(dialog);
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().message.is_some());
+}
+
+/// In a small window the keys reach the end of the help for the command line, and its beginning again.
+#[test]
+fn the_help_can_be_read_with_the_keys() {
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    rig.h.set_size(vec2(480.0, 360.0));
+    rig.h.run_steps(2);
+    rig.app().run(Command::CommandLine);
+    rig.h.run_steps(5);
+    let text = |rig: &Rig| rig.h.get_by_label_contains("/help or -h").rect();
+    let start = text(&rig);
+    assert!(start.top() > 0.0 && start.bottom() > 360.0, "{start}");
+    for (forward, back, times) in [(Key::PageDown, Key::PageUp, 9), (Key::ArrowDown, Key::ArrowUp, 40)] {
+        for (key, end) in [(forward, start.translate(vec2(0.0, 306.0 - start.bottom()))), (back, start)] {
+            for _ in 0..times {
+                rig.h.key_press(key);
+                rig.h.run_steps(20);
+            }
+            assert!((text(&rig).top() - end.top()).abs() < 9.0, "{key:?}: {} and not {end}", text(&rig));
+        }
+    }
+}
+
+/// In every dialog and in small windows too: the buttons can be seen, and Tab goes round in the dialog.
+#[test]
+fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    rig.app().conf.batch.changes =
+        batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
+    for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
+        rig.h.set_size(size);
+        rig.h.run_steps(2);
+        for &command in ui::MENU_COMMANDS.iter().filter(|command| !matches!(command, Command::Thumbs | Command::About))
+        {
+            rig.app().run(command);
+            rig.h.run_steps(5);
+            let role = egui::accesskit::Role::Button;
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            let ends: Vec<_> = ["Close", "Cancel"]
+                .iter()
+                .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
+                .map(|node| node.rect())
+                .collect();
+            assert!(ends.iter().any(|rect| window.contains_rect(*rect)), "{command:?} in {size}: {ends:?}");
+            let layer = rig.app().dialog.as_ref().map(|dialog| ui::dialog_id(&**dialog)).unwrap();
+            let mut reached = Vec::new();
+            // the list of the keys is long
+            let count = if command == Command::Help { 400 } else { 90 };
+            for step in 0..count {
+                rig.h.key_press(Key::Tab);
+                rig.h.step();
+                let ctx = &rig.h.ctx;
+                let Some(response) = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)) else {
+                    continue;
+                };
+                assert_eq!(response.layer_id.id, layer, "{command:?} in {size}, Tab {step}");
+                reached.push(response.id);
+            }
+            assert!(reached.len() > count / 3 * 2, "{command:?} in {size}: {}", reached.len());
+            assert!(reached.iter().filter(|id| **id == reached[0]).count() > 1, "{command:?} in {size}: not round");
+            for _ in 0..3 {
+                rig.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+                rig.h.run_steps(2);
+                let ctx = &rig.h.ctx;
+                let response = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+                assert_eq!(response.map(|response| response.layer_id.id), Some(layer), "{command:?} in {size}, back");
+            }
+            rig.app().close_dialog();
+            rig.h.run_steps(2);
+        }
+    }
+}
+
+/// The windows about the program and what is new in it come from rust-bausteine, all of them drawn in one place.
+#[test]
+fn the_window_about_the_program_keeps_the_keys_to_itself() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    let before = (rig.app().view.zoom, rig.app().position);
+    rig.app().run(Command::About);
+    rig.h.run_steps(3);
+    // neither the button behind it nor the arrow keys of the program
+    for key in [Key::Space, Key::ArrowRight, Key::T] {
+        press(&mut rig, NONE, key);
+    }
+    assert_eq!((rig.app().view.zoom, rig.app().position), before);
+    assert!(rig.app().update.is_open() && !rig.app().in_thumbs);
+    let outside = egui::LayerId::background();
+    for step in 0..40 {
+        press(&mut rig, NONE, Key::Tab);
+        let ctx = &rig.h.ctx;
+        let reached = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+        assert!(reached.is_none_or(|response| response.layer_id != outside), "Tab {step}");
+    }
+    // Esc closes this window and not the program
+    press(&mut rig, NONE, Key::Escape);
+    if rig.app().update.is_open() {
+        press(&mut rig, NONE, Key::Escape);
+    }
+    assert!(!rig.app().update.is_open() && !rig.app().closing);
+}
+
+#[test]
+fn keys_work_while_a_button_has_the_focus() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    assert_eq!(focused(&rig).as_deref(), Some("Zoom in"));
+    rig.key(NONE, Key::ArrowRight);
+    assert_eq!((rig.app().position, focused(&rig).as_deref()), (1, Some("Zoom in")));
+    // these two press the button
+    let zoom = rig.app().view.zoom;
+    rig.key(NONE, Key::Space);
+    assert!(rig.app().position == 1 && rig.app().view.zoom > zoom);
+    // Esc gives up the focus, the next one means the window
+    rig.key(NONE, Key::Escape);
+    assert!(focused(&rig).is_none() && !rig.app().closing);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    rig.key(NONE, Key::T);
+    assert!(rig.app().in_thumbs);
+    rig.key(NONE, Key::T);
+    rig.key(NONE, Key::Escape);
+    rig.key(NONE, Key::Escape);
+    assert!(rig.app().closing);
+}
+
+#[test]
+fn escape_closes_a_menu_and_not_the_program() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "File").click();
+    rig.h.run_steps(3);
+    press(&mut rig, NONE, Key::Escape);
+    assert!(!egui::Popup::is_any_open(&rig.h.ctx) && !rig.app().closing);
+}
+
+#[test]
+fn a_file_that_is_not_there_gets_a_message() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    for name in ["gone.png", "gone.mp4"] {
+        let mut rig = Rig::new(0);
+        rig.h.step();
+        let missing = rig.file(name);
+        rig.app().open_args(&cli::Args { files: vec![missing], ..Default::default() });
+        rig.wait(|app| app.failed().is_some());
+        rig.h.run_steps(2);
+        assert!(rig.h.query_by_label_contains("The file was not found.").is_some(), "{name}");
+    }
+}
+
+#[test]
+fn the_overview_is_read_aloud_and_its_keys_take_the_focus_along() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(5);
+    // its name begins with a dot, which hides it in Linux; the folder shown has to be in the tree all the same
+    #[cfg(windows)]
+    assert!(std::process::Command::new("attrib").arg("+h").arg(rig.dir.path()).status().unwrap().success());
+    rig.key(NONE, Key::T);
+    rig.wait(|app| app.thumbs.files.len() == 5);
+    let folder = ui::file_name(rig.dir.path());
+    let begin = Instant::now();
+    // the tree is read in the background
+    while rig.h.query_by_label(&folder).is_none() {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+    assert!(rig.h.query_by_label("p4.png").is_some());
+    rig.key(NONE, Key::ArrowRight);
+    assert_eq!(focused(&rig).as_deref(), Some("p2.png"));
+    rig.key(Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!((rig.app().picked().len(), focused(&rig).as_deref()), (2, Some("p3.png")));
+    // Enter opens both, not only the one with the focus
+    press(&mut rig, NONE, Key::Enter);
+    rig.wait(|app| !app.in_thumbs && !app.loading());
+    assert_eq!(rig.app().files.len(), 2);
+    rig.key(NONE, Key::T);
+    rig.key(NONE, Key::ArrowRight);
+    // no focus that Esc had to give up first
+    rig.key(NONE, Key::Escape);
+    assert!(!rig.app().in_thumbs && !rig.app().closing);
+    assert!(rig.h.query_by_role_and_label(egui::accesskit::Role::Image, "p2.png").is_some());
+}
+
+#[test]
+fn the_picture_before_is_shown_with_the_space_bar_too() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.app().run(Command::Effects);
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Hold to compare").focus();
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_some());
+    rig.h.key_down(Key::Space);
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_none());
+    rig.h.key_up(Key::Space);
+    rig.h.run_steps(2);
+    assert!(rig.app().preview.is_some() && rig.app().dialog.is_some());
+}
+
+#[test]
+fn a_photo_that_cannot_be_turned_is_named_once() {
+    let mut rig = Rig::new(1);
+    let photo = rig.file("bad.jpg");
+    img::save(&rig.app().frames.clone(), &photo, &Default::default(), None).unwrap();
+    rig.app().open(&photo);
+    rig.wait(|app| app.path().is_some_and(|path| path.ends_with("bad.jpg")) && !app.loading());
+    std::fs::write(&photo, "nothing").unwrap();
+    rig.app().turn_without_loss(img::JpegTurn::Right);
+    rig.wait(|app| app.message.is_some());
+    let text = rig.app().message.take().unwrap().1;
+    assert_eq!(text.matches("bad.jpg").count(), 1, "{text}");
+}
+
+#[test]
+fn every_file_that_could_not_be_moved_is_named() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let to = rig.file("to");
+    std::fs::create_dir(&to).unwrap();
+    for name in ["p1.png", "p2.png"] {
+        std::fs::write(to.join(name), "other").unwrap();
+    }
+    let files = rig.app().files.clone();
+    rig.app().open_dialog(dialogs::Transfer { files, copy: false, to: Some(to) });
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Move").click();
+    rig.wait(|app| app.message.is_some());
+    let text = rig.app().message.take().unwrap().1;
+    assert!(text.contains("Done: 1, not possible: 2") && text.contains("p1.png") && text.contains("p2.png"), "{text}");
+    assert_eq!(rig.app().files.len(), 2);
+}
+
+#[test]
+fn a_mistake_of_the_program_is_told_with_its_details() {
+    let _language = LANGUAGE.lock();
+    assert_eq!(caught(|| 1), Ok(1));
+    let text = caught(|| panic!("row {}", 7)).unwrap_err();
+    assert!(text.contains("Pixel Panel") && text.ends_with("row 7"), "{text}");
+}
+
+#[test]
+fn a_folder_that_is_added_is_read_in_the_background() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_dialog(dialogs::Join::default());
+    rig.h.run_steps(2);
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    let begin = Instant::now();
+    while rig.h.query_by_label("Files: 3").is_none() {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn the_key_that_opens_a_dialog_does_nothing_in_it() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.key(NONE, Key::I);
+    assert!(rig.app().dialog.is_some());
+    rig.key(NONE, Key::I);
+    assert!(rig.app().dialog.is_none());
+    rig.h.get_by_label("Properties/Settings").focus();
+    rig.h.run_steps(2);
+    press(&mut rig, NONE, Key::Enter);
+    assert!(rig.app().dialog.is_some(), "Enter has opened the settings and not closed them again");
 }
 
 #[test]

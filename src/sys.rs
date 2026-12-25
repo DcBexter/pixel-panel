@@ -94,10 +94,12 @@ mod os {
         ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteTreeW, RegEnumKeyExW,
+        RegOpenKeyExW, RegSetKeyValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
+        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHDeleteEmptyKeyW,
+        ShellExecuteW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -143,12 +145,18 @@ mod os {
 
     /// Offers the program for its file types. Windows lets only the person choose the default.
     pub fn register() -> Result<(), String> {
-        for (key, name, text) in registry_entries(&exe_path()?, &file_types()) {
-            let (key_wide, name_wide, text_wide) = (to_wide(&key), to_wide(&name), to_wide(&text));
+        write_entries(HKEY_CURRENT_USER, &registry_entries(&exe_path()?, &file_types()))?;
+        announce_file_types();
+        Ok(())
+    }
+
+    fn write_entries(root: HKEY, entries: &[(String, String, String)]) -> Result<(), String> {
+        for (key, name, text) in entries {
+            let (key_wide, name_wide, text_wide) = (to_wide(key), to_wide(name), to_wide(text));
             // SAFETY: all texts end with 0 and live during the call
             let status = unsafe {
                 RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
+                    root,
                     key_wide.as_ptr(),
                     name_wide.as_ptr(),
                     REG_SZ,
@@ -160,34 +168,75 @@ mod os {
                 return Err(format!("{key}: {}", std::io::Error::from_raw_os_error(status as i32)));
             }
         }
-        announce_file_types();
         Ok(())
     }
 
     pub fn unregister() -> Result<(), String> {
+        let result = remove_entries(HKEY_CURRENT_USER, &exe_path()?);
+        announce_file_types();
+        result
+    }
+
+    /// Takes back what `registry_entries` lists, also for a file type whose plugin is gone or switched off by now.
+    fn remove_entries(root: HKEY, exe: &str) -> Result<(), String> {
         let mut bad = None;
         let mut check = |key: &str, status: u32| {
             if status != 0 && status != ERROR_FILE_NOT_FOUND {
                 bad = Some(format!("{key}: {}", std::io::Error::from_raw_os_error(status as i32)));
             }
         };
-        let whole = [format!(r"Software\{NAME}"), r"Software\Classes\Applications\pixel-panel.exe".to_string()];
-        let types = file_types();
+        let classes = keys_in(root, r"Software\Classes");
+        let mut types: Vec<String> =
+            classes.iter().filter_map(|key| key.strip_prefix("PixelPanel.")).map(String::from).collect();
+        types.extend(file_types());
+        let file = Path::new(exe).file_name().unwrap_or_default().to_string_lossy();
+        let whole = [
+            format!(r"Software\{NAME}"),
+            format!(r"Software\Classes\Applications\{file}"),
+            r"Software\Classes\Applications\pixel-panel.exe".to_string(),
+        ];
         for key in
             whole.into_iter().chain(types.iter().map(|file_type| format!(r"Software\Classes\PixelPanel.{file_type}")))
         {
-            check(&key, unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, to_wide(&key).as_ptr()) });
+            // SAFETY: here and below the texts end with 0 and live during the call
+            check(&key, unsafe { RegDeleteTreeW(root, to_wide(&key).as_ptr()) });
         }
         let single = types.iter().map(|file_type| {
             (format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!("PixelPanel.{file_type}"))
         });
         for (key, name) in single.chain([(r"Software\RegisteredApplications".to_string(), NAME.to_string())]) {
-            check(&key, unsafe {
-                RegDeleteKeyValueW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), to_wide(&name).as_ptr())
-            });
+            check(&key, unsafe { RegDeleteKeyValueW(root, to_wide(&key).as_ptr(), to_wide(&name).as_ptr()) });
         }
-        announce_file_types();
+        for file_type in &types {
+            for key in
+                [format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!(r"Software\Classes\.{file_type}")]
+            {
+                // stays when another program has something in it
+                unsafe { SHDeleteEmptyKeyW(root, to_wide(&key).as_ptr()) };
+            }
+        }
         bad.map_or(Ok(()), Err)
+    }
+
+    /// The names of the keys in a key.
+    fn keys_in(root: HKEY, key: &str) -> Vec<String> {
+        let mut opened = null_mut();
+        // SAFETY: the name ends with 0, and what is opened gets closed below
+        if unsafe { RegOpenKeyExW(root, to_wide(key).as_ptr(), 0, KEY_READ, &mut opened) } != 0 {
+            return Vec::new();
+        }
+        let name = |index: u32| {
+            // a name has 255 characters at most
+            let (mut name, mut length) = ([0u16; 256], 256);
+            // SAFETY: the call is told how much room there is
+            let status = unsafe {
+                RegEnumKeyExW(opened, index, name.as_mut_ptr(), &mut length, null(), null_mut(), null_mut(), null_mut())
+            };
+            (status == 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+        };
+        let names = (0..).map_while(name).collect();
+        unsafe { RegCloseKey(opened) };
+        names
     }
 
     fn announce_file_types() {
@@ -281,9 +330,30 @@ mod os {
         if status as usize > 32 { Ok(()) } else { Err(format!("ShellExecute {}", status as usize)) }
     }
 
+    /// From here on libraries that are named without a folder come from Windows only. Otherwise one with the right name
+    /// in the folder of the pictures or of the downloads would run. What the program itself is linked with has been
+    /// loaded by now, see build.rs for that.
+    pub fn only_system_libraries() {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        // SAFETY: a plain setting of this process
+        unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+
+    /// Usually `C:\Windows\System32`.
+    pub fn system_folder() -> PathBuf {
+        let mut buffer = [0u16; 260];
+        // SAFETY: the call is told how much room there is
+        let length = unsafe {
+            windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        String::from_utf16_lossy(&buffer[..(length as usize).min(buffer.len())]).into()
+    }
+
     pub fn show_in_folder(file: &Path) {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+        // with its folder, or one beside the program would be started
+        let explorer = system_folder().with_file_name("explorer.exe");
+        let _ = std::process::Command::new(explorer).raw_arg(format!("/select,\"{}\"", file.display())).spawn();
     }
 
     pub fn root_folders() -> Vec<PathBuf> {
@@ -294,10 +364,25 @@ mod os {
             .collect()
     }
 
-    /// Output of a program with a window goes to the console it was started from.
+    /// Output of a program with a window goes to the console it was started from. What cmd has sent into a file or to
+    /// another program stays there: attaching puts the console in its place.
     pub fn attach_console() {
-        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+        use windows_sys::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            SetStdHandle,
+        };
+        let places = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: the handles are only asked for and put back; one that leads nowhere is told as unknown
+        unsafe {
+            let before = places.map(|place| GetStdHandle(place));
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            for (place, handle) in places.into_iter().zip(before) {
+                if GetFileType(handle) != FILE_TYPE_UNKNOWN {
+                    SetStdHandle(place, handle);
+                }
+            }
+        }
     }
 
     /// 0 all screens, 1 the screen with the pointer, 2 the window in front, 3 all screens to choose from
@@ -373,6 +458,11 @@ mod os {
         use super::*;
 
         #[test]
+        fn windows_is_found() {
+            assert!(system_folder().with_file_name("explorer.exe").exists());
+        }
+
+        #[test]
         fn registry_entries_belong_together() {
             let list = registry_entries(r"C:\Apps\pixel-panel.exe", &["jpg".into(), "png".into()]);
             let get = |key: &str, name: &str| {
@@ -387,6 +477,27 @@ mod os {
             assert_eq!(get(r"Software\Classes\.jpg\OpenWithProgids", id), Some(""));
             // the defaults of other programs stay as they are
             assert_eq!(get(r"Software\Classes\.jpg", ""), None);
+        }
+
+        /// In a registry of its own, a file that nobody else sees.
+        #[test]
+        fn nothing_of_the_program_stays_in_the_registry() {
+            use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, REG_PROCESS_APPKEY, RegLoadAppKeyW};
+            let dir = tempfile::tempdir().unwrap();
+            let (file, mut root) = (to_wide(&dir.path().join("own.dat").display().to_string()), null_mut());
+            let status = unsafe { RegLoadAppKeyW(file.as_ptr(), &mut root, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) };
+            assert_eq!(status, 0);
+            // a renamed program, and a type whose plugin is not there any more
+            let exe = r"C:\Apps\Pixel-Panel (1).exe";
+            write_entries(root, &registry_entries(exe, &["jpg".into(), "gone".into()])).unwrap();
+            let other = [(r"Software\Classes\.jpg\OpenWithProgids".into(), "Other.jpg".into(), String::new())];
+            write_entries(root, &other).unwrap();
+            assert_eq!(keys_in(root, r"Software\Classes\Applications"), ["Pixel-Panel (1).exe"]);
+            remove_entries(root, exe).unwrap();
+            assert_eq!(keys_in(root, "Software"), ["Classes", "RegisteredApplications"]);
+            assert_eq!(keys_in(root, r"Software\Classes\Applications"), [""; 0]);
+            assert_eq!(keys_in(root, r"Software\Classes"), [".jpg", "Applications"]);
+            unsafe { RegCloseKey(root) };
         }
     }
 }
@@ -458,8 +569,17 @@ mod os {
     }
 
     pub fn unregister() -> Result<(), String> {
-        let _ = std::fs::remove_file(home().join("applications").join(DESKTOP));
-        let _ = std::fs::remove_file(home().join("icons/hicolor/256x256/apps/pixel-panel.png"));
+        let apps = home().join("applications");
+        for file in [apps.join(DESKTOP), home().join("icons/hicolor/256x256/apps/pixel-panel.png")] {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", file.display()));
+                }
+                _ => {}
+            }
+        }
+        // the list of which program opens what
+        let _ = run("update-desktop-database", &[&apps.display().to_string()]);
         Ok(())
     }
 
@@ -561,6 +681,13 @@ mod os {
     }
 
     pub fn attach_console() {}
+
+    /// Linux does not look for libraries in the folder the program is started in.
+    pub fn only_system_libraries() {}
+
+    pub fn system_folder() -> PathBuf {
+        "/usr/bin".into()
+    }
 
     /// Uses the program of the desktop; with Wayland no other way is allowed.
     pub fn capture_screen(what: u8) -> Result<RgbaImage, String> {

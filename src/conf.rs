@@ -50,6 +50,13 @@ pub struct SlideshowOptions {
     pub fullscreen: bool,
 }
 
+impl SlideshowOptions {
+    /// How long a picture stays.
+    pub fn stay(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f32(self.seconds.max(0.1))
+    }
+}
+
 impl Default for SlideshowOptions {
     fn default() -> Self {
         Self { advance: Advance::Timer, seconds: 5.0, repeat: false, show_text: true, fullscreen: true }
@@ -201,15 +208,9 @@ impl Conf {
         if self.language_code.is_empty() { crate::lang::system_language() } else { self.language_code.clone() }
     }
 
-    pub fn store(&self) {
+    pub fn store(&self) -> std::io::Result<()> {
         // tests must not change the settings of the person
-        if cfg!(test) {
-            return;
-        }
-        let file = settings_dir().join("settings.json");
-        if let Err(error) = settings::save(&file, self) {
-            eprintln!("{}: {error}", file.display());
-        }
+        if cfg!(test) { Ok(()) } else { settings::save(&settings_dir().join("settings.json"), self) }
     }
 
     pub fn remember(&mut self, file: &std::path::Path) {

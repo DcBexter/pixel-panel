@@ -305,7 +305,7 @@ fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
 /// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
 /// are cores would not fit into the memory.
 pub fn group_size(files: &[PathBuf]) -> usize {
-    let pixels = |file: &PathBuf| image::image_dimensions(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
+    let pixels = |file: &PathBuf| img::size_in_file(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
     let largest = files.par_iter().map(pixels).max().unwrap_or(0);
     let threads = rayon::current_num_threads();
     let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));
@@ -323,9 +323,24 @@ struct Run {
 }
 
 /// Equal for two spellings of one file. Windows takes `A.JPG` and `a.jpg` for the same.
-pub fn same_file(path: &Path) -> PathBuf {
+fn same_file(path: &Path) -> PathBuf {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     if cfg!(windows) { full.to_string_lossy().to_lowercase().into() } else { full }
+}
+
+/// The file under its name and, where a link leads to another one, that one too: writing to the link changes both.
+pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
+    std::iter::once(same_file(path)).chain(std::fs::canonicalize(path).ok().map(|real| same_file(&real)))
+}
+
+/// The error with the file it is about, which some name themselves.
+pub fn with_name(file: &Path, error: &str) -> String {
+    let name = file.display().to_string();
+    if error.starts_with(&format!("{name}: ")) { error.into() } else { format!("{name}: {error}") }
+}
+
+fn is_same(a: &Path, b: &Path) -> bool {
+    same_files(a).any(|id| same_files(b).any(|other| other == id))
 }
 
 /// Whether something has this name. `Path::exists` says no to a link that leads nowhere, which would then be replaced.
@@ -374,19 +389,18 @@ impl Batch {
     }
 
     pub fn run(&self, files: &[PathBuf], rotate: bool, progress: &Progress) {
-        let run = Run {
-            ops: self.changes.ops(),
-            rotate,
-            count: files.len(),
-            sources: files.iter().map(|file| same_file(file)).collect(),
-            used_names: Mutex::default(),
+        let sources = if self.mode == Mode::Rename {
+            files.iter().map(|file| same_file(file)).collect()
+        } else {
+            files.par_iter().flat_map_iter(|file| same_files(file)).collect()
         };
-        let tell = |file: &Path, result: Result<PathBuf, String>| {
+        let run = Run { ops: self.changes.ops(), rotate, count: files.len(), sources, used_names: Mutex::default() };
+        let tell = |file: &Path, result: Result<String, String>| {
             let line = match result {
-                Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to.display()),
+                Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to),
                 Err(error) => {
                     progress.failed.fetch_add(1, Relaxed);
-                    format!("{} {}: {error}", tr("Error:"), file.display())
+                    format!("{} {}", tr("Error:"), with_name(file, &error))
                 }
             };
             progress.report.lock().unwrap().push(line);
@@ -412,7 +426,7 @@ impl Batch {
         files: &[PathBuf],
         run: &Run,
         progress: &Progress,
-        tell: impl Fn(&Path, Result<PathBuf, String>),
+        tell: impl Fn(&Path, Result<String, String>),
     ) {
         let targets = self.new_names(files, run, progress);
         // from here on it counts the renamed files
@@ -435,7 +449,8 @@ impl Batch {
             for index in chain.into_iter().rev() {
                 let file = &files[index];
                 let now = if index == first { &from } else { file };
-                tell(file, targets[index].clone().and_then(|to| rename(now, file, to)));
+                let renamed = targets[index].clone().and_then(|to| rename(now, file, to));
+                tell(file, renamed.map(|to| to.display().to_string()));
             }
         }
     }
@@ -458,24 +473,29 @@ impl Batch {
 
     /// The name itself, or with a number behind it when a file or another picture of this run has it.
     fn free_name(&self, file: &Path, plain: PathBuf, run: &Run) -> PathBuf {
+        let own: Vec<_> = same_files(file).collect();
         let mut taken = run.used_names.lock().unwrap();
-        let source = same_file(file);
         let mut is_free = |to: &PathBuf| {
-            let id = same_file(to);
+            let (exists, ids): (_, Vec<_>) = (name_exists(to), same_files(to).collect());
             let free = if self.mode == Mode::Rename {
                 // the others of this run are about to give their names away
-                !name_exists(to) || run.sources.contains(&id)
+                !exists || run.sources.contains(&ids[0])
             } else {
                 // replaces a picture only when that is allowed, and never another one of this run
-                !name_exists(to) || (self.overwrite && (id == source || !run.sources.contains(&id)))
+                !exists || (self.overwrite && ids.iter().all(|id| own.contains(id) || !run.sources.contains(id)))
             };
-            free && taken.insert(id)
+            let free = free && !ids.iter().any(|id| taken.contains(id));
+            if free {
+                taken.extend(ids);
+            }
+            free
         };
         let found = numbered(&plain).find(|to| is_free(to));
         found.unwrap_or(plain)
     }
 
-    fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<PathBuf, String> {
+    /// Returns where the picture is now, and what is missing in it.
+    fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<String, String> {
         let mut picture = img::load(file, 0, run.rotate)?;
         apply_ops(&mut picture.frames, &run.ops)?;
         let size = picture.frames[0].0.dimensions();
@@ -484,14 +504,19 @@ impl Batch {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let frames = frames_for(&to, &picture, &run.ops, run.rotate)?;
-        img::save(&frames, &to, &self.save, picture.exif.as_deref())?;
+        let missing = save_from(&picture, &frames, &to, &self.save, self.delete_originals)?;
         if let Some(time) = picture.modified.filter(|_| self.keep_date) {
             img::set_date(&to, time);
         }
-        if self.delete_originals && same_file(&to) != same_file(file) {
-            trash::delete(file).map_err(|error| tf("saved, but the original could not be deleted: {}", &[&error]))?;
+        if self.delete_originals && !is_same(&to, file) {
+            // the other pages are nowhere else
+            let deleted = missing
+                .clone()
+                .map_or(Ok(()), Err)
+                .and_then(|()| trash::delete(file).map_err(|error| error.to_string()));
+            deleted.map_err(|error| tf("saved, but the original could not be deleted: {}", &[&error]))?;
         }
-        Ok(to)
+        Ok(missing.map_or(to.display().to_string(), |missing| format!("{} ({missing})", to.display())))
     }
 }
 
@@ -548,6 +573,22 @@ fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
         place if place == file => Err(error),
         place => Err(format!("{error} ({})", place.display())),
     }
+}
+
+/// Saves what was made from the file of `doc`. Returns what of it is missing in the new file, which then must not take
+/// the place of the old one. `only`: the file of `doc` will be gone.
+pub fn save_from(
+    doc: &Doc,
+    frames: &crate::Frames,
+    to: &Path,
+    options: &SaveOptions,
+    only: bool,
+) -> Result<Option<String>, String> {
+    let missing = doc.missing_in(if img::can_hold_several(to) { frames.len() } else { 1 });
+    if let Some(missing) = missing.as_ref().filter(|_| is_same(to, &doc.path)) {
+        return Err(format!("{} ({missing})", tf("There is already a file with the name {}.", &[&to.display()])));
+    }
+    img::save_and_wait(frames, to, options, doc.exif.as_deref(), only).map(|()| missing)
 }
 
 /// Makes the changes to every frame.
@@ -659,6 +700,62 @@ mod tests {
         assert_eq!(progress.failed.load(Relaxed), 0, "{:?}", progress.report);
         let side = |name: &str| image::image_dimensions(at(name)).unwrap().0;
         assert_eq!((side("a.jpg"), side("a (2).jpg"), side("B.JPG")), (20, 10, 30));
+    }
+
+    #[test]
+    fn pages_that_are_not_saved_keep_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let pages: Vec<_> = (1..4).map(|side| (Arc::new(image::RgbaImage::new(side, side)), 50)).collect();
+        for name in ["pages.tif", "film.gif"] {
+            img::save(&pages, &at(name), &SaveOptions::default(), None).unwrap();
+        }
+        let files = [at("pages.tif"), at("film.gif")];
+        let mut batch = Batch { delete_originals: true, ..Default::default() };
+        let progress = Progress::default();
+        batch.run(&files, true, &progress);
+        assert!(files.iter().all(|file| file.exists()) && at("pages.jpg").exists() && at("film.jpg").exists());
+        let report = progress.report.lock().unwrap().join("\n");
+        assert!(
+            progress.failed.load(Relaxed) == 2
+                && report.contains("Only page 1 of 3 is saved")
+                && report.contains("frame"),
+            "{report}"
+        );
+        // without deleting it is only told
+        batch.delete_originals = false;
+        let progress = Progress::default();
+        batch.run(&files[..1], true, &progress);
+        let report = progress.report.lock().unwrap().join("\n");
+        assert!(progress.failed.load(Relaxed) == 0 && report.contains("Only page 1 of 3 is saved"), "{report}");
+        // an animation under the name of a format without one here would be replaced by its first frame
+        std::fs::rename(at("film.gif"), at("film.webp")).unwrap();
+        let batch = Batch { format: "webp".into(), overwrite: true, ..Default::default() };
+        let progress = Progress::default();
+        batch.run(&[at("film.webp")], true, &progress);
+        assert_eq!(progress.failed.load(Relaxed), 1);
+        assert_eq!(img::load(&at("film.webp"), 0, true).unwrap().frames.len(), 3);
+    }
+
+    #[test]
+    fn an_error_names_its_file_once() {
+        let told = |error| with_name(Path::new("a.jpg"), error);
+        assert_eq!([told("no"), told("a.jpg: no"), told("b.jpg: no")], ["a.jpg: no", "a.jpg: no", "a.jpg: b.jpg: no"]);
+    }
+
+    #[test]
+    fn a_link_to_another_picture_of_the_run_is_not_written_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = pictures(dir.path(), 2);
+        let link = dir.path().join("p1.jpg");
+        // p1.png would become p1.jpg, which leads to p0.png
+        if !crate::tests::link_file(&link, &files[0]) {
+            return;
+        }
+        let batch = Batch { overwrite: true, delete_originals: false, ..Default::default() };
+        batch.run(&files, true, &Progress::default());
+        assert!(link.is_symlink() && dir.path().join("p1 (2).jpg").exists());
+        assert_eq!(image::image_dimensions(&files[0]).unwrap().0, 40);
     }
 
     #[test]

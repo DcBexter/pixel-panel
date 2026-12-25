@@ -1,5 +1,5 @@
 //! Everything that changes a picture.
-use crate::lang::mark;
+use crate::lang::{mark, tr};
 use ab_glyph::{Font, FontArc, Glyph, PxScale, ScaleFont, point};
 use fast_image_resize as fir;
 use image::{Rgba, RgbaImage, imageops};
@@ -331,48 +331,37 @@ impl Op {
             Op::Auto => auto_colors(img),
             Op::Effect(effect, strength) => run_effect(img, *effect, *strength),
             Op::Plugin(name, strength) => *img = crate::plugin::run_effect(name, *strength, img)?,
-            Op::Right => *img = imageops::rotate90(img),
-            Op::Left => *img = imageops::rotate270(img),
+            Op::Right => *img = quarter_turn(img, true),
+            Op::Left => *img = quarter_turn(img, false),
             Op::Half => imageops::rotate180_in_place(img),
             Op::FlipH => imageops::flip_horizontal_in_place(img),
             Op::FlipV => imageops::flip_vertical_in_place(img),
             Op::Turn { degrees, back } => *img = rotate_by_degrees(img, *degrees, *back)?,
-            Op::Resize(settings) => {
-                let (width, height) = settings.target(img.width(), img.height());
-                if (width, height) != img.dimensions() {
-                    check_size(width, height)?;
-                    *img = resize(img, width, height, settings.filter);
-                    if settings.sharpen {
-                        run_effect(img, Effect::Sharpen, 15);
-                    }
-                }
-            }
+            Op::Resize(settings) => resize_picture(img, settings)?,
             Op::Crop([x, y, width, height]) => {
                 let (x, y) = (*x.min(&(img.width() - 1)), *y.min(&(img.height() - 1)));
                 *img = imageops::crop_imm(img, x, y, (*width).max(1), (*height).max(1)).to_image();
             }
-            Op::CropAt { size, at, corner } => {
-                let [x, y] = place_in_corner(img.dimensions(), (size[0], size[1]), *corner, *at);
-                let (x0, y0) = (x.clamp(0, img.width() as i32 - 1), y.clamp(0, img.height() as i32 - 1));
-                let (x1, y1) = (x + size[0] as i32, y + size[1] as i32);
-                *img = imageops::crop_imm(img, x0 as u32, y0 as u32, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
-                    .to_image();
+            Op::CropAt { size: [width, height], at, corner } => {
+                let [x, y] = place_in_corner(img.dimensions(), (*width, *height), *corner, *at);
+                // the part of it that is in the picture
+                let inside = |start: i32, length: u32, side: u32| {
+                    let (from, to) = (start.max(0) as i64, (start as i64 + length as i64).min(side as i64));
+                    (from < to).then_some((from as u32, (to - from) as u32))
+                };
+                let (Some((x, w)), Some((y, h))) = (inside(x, *width, img.width()), inside(y, *height, img.height()))
+                else {
+                    let (w, h) = img.dimensions();
+                    return Err(format!("{}: {width} x {height} ({x}, {y}) / {w} x {h}", tr("Crop")));
+                };
+                *img = imageops::crop_imm(img, x, y, w, h).to_image();
             }
             Op::Trim(near) => {
                 if let Some([x, y, width, height]) = find_border(img, *near) {
                     *img = imageops::crop_imm(img, x, y, width, height).to_image();
                 }
             }
-            Op::Canvas { add: [left, top, right, bottom], back } => {
-                let size = |side: u32, before: i32, after: i32| {
-                    (side as i64 + before as i64 + after as i64).clamp(1, 60_000) as u32
-                };
-                let (width, height) = (size(img.width(), *left, *right), size(img.height(), *top, *bottom));
-                check_size(width, height)?;
-                let mut new = RgbaImage::from_pixel(width, height, Rgba(*back));
-                imageops::replace(&mut new, img, *left as i64, *top as i64);
-                *img = new;
-            }
+            Op::Canvas { add, back } => add_canvas(img, *add, *back)?,
             Op::Frame(rings) => {
                 for (ring_width, back) in rings.iter().rev().filter(|ring| ring.0 > 0) {
                     let amount = *ring_width as i32;
@@ -1271,10 +1260,72 @@ pub fn resize_part(
     resized
 }
 
+/// The side of the squares in which `quarter_turn` works.
+const SQUARE: usize = 32;
+
+/// Turns to the right or to the left: in small squares, as a whole column is spread over all of the memory.
+pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
+    let (width, height) = (img.width() as usize, img.height() as usize);
+    let mut turned = RgbaImage::new(img.height(), img.width());
+    let source = img.as_chunks::<4>().0;
+    let bands = turned.as_chunks_mut::<4>().0.par_chunks_mut((height * SQUARE).max(1));
+    bands.enumerate().for_each(|(band, rows)| turn_band(rows, source, band, (width, height), right));
+    turned
+}
+
+/// Fills the rows of one band of the turned picture from the source.
+fn turn_band(rows: &mut [[u8; 4]], source: &[[u8; 4]], band: usize, (width, height): (usize, usize), right: bool) {
+    for from in (0..height).step_by(SQUARE) {
+        for (line, row) in rows.chunks_exact_mut(height).enumerate() {
+            let line = band * SQUARE + line;
+            let x = if right { line } else { width - 1 - line };
+            for y in from..(from + SQUARE).min(height) {
+                row[if right { height - 1 - y } else { y }] = source[y * width + x];
+            }
+        }
+    }
+}
+
+/// Changes the size of the picture; the sharpening after it counts as part of the resize.
+fn resize_picture(img: &mut RgbaImage, settings: &Resize) -> Result<(), String> {
+    let (width, height) = settings.target(img.width(), img.height());
+    if (width, height) != img.dimensions() {
+        check_size(width, height)?;
+        *img = resize(img, width, height, settings.filter);
+        if settings.sharpen {
+            run_effect(img, Effect::Sharpen, 15);
+        }
+    }
+    Ok(())
+}
+
+/// Adds a border of these sizes around the picture; less than 0 cuts off.
+fn add_canvas(img: &mut RgbaImage, [left, top, right, bottom]: [i32; 4], back: [u8; 4]) -> Result<(), String> {
+    let width = img.width() as i64 + left as i64 + right as i64;
+    let height = img.height() as i64 + top as i64 + bottom as i64;
+    if width.min(height) < 1 {
+        return Err(format!("{}: {width} x {height}", tr("Canvas size")));
+    }
+    if width.max(height) > 60_000 {
+        return Err(tr("The picture would be too large.").into());
+    }
+    let (width, height) = (width as u32, height as u32);
+    check_size(width, height)?;
+    let mut new = RgbaImage::from_pixel(width, height, Rgba(back));
+    imageops::replace(&mut new, img, left as i64, top as i64);
+    *img = new;
+    Ok(())
+}
+
 /// Fits it into a square, never larger than it was.
 pub fn shrink(img: &RgbaImage, side: u32) -> RgbaImage {
+    shrink_part_way(img, img.dimensions(), side)
+}
+
+/// The same for a picture that was of this size and is smaller already.
+pub fn shrink_part_way(img: &RgbaImage, size: (u32, u32), side: u32) -> RgbaImage {
     let settings = Resize { width: side as f32, side: Side::Long, no_larger: true, ..Default::default() };
-    let (width, height) = settings.target(img.width(), img.height());
+    let (width, height) = settings.target(size.0, size.1);
     if (width, height) == img.dimensions() { img.clone() } else { resize(img, width, height, Filter::Triangle) }
 }
 
@@ -1409,6 +1460,15 @@ mod tests {
 
     fn sample(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| Rgba([(x * 7) as u8, (y * 5) as u8, (x * y) as u8, 255]))
+    }
+
+    #[test]
+    fn a_quarter_turn_is_the_one_everybody_knows() {
+        for (width, height) in [(1, 1), (1, 100), (100, 1), (32, 64), (70, 33), (33, 131)] {
+            let img = sample(width, height);
+            assert_eq!(quarter_turn(&img, true), imageops::rotate90(&img), "{width} x {height}");
+            assert_eq!(quarter_turn(&img, false), imageops::rotate270(&img), "{width} x {height}");
+        }
     }
 
     fn c(change: impl Fn(&mut Colors)) -> Colors {

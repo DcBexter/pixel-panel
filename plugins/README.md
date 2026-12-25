@@ -11,7 +11,9 @@ Put the file into one of these folders and start Pixel Panel again. **Options â†
 | For you | `%APPDATA%\Pixel Panel\Plugins` | `~/.config/pixel-panel/Plugins` |
 | With the program | `Plugins` beside `Pixel-Panel.exe` | `/usr/lib/pixel-panel/Plugins` |
 
-A plugin runs with the same rights as the program. Only install those you trust.
+A plugin runs with the same rights as the program. Only install those you trust. Files named `pixel_panel_â€¦.dll` right beside `Pixel-Panel.exe` are loaded too, so do not keep the program in a folder where others can put files.
+
+On Windows, libraries that a plugin needs are looked for beside the plugin and in the system folder, nowhere else.
 
 ## Write one
 
