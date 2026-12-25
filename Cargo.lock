@@ -222,7 +222,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.10#11a000904381c32b9431c609571d5e859f18a812"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.12#dd46b902b3f6edef7cf5cac56d61352e86810c08"
 dependencies = [
  "serde",
  "serde_json",
@@ -1116,7 +1116,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.10#11a000904381c32b9431c609571d5e859f18a812"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.12#dd46b902b3f6edef7cf5cac56d61352e86810c08"
 dependencies = [
  "egui",
  "egui-look",
@@ -1130,7 +1130,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.10#11a000904381c32b9431c609571d5e859f18a812"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.12#dd46b902b3f6edef7cf5cac56d61352e86810c08"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1168,7 +1168,7 @@ dependencies = [
 [[package]]
 name = "egui-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.10#11a000904381c32b9431c609571d5e859f18a812"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.12#dd46b902b3f6edef7cf5cac56d61352e86810c08"
 dependencies = [
  "eframe",
  "wgpu",
@@ -3942,7 +3942,7 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.10#11a000904381c32b9431c609571d5e859f18a812"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.12#dd46b902b3f6edef7cf5cac56d61352e86810c08"
 dependencies = [
  "app-settings",
  "egui-app-update",

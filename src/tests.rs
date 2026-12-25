@@ -1378,3 +1378,19 @@ fn the_key_that_opens_a_dialog_does_nothing_in_it() {
     press(&mut rig, NONE, Key::Enter);
     assert!(rig.app().dialog.is_some(), "Enter has opened the settings and not closed them again");
 }
+
+#[test]
+fn marked_entries_fill_the_menu_like_the_others() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    rig.h.set_size(egui::vec2(900.0, 1000.0));
+    rig.h.run_steps(3);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "View").click();
+    rig.h.run_steps(4);
+    let across = |name: &str| rig.h.get_by_label_contains(name).rect().x_range();
+    for marked in ["Status bar", "Fit to window", "Show transparency"] {
+        let (marked, other) = (across(marked), across("Random file"));
+        assert!((marked.min - other.min).abs() < 1.0 && (marked.max - other.max).abs() < 1.0, "{marked:?} {other:?}");
+    }
+}
