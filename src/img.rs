@@ -718,7 +718,7 @@ fn without_previews(exif: &[u8]) -> Vec<u8> {
     let _ = remove_second_table(&mut tiff);
     // cameras put larger ones into notes of their own; a picture begins with FF D8 FF, wherever it is
     let mut from = 0;
-    while let Some(found) = memchr::memmem::find(&tiff[from..], b"\xff\xd8\xff") {
+    while let Some(found) = tiff[from..].windows(3).position(|bytes| bytes == b"\xff\xd8\xff") {
         let start = from + found;
         // the next one begins behind it at the earliest
         from = start + jpeg_length(&tiff[start..]);
