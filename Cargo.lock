@@ -3466,6 +3466,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "kamadak-exif",
+ "libc",
  "libloading 0.9.1",
  "moxcms 0.9.3",
  "open",

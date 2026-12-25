@@ -373,7 +373,7 @@ fn overview() {
 }
 
 /// The language is one for all tests: held by those that change it or look for texts.
-static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Opens every window in every language. The test library stops at letters the font does not have.
 #[test]

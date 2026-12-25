@@ -11,6 +11,7 @@ mod lang;
 mod media;
 mod ops;
 mod paint;
+mod pdf;
 mod plugin;
 mod scan;
 mod sys;
@@ -224,6 +225,9 @@ pub struct App {
 
 fn main() {
     sys::only_system_libraries();
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == pdf::WORKER) {
+        pdf::worker();
+    }
     sys::attach_console();
     let (conf, problem) = conf::load();
     lang::set_language(&conf.language());
