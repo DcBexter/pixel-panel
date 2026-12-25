@@ -28,9 +28,10 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /autocrop  /rotate_r  /rotate_l  /rotate=degrees  /hflip  /vflip
 /gray  /invert  /auto  /bright=-255..255  /contrast=-127..127  /gamma=0.01..6.99
 /saturation=-255..255  /sharpen=1..99  /blur=1..99  /bpp=1|4|8
-/effect=Name,N       N is the strength; the names and what N can be:
-                     Sharpen 1..99, Blur 1..99, Emboss -255..255, OilPaint 0..255, Edges 0..5,
-                     Median 3..9, Explosion 1..99, Pixelize 2..50, Sepia, RainDrops, Button3d 1..99, RedEye
+/effect=Name,N       N is the strength, 20 without it; the names and what N can be:
+                     Sharpen 1..99, Blur 1..99, Emboss -60000..60000, OilPaint 0..255, Edges 0..5,
+                     Median 3..9, Explosion 1..60000, Pixelize 2..60000, Sepia without N,
+                     RainDrops 1..60000, Button3d 1..60000, RedEye -60000..60000
 /jpgq=1..100  /dpi=1..65535  /keepdate
 /tifc=0..3           0 not compressed, 1 LZW, 2 Deflate, 3 PackBits
 /info=list.txt       size and format of all files; without a name to the screen
@@ -320,10 +321,21 @@ fn effect(value: &Value) -> Result<Op, String> {
     let text = value.text("a name and a strength")?;
     let (name, strength) = text.split_once(',').map_or((text, None), |(name, rest)| (name, Some(rest)));
     // the window has red eyes in another place
-    let known = crate::ops::EFFECTS.iter().map(|&(effect, _, least, most, _)| (effect, least..=most));
-    let mut known = known.chain([(Effect::RedEye, -255..=255)]);
-    let found = known.find(|(effect, _)| format!("{effect:?}").eq_ignore_ascii_case(name.trim()));
-    let (effect, range) = found.ok_or_else(|| value.bad("the name of an effect, see --help"))?;
+    let mut known = crate::ops::EFFECTS.iter().map(|effect| effect.0).chain([Effect::RedEye]);
+    let found = known.find(|effect| format!("{effect:?}").eq_ignore_ascii_case(name.trim()));
+    let effect = found.ok_or_else(|| value.bad("the name of an effect, see --help"))?;
+    // what each of them makes a difference of; the window offers only the usual part of it
+    let range = match effect {
+        Effect::Sharpen | Effect::Blur => 1..=99,
+        Effect::OilPaint => 0..=255,
+        Effect::Edges => 0..=5,
+        Effect::Median => 3..=9,
+        Effect::Emboss | Effect::RedEye => -MOST_STRENGTH..=MOST_STRENGTH,
+        Effect::Explosion | Effect::Button3d | Effect::RainDrops => 1..=MOST_STRENGTH,
+        Effect::Pixelize => 2..=MOST_STRENGTH,
+        Effect::Sepia if strength.is_some() => return Err(value.bad("no strength for this effect")),
+        Effect::Sepia => 1..=1,
+    };
     let strength = match strength {
         // some have none to choose
         Some(_) if range.start() == range.end() => *range.start(),
@@ -333,6 +345,9 @@ fn effect(value: &Value) -> Result<Op, String> {
     };
     Ok(Op::Effect(effect, strength))
 }
+
+/// Many effects count in pixels, and no picture is larger than that.
+const MOST_STRENGTH: i32 = 60_000;
 
 /// "(800,600)" or "(50p,50p)"
 fn resize_to(value: &Value) -> Result<Op, String> {
@@ -820,6 +835,11 @@ mod tests {
             "effect=Nothing,5",
             "effect=Edges,6",
             "effect=Emboss,x",
+            "effect=RainDrops,abc",
+            "effect=RainDrops,0",
+            "effect=Sepia,5",
+            "effect=Sepia,",
+            "effect=Blur,5,5",
             "bpp=1.5",
             "quatsch",
         ] {
@@ -832,7 +852,9 @@ mod tests {
         assert_eq!(p(&["--multitif=(o.gif,C:/a (1),b)"]).files, [Path::new("C:/a (1)"), Path::new("b")]);
         assert!(matches!(&p(&["--resize=(0,600)"]).ops[0], Op::Resize(resize) if resize.height == 600.0));
         assert!(matches!(p(&["--effect=edges"]).ops[..], [Op::Effect(Effect::Edges, 5)]));
-        for (effect, _, _, most, _) in crate::ops::EFFECTS {
+        assert!(matches!(p(&["--effect=RainDrops"]).ops[..], [Op::Effect(Effect::RainDrops, 20)]));
+        assert!(matches!(p(&["--effect=RainDrops,99"]).ops[..], [Op::Effect(Effect::RainDrops, 99)]));
+        for (effect, _, _, most, _) in crate::ops::EFFECTS.iter().filter(|effect| effect.0 != Effect::Sepia) {
             assert!(HELP.contains(&format!("{effect:?}")), "{effect:?}");
             let small = format!("--effect={effect:?},{most}").to_lowercase();
             assert!(
