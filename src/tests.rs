@@ -647,6 +647,8 @@ fn renaming_replaces_no_other_file() {
     for (new, taken) in [("k", false), ("K", cfg!(not(windows))), ("\u{212a}", true)] {
         let to = rig.file(&format!("{new}.png"));
         if taken {
+            // a list on its way would have the other file in it
+            rig.wait(|app| app.list_rx.is_none());
             std::fs::write(&to, "other").unwrap();
         }
         rig.app().open_dialog(dialogs::Rename::new(picture.clone()));
@@ -783,6 +785,8 @@ fn browsing_goes_on_from_the_same_place_after_saving_under_another_name() {
 fn a_damaged_file_that_is_renamed_or_deleted_does_not_come_back() {
     let mut rig = Rig::new(3);
     let (old, new) = (rig.file("p2.png"), rig.file("q.png"));
+    // it is loaded before it is asked for, and must not come in as it was
+    rig.wait(|app| app.loading.is_empty());
     std::fs::write(&old, "damaged").unwrap();
     rig.app().loaded.clear();
     rig.key(NONE, Key::Space);
