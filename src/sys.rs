@@ -94,10 +94,12 @@ mod os {
         ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::Registry::{
-        HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegDeleteTreeW, RegSetKeyValueW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteTreeW, RegEnumKeyExW,
+        RegOpenKeyExW, RegSetKeyValueW,
     };
     use windows_sys::Win32::UI::Shell::{
-        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, ShellExecuteW,
+        ASSOCSTR_EXECUTABLE, AssocQueryStringW, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHDeleteEmptyKeyW,
+        ShellExecuteW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -143,12 +145,18 @@ mod os {
 
     /// Offers the program for its file types. Windows lets only the person choose the default.
     pub fn register() -> Result<(), String> {
-        for (key, name, text) in registry_entries(&exe_path()?, &file_types()) {
-            let (key_wide, name_wide, text_wide) = (to_wide(&key), to_wide(&name), to_wide(&text));
+        write_entries(HKEY_CURRENT_USER, &registry_entries(&exe_path()?, &file_types()))?;
+        announce_file_types();
+        Ok(())
+    }
+
+    fn write_entries(root: HKEY, entries: &[(String, String, String)]) -> Result<(), String> {
+        for (key, name, text) in entries {
+            let (key_wide, name_wide, text_wide) = (to_wide(key), to_wide(name), to_wide(text));
             // SAFETY: all texts end with 0 and live during the call
             let status = unsafe {
                 RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
+                    root,
                     key_wide.as_ptr(),
                     name_wide.as_ptr(),
                     REG_SZ,
@@ -160,34 +168,75 @@ mod os {
                 return Err(format!("{key}: {}", std::io::Error::from_raw_os_error(status as i32)));
             }
         }
-        announce_file_types();
         Ok(())
     }
 
     pub fn unregister() -> Result<(), String> {
+        let result = remove_entries(HKEY_CURRENT_USER, &exe_path()?);
+        announce_file_types();
+        result
+    }
+
+    /// Takes back what `registry_entries` lists, also for a file type whose plugin is gone or switched off by now.
+    fn remove_entries(root: HKEY, exe: &str) -> Result<(), String> {
         let mut bad = None;
         let mut check = |key: &str, status: u32| {
             if status != 0 && status != ERROR_FILE_NOT_FOUND {
                 bad = Some(format!("{key}: {}", std::io::Error::from_raw_os_error(status as i32)));
             }
         };
-        let whole = [format!(r"Software\{NAME}"), r"Software\Classes\Applications\pixel-panel.exe".to_string()];
-        let types = file_types();
+        let classes = keys_in(root, r"Software\Classes");
+        let mut types: Vec<String> =
+            classes.iter().filter_map(|key| key.strip_prefix("PixelPanel.")).map(String::from).collect();
+        types.extend(file_types());
+        let file = Path::new(exe).file_name().unwrap_or_default().to_string_lossy();
+        let whole = [
+            format!(r"Software\{NAME}"),
+            format!(r"Software\Classes\Applications\{file}"),
+            r"Software\Classes\Applications\pixel-panel.exe".to_string(),
+        ];
         for key in
             whole.into_iter().chain(types.iter().map(|file_type| format!(r"Software\Classes\PixelPanel.{file_type}")))
         {
-            check(&key, unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, to_wide(&key).as_ptr()) });
+            // SAFETY: here and below the texts end with 0 and live during the call
+            check(&key, unsafe { RegDeleteTreeW(root, to_wide(&key).as_ptr()) });
         }
         let single = types.iter().map(|file_type| {
             (format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!("PixelPanel.{file_type}"))
         });
         for (key, name) in single.chain([(r"Software\RegisteredApplications".to_string(), NAME.to_string())]) {
-            check(&key, unsafe {
-                RegDeleteKeyValueW(HKEY_CURRENT_USER, to_wide(&key).as_ptr(), to_wide(&name).as_ptr())
-            });
+            check(&key, unsafe { RegDeleteKeyValueW(root, to_wide(&key).as_ptr(), to_wide(&name).as_ptr()) });
         }
-        announce_file_types();
+        for file_type in &types {
+            for key in
+                [format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!(r"Software\Classes\.{file_type}")]
+            {
+                // stays when another program has something in it
+                unsafe { SHDeleteEmptyKeyW(root, to_wide(&key).as_ptr()) };
+            }
+        }
         bad.map_or(Ok(()), Err)
+    }
+
+    /// The names of the keys in a key.
+    fn keys_in(root: HKEY, key: &str) -> Vec<String> {
+        let mut opened = null_mut();
+        // SAFETY: the name ends with 0, and what is opened gets closed below
+        if unsafe { RegOpenKeyExW(root, to_wide(key).as_ptr(), 0, KEY_READ, &mut opened) } != 0 {
+            return Vec::new();
+        }
+        let name = |index: u32| {
+            // a name has 255 characters at most
+            let (mut name, mut length) = ([0u16; 256], 256);
+            // SAFETY: the call is told how much room there is
+            let status = unsafe {
+                RegEnumKeyExW(opened, index, name.as_mut_ptr(), &mut length, null(), null_mut(), null_mut(), null_mut())
+            };
+            (status == 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
+        };
+        let names = (0..).map_while(name).collect();
+        unsafe { RegCloseKey(opened) };
+        names
     }
 
     fn announce_file_types() {
@@ -429,6 +478,27 @@ mod os {
             // the defaults of other programs stay as they are
             assert_eq!(get(r"Software\Classes\.jpg", ""), None);
         }
+
+        /// In a registry of its own, a file that nobody else sees.
+        #[test]
+        fn nothing_of_the_program_stays_in_the_registry() {
+            use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, REG_PROCESS_APPKEY, RegLoadAppKeyW};
+            let dir = tempfile::tempdir().unwrap();
+            let (file, mut root) = (to_wide(&dir.path().join("own.dat").display().to_string()), null_mut());
+            let status = unsafe { RegLoadAppKeyW(file.as_ptr(), &mut root, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) };
+            assert_eq!(status, 0);
+            // a renamed program, and a type whose plugin is not there any more
+            let exe = r"C:\Apps\Pixel-Panel (1).exe";
+            write_entries(root, &registry_entries(exe, &["jpg".into(), "gone".into()])).unwrap();
+            let other = [(r"Software\Classes\.jpg\OpenWithProgids".into(), "Other.jpg".into(), String::new())];
+            write_entries(root, &other).unwrap();
+            assert_eq!(keys_in(root, r"Software\Classes\Applications"), ["Pixel-Panel (1).exe"]);
+            remove_entries(root, exe).unwrap();
+            assert_eq!(keys_in(root, "Software"), ["Classes", "RegisteredApplications"]);
+            assert_eq!(keys_in(root, r"Software\Classes\Applications"), [""; 0]);
+            assert_eq!(keys_in(root, r"Software\Classes"), [".jpg", "Applications"]);
+            unsafe { RegCloseKey(root) };
+        }
     }
 }
 
@@ -499,8 +569,17 @@ mod os {
     }
 
     pub fn unregister() -> Result<(), String> {
-        let _ = std::fs::remove_file(home().join("applications").join(DESKTOP));
-        let _ = std::fs::remove_file(home().join("icons/hicolor/256x256/apps/pixel-panel.png"));
+        let apps = home().join("applications");
+        for file in [apps.join(DESKTOP), home().join("icons/hicolor/256x256/apps/pixel-panel.png")] {
+            match std::fs::remove_file(&file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {error}", file.display()));
+                }
+                _ => {}
+            }
+        }
+        // the list of which program opens what
+        let _ = run("update-desktop-database", &[&apps.display().to_string()]);
         Ok(())
     }
 
