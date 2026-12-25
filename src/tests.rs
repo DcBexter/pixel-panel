@@ -546,6 +546,33 @@ fn a_key_is_changed_by_clicks() {
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
+/// A notch of the wheel is one step, with ctrl too: egui makes a pinch of it that would zoom on.
+#[test]
+fn a_notch_of_the_wheel_is_one_step() {
+    let mut rig = Rig::new(1);
+    let point = rig.app().view.area.center() + vec2(30.0, 20.0);
+    mouse(&mut rig, point, None);
+    let mut zooms = Vec::new();
+    for (wheel_zooms, modifiers) in [(true, NONE), (false, CTRL)] {
+        rig.app().conf.wheel_zooms = wheel_zooms;
+        for lines in [1.0, -1.0] {
+            rig.app().zoom_to(1.0, None);
+            rig.h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, lines),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers,
+            });
+            // the smooth scrolling goes on for some frames
+            rig.h.run_steps(20);
+            zooms.push(rig.app().view.zoom);
+        }
+    }
+    let (up, down) = (view::next_zoom(1.0, true, 0.0), view::next_zoom(1.0, false, 0.0));
+    assert_eq!(zooms, [up, down, up, down]);
+}
+
 /// Each thing the mouse does can be another one.
 #[test]
 fn the_mouse_does_what_is_chosen() {
