@@ -1306,8 +1306,13 @@ pub fn quarter_turn(img: &RgbaImage, right: bool) -> RgbaImage {
 
 /// Fits it into a square, never larger than it was.
 pub fn shrink(img: &RgbaImage, side: u32) -> RgbaImage {
+    shrink_part_way(img, img.dimensions(), side)
+}
+
+/// The same for a picture that was of this size and is smaller already.
+pub fn shrink_part_way(img: &RgbaImage, size: (u32, u32), side: u32) -> RgbaImage {
     let settings = Resize { width: side as f32, side: Side::Long, no_larger: true, ..Default::default() };
-    let (width, height) = settings.target(img.width(), img.height());
+    let (width, height) = settings.target(size.0, size.1);
     if (width, height) == img.dimensions() { img.clone() } else { resize(img, width, height, Filter::Triangle) }
 }
 

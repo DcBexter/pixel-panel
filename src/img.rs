@@ -1,6 +1,6 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
-use crate::ops::{Palette, quarter_turn, shrink};
+use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
 use crate::pdf;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::metadata::Orientation;
@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
-use zune_jpeg::JpegDecoder;
-use zune_jpeg::zune_core::bytestream::ZByteReaderTrait;
+use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+use zune_jpeg::{JpegDecoder, JpegScale};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
 pub const LIMIT: u64 = 2 << 30;
@@ -982,9 +982,51 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     {
         return Ok(r);
     }
-    let doc = load_up_to(0, path, 0, rotate)?;
+    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    if let Some(small) = small_jpeg(&data, path, side, rotate) {
+        return Ok(small);
+    }
+    let doc = decode_up_to(0, &data, path, 0, rotate)?;
     let img = &doc.frames[0].0;
     Ok((shrink(img, side), img.dimensions()))
+}
+
+/// A large JPEG made smaller while it is unpacked, which takes half the time and a small part of the memory. None when
+/// it is not that large, or damaged: then the usual way says what is wrong.
+fn small_jpeg(data: &[u8], path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
+    if image::guess_format(data).ok()? != ImageFormat::Jpeg || is_pdf(data, path) {
+        return None;
+    }
+    let mut decoder = jpeg_start(ZCursor::new(data))?;
+    let mut size = jpeg_size(&decoder)?;
+    check_size(size.0, size.1).ok()?;
+    // twice what is wanted is left for `shrink`, so that it looks the same
+    let scales = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half];
+    let (scale, (width, height)) = scales.into_iter().find_map(|scale| {
+        let (width, height) = decoder.scaled_dimensions(scale)?;
+        (width.max(height) >= side as usize * 2).then_some((scale, (width as u32, height as u32)))
+    })?;
+    let gray = decoder.input_colorspace()? == ColorSpace::Luma;
+    let colors = if gray { ColorSpace::Luma } else { ColorSpace::RGB };
+    decoder.set_options(decoder.options().jpeg_set_out_colorspace(colors));
+    let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
+    decoder.decode_scaled_into(scale, &mut pixels).ok()?;
+    let mut img = if gray {
+        DynamicImage::ImageLuma8(image::GrayImage::from_raw(width, height, pixels)?).into_rgba8()
+    } else {
+        with_alpha(&image::RgbImage::from_raw(width, height, pixels)?)
+    };
+    if let Some(icc) = decoder.icc_profile() {
+        to_srgb(&mut img, &icc);
+    }
+    if rotate {
+        let turn = jpeg_orientation(&decoder);
+        img = turned(img, turn);
+        if turn.to_exif() > 4 {
+            size = (size.1, size.0);
+        }
+    }
+    Some((shrink_part_way(&img, size, side), size))
 }
 
 fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
@@ -1245,6 +1287,39 @@ mod tests {
             }
         }
         list
+    }
+
+    #[test]
+    fn a_large_jpg_made_smaller_while_unpacking_looks_the_same() {
+        let name = Path::new("x.jpg");
+        // at 1601 the last column stands for one pixel and not for eight, which moves things by a third of a pixel
+        let even = all_kinds_of_jpg(1600, 160).into_iter().map(|(what, data)| (what, data, 4));
+        for (what, data, most) in
+            even.chain(all_kinds_of_jpg(1601, 163).into_iter().map(|(what, data)| (what, data, 20)))
+        {
+            for rotate in [false, true] {
+                let whole = decode(&data, name, 0, rotate).unwrap().frames.swap_remove(0).0;
+                for side in [80, 140, 320] {
+                    let (small, size) = small_jpeg(&data, name, side, rotate).unwrap();
+                    let usual = shrink(&whole, side);
+                    assert_eq!((size, small.dimensions()), (whole.dimensions(), usual.dimensions()), "{what}, {side}");
+                    let far = small.iter().zip(usual.iter()).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                    assert!(far <= most, "{what}, {side}: {far}");
+                }
+            }
+            // one that is damaged is shown or refused as before
+            for part in [2, 3, 5] {
+                let cut = &data[..data.len() / part];
+                let usual = decode(cut, name, 0, true).map(|doc| shrink(&doc.frames[0].0, 140).dimensions());
+                let small = small_jpeg(cut, name, 140, true).map(|small| small.0.dimensions());
+                assert_eq!(small, usual.ok(), "{what}, one part of {part}");
+            }
+        }
+        // small ones stay as they are
+        let data = encode(&[(Arc::new(sample(500, 300)), 0)], "jpg", &SaveOptions::default(), None).unwrap();
+        assert!(small_jpeg(&data, name, 140, true).is_none());
+        assert!(small_jpeg(&data, name, 125, true).is_some());
+        assert!(small_jpeg(&data, Path::new("x.pdf"), 125, true).is_none());
     }
 
     #[test]
