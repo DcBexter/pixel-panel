@@ -680,9 +680,17 @@ fn without_previews(exif: &[u8]) -> Vec<u8> {
     let mut tiff = exif.strip_prefix(b"Exif\0\0").unwrap_or(exif).to_vec();
     let _ = remove_second_table(&mut tiff);
     // cameras put larger ones into notes of their own; a picture begins with FF D8 FF, wherever it is
-    while let Some(start) = tiff.windows(3).position(|bytes| bytes == [0xff, 0xd8, 0xff]) {
-        let end = start + jpeg_length(&tiff[start..]);
-        if end == tiff.len() { tiff.truncate(start) } else { tiff[start..end].fill(0) }
+    let mut from = 0;
+    while let Some(found) = memchr::memmem::find(&tiff[from..], b"\xff\xd8\xff") {
+        let start = from + found;
+        // the next one begins behind it at the earliest
+        from = start + jpeg_length(&tiff[start..]);
+        if from == tiff.len() {
+            tiff.truncate(start)
+        } else {
+            tiff[start..from].fill(0)
+        }
+        from = from.min(tiff.len());
     }
     tiff
 }
@@ -724,13 +732,16 @@ fn remove_second_table(tiff: &mut [u8]) -> Option<()> {
         });
         list.unwrap_or_default()
     });
-    let mut empty = |from: u64, to: u64| {
-        let (from, to) = (from.min(tiff.len() as u64) as usize, to.min(tiff.len() as u64) as usize);
-        tiff[from..to.max(from)].fill(0);
-    };
-    places.iter().zip(&lengths).for_each(|(place, length)| empty(*place, place + length));
-    empty(table, end + 4);
-    empty(first, first + 4);
+    let strips = places.iter().zip(&lengths).map(|(place, length)| (*place, place + length));
+    let mut parts: Vec<_> = strips.chain([(table, end + 4), (first, first + 4)]).collect();
+    // in order, so that strips on top of each other are not emptied again and again
+    parts.sort();
+    let mut done = 0;
+    for (from, to) in parts {
+        let to = (to as usize).min(tiff.len()).max(done);
+        tiff[(from as usize).clamp(done, to)..to].fill(0);
+        done = to;
+    }
     Some(())
 }
 
@@ -1186,6 +1197,22 @@ mod tests {
                 }
             }
         }
+        // many of them, and many strips on top of each other, are no more work than one large one
+        let start = Instant::now();
+        let many = [&b"II*\0\x08\0\0\0\0\0\0\0\0\0"[..], &b"\xff\xd8\xff\xd9".repeat(1 << 20), b"note"].concat();
+        assert!(without_previews(&many).ends_with(b"\0note"));
+        let count = 200_000_u32;
+        let entry = |tag: u16, place: u32| {
+            [&tag.to_le_bytes()[..], &4_u16.to_le_bytes(), &count.to_le_bytes(), &place.to_le_bytes()].concat()
+        };
+        let mut piled =
+            [b"II*\0\x08\0\0\0\0\0\x0e\0\0\0\x02\0", &entry(0x111, 44)[..], &entry(0x117, 44 + count * 4)].concat();
+        piled.resize(44, 0);
+        piled.extend(44_u32.to_le_bytes().repeat(count as usize));
+        piled.extend((count * 8).to_le_bytes().repeat(count as usize));
+        assert!(without_previews(&piled)[44..].iter().all(|&byte| byte == 0));
+        // it takes a fraction of a second, and took minutes
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
         // what cannot be read stays as it is, and a preview that breaks off goes up to the end
         assert_eq!(without_previews(b"II*\0\xff\xff\xff\xff"), b"II*\0\xff\xff\xff\xff");
         assert_eq!(without_previews(&[b"Exif\0\0note", &small[..60]].concat()), b"note");
