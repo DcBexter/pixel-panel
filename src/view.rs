@@ -7,6 +7,7 @@ use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use rust_bausteine::look;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -414,7 +415,7 @@ impl App {
         }
         self.side_buttons(ui, response);
         self.select(ui, response, pos, size);
-        response.context_menu(|ui| self.canvas_menu(ui));
+        look::context_menu(response, |ui| self.canvas_menu(ui));
     }
 
     /// In full screen the cursor goes away while the pointer stands still.

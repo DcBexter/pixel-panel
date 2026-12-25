@@ -91,7 +91,7 @@ pub fn sign_button(ui: &mut egui::Ui, on: bool, sign: &str, name: &str) -> bool 
 
 /// A menu of the menu bar, also for programs that read the screen aloud.
 fn menu(ui: &mut egui::Ui, name: &str, content: impl FnOnce(&mut egui::Ui)) {
-    let response = ui.menu_button(name, content).response;
+    let response = look::menu_button(ui, name, content).response;
     response.ctx.accesskit_node_builder(response.id, |node| node.set_role(egui::accesskit::Role::MenuItem));
 }
 
@@ -336,10 +336,10 @@ impl App {
         self.item(ui, tr("Open …"), Command::Open);
         self.item(ui, tr("Reopen"), Command::Reopen);
         ui.add_enabled_ui(!self.conf.recent_files.is_empty(), |ui| {
-            ui.menu_button(tr("Recent files"), |ui| self.recent(ui, false))
+            look::menu_button(ui, tr("Recent files"), |ui| self.recent(ui, false))
         });
         ui.add_enabled_ui(!self.conf.recent_folders.is_empty(), |ui| {
-            ui.menu_button(tr("Recent folders"), |ui| self.recent(ui, true))
+            look::menu_button(ui, tr("Recent folders"), |ui| self.recent(ui, true))
         });
         ui.separator();
         self.item(ui, tr("Thumbnails"), Command::Thumbs);
@@ -358,7 +358,7 @@ impl App {
         self.item(ui, tr("Save"), Command::Save);
         self.item(ui, tr("Save as …"), Command::SaveAs);
         self.item(ui, tr("Print …"), Command::Print);
-        ui.menu_button(tr("Set as wallpaper"), |ui| {
+        look::menu_button(ui, tr("Set as wallpaper"), |ui| {
             ui.set_min_width(220.0);
             self.item(ui, tr("Centred"), Command::Wall(WallpaperMode::Center));
             self.item(ui, tr("Tiled"), Command::Wall(WallpaperMode::Tile));
@@ -380,7 +380,7 @@ impl App {
         self.item(ui, tr("Select all"), Command::SelectAll);
         self.item(ui, tr("Selection by numbers …"), Command::CustomSelection);
         ui.add_enabled_ui(!self.frames.is_empty(), |ui| {
-            ui.menu_button(tr("Largest selection with ratio"), |ui| {
+            look::menu_button(ui, tr("Largest selection with ratio"), |ui| {
                 for &(width, height) in RATIOS {
                     self.item(ui, &format!("{width} : {height}"), Command::Ratio(width, height));
                 }
@@ -415,7 +415,7 @@ impl App {
         self.item(ui, tr("Rotate by angle …"), Command::Turn);
         self.item(ui, tr("Flip vertically"), Command::FlipV);
         self.item(ui, tr("Flip horizontally"), Command::FlipH);
-        ui.menu_button(tr("Turn the JPG file without loss"), |ui| {
+        look::menu_button(ui, tr("Turn the JPG file without loss"), |ui| {
             ui.set_min_width(220.0);
             self.item(ui, tr("Rotate left"), Command::Lossless(JpegTurn::Left));
             self.item(ui, tr("Rotate right"), Command::Lossless(JpegTurn::Right));
@@ -431,20 +431,20 @@ impl App {
         self.item(ui, tr("Fewer colours …"), Command::Depth);
         self.item(ui, tr("Greyscale"), Command::Gray);
         ui.add_enabled_ui(open, |ui| {
-            ui.menu_button(tr("Negative"), |ui| {
+            look::menu_button(ui, tr("Negative"), |ui| {
                 self.item(ui, tr("All channels"), Command::Negative(None));
                 self.item(ui, tr("Red"), Command::Negative(Some(0)));
                 self.item(ui, tr("Green"), Command::Negative(Some(1)));
                 self.item(ui, tr("Blue"), Command::Negative(Some(2)));
             });
-            ui.menu_button(tr("Swap colours"), |ui| {
+            look::menu_button(ui, tr("Swap colours"), |ui| {
                 for (name, order) in
                     [("RBG", [0, 2, 1]), ("BGR", [2, 1, 0]), ("BRG", [2, 0, 1]), ("GRB", [1, 0, 2]), ("GBR", [1, 2, 0])]
                 {
                     self.item(ui, name, Command::Swap(order));
                 }
             });
-            ui.menu_button(tr("Show one channel"), |ui| {
+            look::menu_button(ui, tr("Show one channel"), |ui| {
                 self.item(ui, tr("Red"), Command::Channel(0));
                 self.item(ui, tr("Green"), Command::Channel(1));
                 self.item(ui, tr("Blue"), Command::Channel(2));
@@ -465,7 +465,7 @@ impl App {
         self.item(ui, tr("Settings …"), Command::Settings);
         self.item(ui, tr("Open file types with Pixel Panel …"), Command::Types);
         self.item(ui, tr("Plugins …"), Command::Plugins);
-        ui.menu_button(format!("{}  {}", icon::TRANSLATE, tr("Language")), |ui| {
+        look::menu_button(ui, format!("{}  {}", icon::TRANSLATE, tr("Language")), |ui| {
             let now = self.conf.language();
             for (code, name) in crate::lang::available() {
                 if ui.radio(now == code, name).clicked() {
@@ -503,7 +503,7 @@ impl App {
         self.item(ui, tr("First file"), Command::First);
         self.item(ui, tr("Last file"), Command::Last);
         self.item(ui, tr("Random file"), Command::Random);
-        ui.menu_button(tr("Sort files by"), |ui| {
+        look::menu_button(ui, tr("Sort files by"), |ui| {
             for (sort, name) in SORTS {
                 self.item_on(ui, tr(name), Command::Sort(*sort), Some(self.conf.sort == *sort));
             }
@@ -511,7 +511,7 @@ impl App {
             self.item_on(ui, tr("Descending"), Command::SortDown, Some(self.conf.sort_descending));
         });
         self.item_on(ui, tr("Browse by itself"), Command::AutoView, Some(self.slideshow.is_some()));
-        ui.menu_button(tr("Pages and frames"), |ui| {
+        look::menu_button(ui, tr("Pages and frames"), |ui| {
             ui.set_min_width(230.0);
             self.item(ui, tr("Next page"), Command::NextPage);
             self.item(ui, tr("Previous page"), Command::PreviousPage);
