@@ -485,6 +485,7 @@ Solarize=Соляризація
 Opens SVG drawings (resvg)=Відкриває малюнки SVG (resvg)
 The file was not found. It may have been moved, renamed or deleted.=Файл не знайдено. Можливо, його переміщено, перейменовано або видалено.
 The settings could not be saved: {}=Не вдалося зберегти налаштування: {}
+This PDF cannot be drawn: it is damaged, or needs too much memory or time.=Цей PDF неможливо показати: він пошкоджений або потребує забагато пам’яті чи часу.
 This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}=Це помилка Pixel Panel, а не ваша. Усе інше працює далі. Подробиці: {}
 Type a text first.=Спочатку введіть текст.
 Windows cannot play this file.=Windows не може відтворити цей файл.

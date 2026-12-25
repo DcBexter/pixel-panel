@@ -313,12 +313,12 @@ mod os {
         if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(()) }
     }
 
-    /// In bytes.
+    /// In bytes: also what Windows still promises to programs, which can be less than what is not used.
     pub fn free_memory() -> Option<u64> {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: the structure tells its own size
-        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys)
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullAvailPhys.min(status.ullAvailPageFile))
     }
 
     pub fn print_file(file: &Path) -> Result<(), String> {
@@ -337,6 +337,28 @@ mod os {
         use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
         // SAFETY: a plain setting of this process
         unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+
+    /// This process gets no more memory than this. When it breaks down over that, Windows shows no message.
+    pub fn limit_memory(bytes: u64) -> std::io::Result<()> {
+        use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut limits =
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION { ProcessMemoryLimit: bytes as usize, ..Default::default() };
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        // SAFETY: the call is told the size of the structure; the job stays open until the process ends
+        let limited = unsafe {
+            SetErrorMode(SEM_NOGPFAULTERRORBOX);
+            let job = CreateJobObjectW(null(), null());
+            let size = size_of_val(&limits) as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size) != 0
+                && AssignProcessToJobObject(job, GetCurrentProcess()) != 0
+        };
+        if limited { Ok(()) } else { Err(std::io::Error::last_os_error()) }
     }
 
     /// Usually `C:\Windows\System32`.
@@ -684,6 +706,20 @@ mod os {
 
     /// Linux does not look for libraries in the folder the program is started in.
     pub fn only_system_libraries() {}
+
+    /// This process gets no more memory than this. It is also the first to go when the computer runs out of it, and
+    /// leaves no crash report.
+    pub fn limit_memory(bytes: u64) -> std::io::Result<()> {
+        // only a help, so it may fail
+        let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+        let limit = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
+        // SAFETY: plain settings of this process
+        let limited = unsafe {
+            libc::prctl(libc::PR_SET_DUMPABLE, 0);
+            libc::setrlimit(libc::RLIMIT_DATA, &limit) == 0
+        };
+        if limited { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
 
     pub fn system_folder() -> PathBuf {
         "/usr/bin".into()
