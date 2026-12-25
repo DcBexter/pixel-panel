@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -398,7 +397,7 @@ fn pdf_page(pdf: &Pdf, page: usize) -> Result<(RgbaImage, usize, usize), String>
     let paper = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
     let draw = || hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
     // a mistake of the library costs this page and not the other files of a run
-    let drawn = catch_unwind(AssertUnwindSafe(draw)).map_err(|_| "PDF: panic")?;
+    let drawn = crate::caught(draw)?;
     let size = (drawn.width() as u32, drawn.height() as u32);
     let picture = RgbaImage::from_raw(size.0, size.1, drawn.data_as_u8_slice().to_vec()).ok_or("size")?;
     Ok((picture, index, pages.len()))
