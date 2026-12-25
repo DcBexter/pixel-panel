@@ -1,7 +1,7 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
 use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
-use crate::pdf;
+use hayro::hayro_syntax::Pdf;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::metadata::Orientation;
 use image::{
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -21,7 +22,7 @@ use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::{JpegDecoder, JpegScale};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
-pub const LIMIT: u64 = 2 << 30;
+const LIMIT: u64 = 2 << 30;
 
 /// Fails when a picture of this size would not fit; a small file can claim to be a huge one.
 pub fn check_size(width: u32, height: u32) -> image::ImageResult<()> {
@@ -146,11 +147,11 @@ pub fn map_pages<T: Send>(
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
     let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
-    // checked and read once and not for each page
-    let file = if is_pdf(&data, &doc.path) { Some(pdf::open(&data)?) } else { None };
+    // read once and not for each page
+    let file = if is_pdf(&data, &doc.path) { Some(open_pdf(&data)?) } else { None };
     let page = |index| {
         if let Some(file) = &file {
-            return work(index, Arc::new(pdf::page(file, index)?.0), 0);
+            return work(index, Arc::new(pdf_page(file, index)?.0), 0);
         }
         let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
         work(index, img, millis)
@@ -196,7 +197,7 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
         cut_off: false,
     };
     if is_pdf(data, path) {
-        let (picture, page, pages) = pdf::page(&pdf::open(data)?, page)?;
+        let (picture, page, pages) = pdf_page(&open_pdf(data)?, page)?;
         (doc.format, doc.page, doc.pages) = ("PDF".into(), page, pages);
         doc.frames.push((Arc::new(picture), 0));
         return Ok(doc);
@@ -300,10 +301,6 @@ fn jpeg_size<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Option<(u32, u32)
     Some((width as u32, height as u32))
 }
 
-pub fn size_of_jpeg(data: &[u8]) -> Option<(u32, u32)> {
-    jpeg_size(&jpeg_start(ZCursor::new(data))?)
-}
-
 fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientation {
     decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms)
 }
@@ -376,6 +373,35 @@ fn is_one_and_whole(mut file: &std::fs::File, bytes: u64, format: ImageFormat) -
         }
         _ => false,
     })
+}
+
+// A small PDF can still fill the memory or take hours: parts that unpack to gigabytes, pictures that claim a huge size,
+// forms and patterns shown millions of times, to name some. The library has no limits, and looking at the file first
+// refused harmless ones and was easy to get around. What would help is a process of its own with limited memory and time.
+fn open_pdf(data: &[u8]) -> Result<Pdf, String> {
+    Pdf::new(data.to_vec()).map_err(|error| error.to_string())
+}
+
+/// A page with 200 dots per inch, which is enough to read and to recognize small print. Returns the picture, the page
+/// it shows and the number of pages.
+fn pdf_page(pdf: &Pdf, page: usize) -> Result<(RgbaImage, usize, usize), String> {
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    let pages = pdf.pages();
+    let index = page.min(pages.len().saturating_sub(1));
+    let sheet = pages.get(index).ok_or("PDF: 0")?;
+    let (width, height) = sheet.render_dimensions();
+    // a plan can be metres wide
+    let scale = (200.0 / 72.0_f32).min(8192.0 / width.max(height));
+    if !(width * scale >= 1.0 && height * scale >= 1.0) {
+        return Err(format!("PDF: {width} x {height}"));
+    }
+    let paper = hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE };
+    let draw = || hayro::render(sheet, &Default::default(), &Default::default(), &Default::default(), &paper);
+    // a mistake of the library costs this page and not the other files of a run
+    let drawn = catch_unwind(AssertUnwindSafe(draw)).map_err(|_| "PDF: panic")?;
+    let size = (drawn.width() as u32, drawn.height() as u32);
+    let picture = RgbaImage::from_raw(size.0, size.1, drawn.data_as_u8_slice().to_vec()).ok_or("size")?;
+    Ok((picture, index, pages.len()))
 }
 
 /// The same as `into_rgba8`, on all cores.
@@ -1475,5 +1501,77 @@ mod tests {
         assert!(crate::tests::link_file(&gone, &inside("b.png")));
         assert!(save(&picture, &gone, &SaveOptions::default(), None).is_err() && gone.is_symlink());
         assert_eq!(std::fs::read_dir(dir.path().join("photos")).unwrap().count(), 1);
+    }
+
+    /// A file with these objects, the first of which is its catalogue.
+    fn pdf(parts: &[Vec<u8>]) -> Vec<u8> {
+        let (mut pdf, mut places) = (b"%PDF-1.4\n".to_vec(), String::new());
+        for (index, part) in parts.iter().enumerate() {
+            places += &format!("{:010} 00000 n \n", pdf.len());
+            pdf.extend([format!("{} 0 obj", index + 1).as_bytes(), part, b"endobj\n"].concat());
+        }
+        let (start, count) = (pdf.len(), parts.len() + 1);
+        pdf.extend(format!("xref\n0 {count}\n0000000000 65535 f \n{places}").as_bytes());
+        pdf.extend(format!("trailer<</Size {count}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF").as_bytes());
+        pdf
+    }
+
+    fn stream(facts: &str, data: &[u8]) -> Vec<u8> {
+        [format!("<<{facts}/Length {}>>stream\n", data.len()).as_bytes(), data, b"\nendstream"].concat()
+    }
+
+    #[test]
+    fn pages_of_a_pdf() {
+        // two pages: a red one, and a wide one that is half blue
+        let pdf = pdf(&[
+            b"<</Type/Catalog/Pages 2 0 R>>".into(),
+            b"<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2>>".into(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 144]/Contents 4 0 R>>".into(),
+            stream("", b"1 0 0 rg 0 0 72 144 re f"),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 6 0 R>>".into(),
+            stream("", b"0 0 1 rg 0 0 72 72 re f"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let page = |index| decode(&pdf, &path, index, true).unwrap();
+        let (first, second) = (page(0), page(1));
+        assert_eq!((first.pages, first.page, first.frames[0].0.dimensions()), (2, 0, (200, 400)));
+        assert_eq!(first.frames[0].0[(100, 200)].0, [255, 0, 0, 255]);
+        assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
+        assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
+        assert_eq!(all_pages(&first, true).unwrap(), [&first, &second].map(|doc| doc.frames[0].clone()));
+        assert!(decode(b"%PDF-1.4 nothing", Path::new("x.pdf"), 0, true).is_err());
+    }
+
+    #[test]
+    fn harmless_pdf_files_open() {
+        // each of these was taken for a trap once: even bytes that look like packed ones, a huge picture in the list
+        // of all pages that none of them shows, and a large file that is attached
+        let picture = |facts: &str, data: &[u8]| {
+            let kind = "/Type/XObject/Subtype/Image/ColorSpace/DeviceGray/BitsPerComponent 8";
+            stream(&format!("{kind}{facts}"), data)
+        };
+        let small = |gray| picture("/Width 8/Height 8/Filter/FlateDecode", &packed(&mut &[gray; 64][..]));
+        let file = pdf(&[
+            b"<</Type/Catalog/Pages 2 0 R/Names<</EmbeddedFiles<</Names[(m) 9 0 R]>>>>>>".into(),
+            b"<</Type/Pages/Kids[3 0 R]/Count 1/Resources 5 0 R>>".into(),
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 72 72]/Contents 4 0 R>>".into(),
+            stream("", b"q 36 0 0 72 0 0 cm /A Do Q 36 0 0 72 36 0 cm /B Do"),
+            b"<</XObject<</A 6 0 R/B 7 0 R/C 8 0 R>>>>".into(),
+            small(0x12),
+            small(0x32),
+            picture("/Width 60000/Height 60000", b""),
+            b"<</Type/Filespec/F(m)/EF<</F 10 0 R>>>>".into(),
+            stream("/Type/EmbeddedFile/Filter/FlateDecode", &packed(&mut std::io::repeat(b' ').take(600 << 20))),
+        ]);
+        let doc = decode(&file, Path::new("x.pdf"), 0, true).unwrap();
+        assert_eq!([50, 150].map(|x| doc.frames[0].0[(x, 100)].0[0]), [0x12, 0x32]);
+    }
+
+    fn packed(data: &mut dyn Read) -> Vec<u8> {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::copy(data, &mut encoder).unwrap();
+        encoder.finish().unwrap()
     }
 }
