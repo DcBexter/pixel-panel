@@ -523,6 +523,44 @@ fn sorting_keeps_the_picture_shown() {
 }
 
 #[test]
+fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
+    let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let write = |path: &Path, bytes: usize, seconds: u64| {
+        std::fs::write(path, vec![0; bytes]).unwrap();
+        let date = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000 + seconds);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+    };
+    let at = |name: &str| dir.path().join(name);
+    write(&at("a.png"), 30, 2);
+    write(&at("b.png"), 10, 3);
+    write(&at("c10.png"), 20, 1);
+    write(&at("c9.png"), 20, 1);
+    let target = elsewhere.path().join("far.png");
+    write(&target, 15, 9);
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&target, at("link.png"));
+    #[cfg(not(windows))]
+    let linked = std::os::unix::fs::symlink(&target, at("link.png"));
+    // Windows wants a right for it that not everybody has
+    let linked = if cfg!(windows) { linked.is_ok() } else { linked.map(|()| true).unwrap() };
+    let sorted = |key, down| {
+        let list = list_viewable(dir.path(), key, down);
+        list.iter().map(|path| ui::file_name(path)).collect::<Vec<_>>()
+    };
+    let wanted = |names: &[&str]| {
+        names.iter().filter(|name| linked || **name != "link.png").map(|name| name.to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(sorted(Sort::Size, false), wanted(&["b.png", "link.png", "c9.png", "c10.png", "a.png"]));
+    assert_eq!(sorted(Sort::Size, true), wanted(&["a.png", "c10.png", "c9.png", "link.png", "b.png"]));
+    assert_eq!(sorted(Sort::Date, false), wanted(&["c9.png", "c10.png", "a.png", "b.png", "link.png"]));
+    assert_eq!(sorted(Sort::Name, true), wanted(&["link.png", "c10.png", "c9.png", "b.png", "a.png"]));
+    // a list of its own is sorted the same way
+    let mut list = list_viewable(dir.path(), Sort::Name, false);
+    sort(&mut list, Sort::Date, true);
+    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true));
+}
+
+#[test]
 fn a_running_job_keeps_the_picture_it_started_with() {
     let mut rig = Rig::new(2);
     // loaded ahead, so nothing but the job holds it back

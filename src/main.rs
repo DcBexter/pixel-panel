@@ -27,7 +27,7 @@ use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
 use rust_bausteine::settings::Problem;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, atomic::Ordering::Relaxed};
@@ -401,19 +401,12 @@ impl Eq for NaturalName {}
 
 /// The pictures of a folder.
 pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
-    list_files(dir, img::is_picture)
+    list_files(dir, img::is_picture, Sort::Name, false)
 }
 
 /// Everything in a folder that can be shown: pictures, video and sound.
 fn list_viewable(dir: &Path, key: Sort, down: bool) -> Vec<PathBuf> {
-    let mut list = list_files(dir, |path| img::is_picture(path) || media::is_media(path));
-    // by name it is sorted already
-    if key == Sort::Name && down {
-        list.reverse();
-    } else if key != Sort::Name {
-        sort(&mut list, key, down);
-    }
-    list
+    list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
 }
 
 /// Does what may take long on a thread, and wakes the window when the answer is there.
@@ -444,8 +437,8 @@ pub fn list_sorted_in_back(
     })
 }
 
-/// Sorted by name, which also puts files in order that have the same date or size.
-fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Vec<PathBuf> {
+    let mut known = HashMap::new();
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -453,17 +446,33 @@ fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
         .filter_map(|entry| {
             let path = entry.path();
             // the listing knows the type already; only a link has to be looked at
-            let is_file = || entry.file_type().is_ok_and(|kind| kind.is_file() || kind.is_symlink() && path.is_file());
-            (wanted(&path) && is_file()).then_some(path)
+            let kind = entry.file_type().ok().filter(|_| wanted(&path))?;
+            if !(kind.is_file() || kind.is_symlink() && path.is_file()) {
+                return None;
+            }
+            if matches!(key, Sort::Date | Sort::Size) {
+                // on Windows the listing knows these too, asking for each file takes a hundred times as long
+                let metadata = if kind.is_symlink() { std::fs::metadata(&path) } else { entry.metadata() };
+                known.extend(metadata.map(|metadata| (path.clone(), metadata)));
+            }
+            Some(path)
         })
         .collect();
-    sort(&mut list, Sort::Name, false);
+    // by name first, which also puts files in order that have the same date or size
+    sort(&mut list, Sort::Name, key == Sort::Name && down);
+    if key != Sort::Name {
+        sort_with(&mut list, key, down, |path| known.remove(path));
+    }
     list
 }
 
-pub fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
+fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
+    sort_with(list, key, down, |path| std::fs::metadata(path).ok());
+}
+
+/// `meta` is asked once for each file.
+fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>) {
     let name = |path: &Path| NaturalName(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
-    let meta = |path: &Path| std::fs::metadata(path).ok();
     match key {
         Sort::Off => return,
         Sort::Name => list.sort_by_cached_key(|path| name(path)),
