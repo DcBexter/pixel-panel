@@ -17,7 +17,7 @@ ab_glyph = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 color_quant = "2"
 eframe = { version = "0.38.1", default-features = false }
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.9", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.10", features = ["look", "settings", "update", "window"] }
 fast_image_resize = { version = "6.2", features = ["rayon"] }
 # zlib-rs packs PNG files five times as fast
 flate2 = { version = "1", features = ["zlib-rs"] }
