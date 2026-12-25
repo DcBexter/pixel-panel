@@ -1145,6 +1145,38 @@ fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
     }
 }
 
+/// The windows about the program and what is new in it come from rust-bausteine, all of them drawn in one place.
+#[test]
+fn the_window_about_the_program_keeps_the_keys_to_itself() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    rig.h.get_by_label("Zoom in").focus();
+    rig.h.run_steps(2);
+    let before = (rig.app().view.zoom, rig.app().position);
+    rig.app().run(Command::About);
+    rig.h.run_steps(3);
+    // neither the button behind it nor the arrow keys of the program
+    for key in [Key::Space, Key::ArrowRight, Key::T] {
+        press(&mut rig, NONE, key);
+    }
+    assert_eq!((rig.app().view.zoom, rig.app().position), before);
+    assert!(rig.app().update.is_open() && !rig.app().in_thumbs);
+    let outside = egui::LayerId::background();
+    for step in 0..40 {
+        press(&mut rig, NONE, Key::Tab);
+        let ctx = &rig.h.ctx;
+        let reached = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+        assert!(reached.is_none_or(|response| response.layer_id != outside), "Tab {step}");
+    }
+    // Esc closes this window and not the program
+    press(&mut rig, NONE, Key::Escape);
+    if rig.app().update.is_open() {
+        press(&mut rig, NONE, Key::Escape);
+    }
+    assert!(!rig.app().update.is_open() && !rig.app().closing);
+}
+
 #[test]
 fn keys_work_while_a_button_has_the_focus() {
     let _language = LANGUAGE.lock();
