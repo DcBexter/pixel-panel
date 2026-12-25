@@ -188,16 +188,21 @@ fn fill(img: &mut RgbaImage, at: Pos2, color: [u8; 4]) {
     let start = (at.x as u32, at.y as u32);
     let Some(&from) = img.get_pixel_checked(start.0, start.1) else { return };
     let mut seen = vec![false; width as usize * height as usize];
+    seen[start.1 as usize * width as usize + start.0 as usize] = true;
     let mut todo = vec![start];
     while let Some((x, y)) = todo.pop() {
-        let place = &mut seen[y as usize * width as usize + x as usize];
         let pixel = &mut img[(x, y)];
-        if std::mem::replace(place, true) || pixel.0.iter().zip(from.0).any(|(a, b)| a.abs_diff(b) > NEAR) {
+        if pixel.0.iter().zip(from.0).any(|(a, b)| a.abs_diff(b) > NEAR) {
             continue;
         }
         pixel.blend(&Rgba(color));
+        // marked before it waits, so that no pixel waits more than once
         todo.extend([(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)].into_iter().filter(
-            |next| next.0 < width && next.1 < height && !seen[next.1 as usize * width as usize + next.0 as usize],
+            |next| {
+                next.0 < width
+                    && next.1 < height
+                    && !std::mem::replace(&mut seen[next.1 as usize * width as usize + next.0 as usize], true)
+            },
         ));
     }
 }

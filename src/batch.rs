@@ -5,10 +5,10 @@ use crate::ops::{Colors, Effect, Op, Resize, Text};
 use chrono::{DateTime, Local};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// What a pattern can tell about a file.
@@ -17,6 +17,7 @@ pub struct FileFacts<'a> {
     /// the picture, when it is known already
     pub doc: Option<&'a Doc>,
     pub size: (u32, u32),
+    pub bpp: u32,
     /// place in the list and length of it
     pub index: usize,
     pub count: usize,
@@ -26,7 +27,7 @@ pub struct FileFacts<'a> {
 
 impl<'a> FileFacts<'a> {
     pub fn of_doc(doc: &'a Doc, index: usize, count: usize, number: i64) -> Self {
-        Self { path: &doc.path, doc: Some(doc), size: doc.frames[0].0.dimensions(), index, count, number }
+        Self { path: &doc.path, doc: Some(doc), size: doc.frames[0].0.dimensions(), bpp: doc.bpp, index, count, number }
     }
 }
 
@@ -93,7 +94,7 @@ fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
         }
         'W' => facts.size.0.to_string(),
         'H' => facts.size.1.to_string(),
-        'B' => facts.doc.map_or(32, |doc| doc.bpp).to_string(),
+        'B' => facts.bpp.to_string(),
         'S' => {
             let bytes = facts.doc.map(|doc| doc.bytes).or_else(|| Some(std::fs::metadata(facts.path).ok()?.len()));
             file_size(bytes.unwrap_or(0))
@@ -295,6 +296,22 @@ pub struct Progress {
     pub report: Mutex<Vec<String>>,
 }
 
+/// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
+/// the memory nobody uses, of which half may be taken.
+fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
+    (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
+}
+
+/// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
+/// are cores would not fit into the memory.
+pub fn group_size(files: &[PathBuf]) -> usize {
+    let pixels = |file: &PathBuf| image::image_dimensions(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
+    let largest = files.par_iter().map(pixels).max().unwrap_or(0);
+    let threads = rayon::current_num_threads();
+    let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));
+    if at_once < threads { at_once } else { files.len().max(1) }
+}
+
 /// What stays the same for all files of one run.
 struct Run {
     ops: Vec<Op>,
@@ -311,13 +328,36 @@ pub fn same_file(path: &Path) -> PathBuf {
     if cfg!(windows) { full.to_string_lossy().to_lowercase().into() } else { full }
 }
 
+/// Whether something has this name. `Path::exists` says no to a link that leads nowhere, which would then be replaced.
+pub fn name_exists(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Another file has the name `to` already. `file` itself can have it in another spelling.
+pub fn is_taken(to: &Path, file: &Path) -> bool {
+    let real = |path| std::fs::canonicalize(path).ok();
+    // Windows keeps some letters apart which are the same in lower case, such as ẞ and ß. The real path alone would not
+    // do: that of a link is the file it leads to.
+    let same = same_file(to) == same_file(file) && (!cfg!(windows) || real(to) == real(file));
+    !same && name_exists(to)
+}
+
 impl Batch {
     /// The new name of a file.
-    pub fn target(&self, file: &Path, doc: Option<&Doc>, size: (u32, u32), index: usize, count: usize) -> PathBuf {
-        let mut name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    pub fn target(&self, path: &Path, doc: Option<&Doc>, size: (u32, u32), index: usize, count: usize) -> PathBuf {
+        let bpp = doc.map_or(32, |doc| doc.bpp);
+        self.target_with(FileFacts { path, doc, size, bpp, index, count, number: 0 })
+    }
+
+    /// Like `target`; the number comes from the place in the list.
+    fn target_with(&self, mut facts: FileFacts) -> PathBuf {
+        let file = facts.path;
+        let mut name = file_stem(file);
         if self.mode != Mode::Convert {
-            let number = self.first_number + index as i64 * self.number_step;
-            let text = fill_pattern(&self.pattern, &FileFacts { path: file, doc, size, index, count, number });
+            facts.number = self.first_number + facts.index as i64 * self.number_step;
+            // a name is always inside the folder, so that one at the beginning says nothing new
+            let pattern = self.pattern.strip_prefix("$D").unwrap_or(&self.pattern);
+            let text = fill_pattern(pattern, &facts);
             // a pattern can make subfolders, but no characters which are not allowed
             name = text.chars().map(|character| if "<>:\"|?*".contains(character) { '-' } else { character }).collect();
         }
@@ -341,11 +381,7 @@ impl Batch {
             sources: files.iter().map(|file| same_file(file)).collect(),
             used_names: Mutex::default(),
         };
-        let one = |(index, file): (usize, &PathBuf)| {
-            if progress.stop.load(Relaxed) {
-                return;
-            }
-            let result = self.process_file(file, index, &run);
+        let tell = |file: &Path, result: Result<PathBuf, String>| {
             let line = match result {
                 Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to.display()),
                 Err(error) => {
@@ -357,53 +393,98 @@ impl Batch {
             progress.done.fetch_add(1, Relaxed);
         };
         if self.mode == Mode::Rename {
-            // one after the other, or numbers could be given out in the wrong order
-            files.iter().enumerate().for_each(one);
-        } else {
-            files.par_iter().enumerate().with_max_len(1).for_each(one);
+            return self.rename_all(files, &run, progress, tell);
         }
+        let size = group_size(files);
+        for (group, some) in files.chunks(size).enumerate() {
+            some.par_iter().enumerate().with_max_len(1).for_each(|(place, file)| {
+                if !progress.stop.load(Relaxed) {
+                    tell(file, self.convert_file(file, group * size + place, &run));
+                }
+            });
+        }
+    }
+
+    /// Gives all files their new names. One that another file of the run still has gets free first, so that p1, p2, p3
+    /// can become p2, p3, p4.
+    fn rename_all(
+        &self,
+        files: &[PathBuf],
+        run: &Run,
+        progress: &Progress,
+        tell: impl Fn(&Path, Result<PathBuf, String>),
+    ) {
+        let targets = self.new_names(files, run, progress);
+        // from here on it counts the renamed files
+        progress.done.store(0, Relaxed);
+        let Some(targets) = targets else { return };
+        let wanted: Vec<_> = targets.iter().map(|target| Some(same_file(target.as_ref().ok()?))).collect();
+        for chain in chains(files, &wanted) {
+            if progress.stop.load(Relaxed) {
+                return;
+            }
+            let (first, last) = (chain[0], chain[chain.len() - 1]);
+            let mut from = files[first].clone();
+            // the last one wants the name of the first, which steps aside
+            if last != first && wanted[last] == Some(same_file(&from)) {
+                let aside = from.with_added_extension(format!("{}.part", std::process::id()));
+                if std::fs::rename(&from, &aside).is_ok() {
+                    from = aside;
+                }
+            }
+            for index in chain.into_iter().rev() {
+                let file = &files[index];
+                let now = if index == first { &from } else { file };
+                tell(file, targets[index].clone().and_then(|to| rename(now, file, to)));
+            }
+        }
+    }
+
+    /// The new name of each file, before any gets it. None when that was cancelled.
+    fn new_names(&self, files: &[PathBuf], run: &Run, progress: &Progress) -> Option<Vec<Result<PathBuf, String>>> {
+        let needs_size = ["$W", "$H", "$B"].iter().any(|field| self.pattern.contains(field));
+        let new_name = |index: usize, file: &Path| {
+            let (size, bpp) = if needs_size { size_and_bpp(file, run.rotate)? } else { Default::default() };
+            let facts = FileFacts { path: file, doc: None, size, bpp, index, count: run.count, number: 0 };
+            Ok(self.free_name(file, self.target_with(facts), run))
+        };
+        // one after the other, or numbers could be given out in the wrong order
+        let one = |(index, file): (usize, &PathBuf)| {
+            progress.done.store(index, Relaxed);
+            (!progress.stop.load(Relaxed)).then(|| new_name(index, file))
+        };
+        files.iter().enumerate().map(one).collect()
     }
 
     /// The name itself, or with a number behind it when a file or another picture of this run has it.
     fn free_name(&self, file: &Path, plain: PathBuf, run: &Run) -> PathBuf {
         let mut taken = run.used_names.lock().unwrap();
         let source = same_file(file);
-        let mut to = plain.clone();
-        for copy_number in 2.. {
-            let id = same_file(&to);
-            let own = id == source;
+        let mut is_free = |to: &PathBuf| {
+            let id = same_file(to);
             let free = if self.mode == Mode::Rename {
-                own || !to.exists()
+                // the others of this run are about to give their names away
+                !name_exists(to) || run.sources.contains(&id)
             } else {
                 // replaces a picture only when that is allowed, and never another one of this run
-                !to.exists() || (self.overwrite && (own || !run.sources.contains(&id)))
+                !name_exists(to) || (self.overwrite && (id == source || !run.sources.contains(&id)))
             };
-            if free && taken.insert(id) {
-                break;
-            }
-            let end = plain.extension().unwrap_or_default().to_string_lossy();
-            to = plain.with_file_name(format!("{} ({copy_number}).{end}", file_stem(&plain)));
-        }
-        to
+            free && taken.insert(id)
+        };
+        let found = numbered(&plain).find(|to| is_free(to));
+        found.unwrap_or(plain)
     }
 
-    fn process_file(&self, file: &Path, index: usize, run: &Run) -> Result<PathBuf, String> {
-        let needs_size = ["$W", "$H", "$B"].iter().any(|field| self.pattern.contains(field));
-        let mut doc =
-            if self.mode != Mode::Rename || needs_size { Some(img::load(file, 0, run.rotate)?) } else { None };
-        if let Some(picture) = doc.as_mut().filter(|_| self.mode != Mode::Rename) {
-            apply_ops(picture, &run.ops)?;
-        }
-        let size = doc.as_ref().map_or((0, 0), |picture| picture.frames[0].0.dimensions());
-        let to = self.free_name(file, self.target(file, doc.as_ref(), size, index, run.count), run);
+    fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<PathBuf, String> {
+        let mut picture = img::load(file, 0, run.rotate)?;
+        apply_ops(&mut picture.frames, &run.ops)?;
+        let size = picture.frames[0].0.dimensions();
+        let to = self.free_name(file, self.target(file, Some(&picture), size, index, run.count), run);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        if self.mode == Mode::Rename {
-            return std::fs::rename(file, &to).map(|()| to).map_err(|error| error.to_string());
-        }
-        let picture = doc.ok_or("?")?;
-        img::save(&picture.frames, &to, &self.save, picture.exif.as_deref())?;
+        let frames = frames_for(&to, &picture, &run.ops, run.rotate)?;
+        img::save(&frames, &to, &self.save, picture.exif.as_deref())?;
         if let Some(time) = picture.modified.filter(|_| self.keep_date) {
             img::set_date(&to, time);
         }
@@ -414,24 +495,90 @@ impl Batch {
     }
 }
 
+/// The name itself, then the same with (2), (3) … behind it.
+fn numbered(plain: &Path) -> impl Iterator<Item = PathBuf> {
+    let end = plain.extension().unwrap_or_default().to_string_lossy();
+    let with_number = move |number: u32| plain.with_file_name(format!("{} ({number}).{end}", file_stem(plain)));
+    std::iter::once(plain.to_path_buf()).chain((2..).map(with_number))
+}
+
+/// What a pattern can tell about the picture itself, from the beginning of the file when that is enough.
+fn size_and_bpp(file: &Path, rotate: bool) -> Result<((u32, u32), u32), String> {
+    if let Some(header) = img::read_header(file, rotate) {
+        return Ok((header.size, header.bpp));
+    }
+    let picture = img::load(file, 0, rotate)?;
+    Ok((picture.frames[0].0.dimensions(), picture.bpp))
+}
+
+/// The files in groups: one, the one whose name it wants, the one whose name that one wants …
+fn chains(files: &[PathBuf], wanted: &[Option<PathBuf>]) -> Vec<Vec<usize>> {
+    let mut waiting: HashMap<PathBuf, usize> =
+        files.iter().enumerate().map(|(index, file)| (same_file(file), index)).collect();
+    let mut done = vec![false; files.len()];
+    let mut chains = Vec::new();
+    for first in 0..files.len() {
+        if !done[first] {
+            waiting.remove(&same_file(&files[first]));
+            let next = |&last: &usize| waiting.remove(wanted[last].as_ref()?);
+            let chain: Vec<usize> = std::iter::successors(Some(first), next).collect();
+            chain.iter().for_each(|&index| done[index] = true);
+            chains.push(chain);
+        }
+    }
+    chains
+}
+
+/// Gives a file its new name, unless another one has it. `now` is where the file is at the moment.
+fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
+    let result = if is_taken(&to, now) {
+        Err(tf("There is already a file with the name {}.", &[&to.display()]))
+    } else {
+        std::fs::create_dir_all(to.parent().unwrap_or(Path::new("")))
+            .and_then(|()| std::fs::rename(now, &to))
+            .map_err(|error| error.to_string())
+    };
+    let Err(error) = result else { return Ok(to) };
+    if now == file {
+        return Err(error);
+    }
+    // back from where it stepped aside, or beside its old name when another file has that by now
+    let back = numbered(file).find(|name| !name_exists(name)).filter(|name| std::fs::rename(now, name).is_ok());
+    match back.as_deref().unwrap_or(now) {
+        place if place == file => Err(error),
+        place => Err(format!("{error} ({})", place.display())),
+    }
+}
+
 /// Makes the changes to every frame.
-pub fn apply_ops(doc: &mut Doc, ops: &[Op]) -> Result<(), String> {
+pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op]) -> Result<(), String> {
     if !ops.is_empty() {
-        for (frame, _) in &mut doc.frames {
-            let picture = std::sync::Arc::make_mut(frame);
+        for (frame, _) in frames {
+            let picture = Arc::make_mut(frame);
             ops.iter().try_for_each(|op| op.run(picture, None))?;
         }
     }
     Ok(())
 }
 
+/// What a file with this name gets: a TIFF all pages with the changes, any other one what is in `doc`, where the changes
+/// are made already.
+pub fn frames_for(to: &Path, doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, String> {
+    doc.check_whole(to)?;
+    if doc.pages < 2 || !img::is_tiff(to) {
+        return Ok(doc.frames.clone());
+    }
+    let mut pages = img::all_pages(doc, rotate)?;
+    apply_ops(&mut pages, ops)?;
+    Ok(pages)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     fn about(path: &Path) -> FileFacts<'_> {
-        FileFacts { path, doc: None, size: (640, 480), index: 4, count: 12, number: 7 }
+        FileFacts { path, doc: None, size: (640, 480), bpp: 24, index: 4, count: 12, number: 7 }
     }
 
     #[test]
@@ -442,16 +589,14 @@ mod tests {
             ("*_x", "sea side_x".to_string()),
             ("img_###", "img_007".into()),
             ("$D$F  $X", format!("album{sep}sea side.jpg  5/12")),
-            ("$N $Wx$H #", "sea side 640x480 7".into()),
+            ("$N $Wx$H $B #", "sea side 640x480 24 7".into()),
             ("100$$ $q $", "100$ $q $".into()),
             ("$T(%Y)", String::new()),
-            ("$U(%Q", "x".into()),
         ] {
-            let got = fill_pattern(pattern, &about(&path));
-            if want != "x" {
-                assert_eq!(got, want, "{pattern}");
-            }
+            assert_eq!(fill_pattern(pattern, &about(&path)), want, "{pattern}");
         }
+        // without the closing bracket the text stays as it is
+        assert!(fill_pattern("$U(%Q", &about(&path)).ends_with("(%Q"));
         assert_eq!(fill_pattern("$U(%Y)", &about(&path)), Local::now().format("%Y").to_string());
         assert_eq!(fill_pattern("$U(%&)", &about(&path)), "%&");
         assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
@@ -521,11 +666,183 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut files = pictures(dir.path(), 4);
         files.push(dir.path().join("gone.png"));
-        let batch =
-            Batch { mode: Mode::Rename, pattern: "p#".into(), first_number: 1, overwrite: true, ..Default::default() };
+        let mut batch = Batch { mode: Mode::Rename, pattern: "$Dp#".into(), overwrite: true, ..Default::default() };
         let progress = Progress::default();
         batch.run(&files, true, &progress);
-        assert_eq!(progress.failed.load(Relaxed), 1);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+        assert_eq!((progress.done.load(Relaxed), progress.failed.load(Relaxed)), (5, 1), "{:?}", progress.report);
+        // each picture has a width of its own, by which it can be told
+        let widths = || {
+            let mut list: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| format!("{}={}", file_stem(&path), image::image_dimensions(path).unwrap().0))
+                .collect();
+            list.sort();
+            list.join(" ")
+        };
+        assert_eq!(widths(), "p1=40 p2=41 p3=42 p4=43");
+        // all names go round: the first is the last now
+        let turned: Vec<_> = [2, 3, 4, 1].map(|number| dir.path().join(format!("p{number}.png"))).into();
+        batch.run(&turned, true, &Progress::default());
+        assert_eq!(widths(), "p1=41 p2=42 p3=43 p4=40");
+        // a file that is not part of it keeps its name
+        batch.first_number = 2;
+        batch.run(&turned[3..], true, &Progress::default());
+        assert_eq!(widths(), "p2 (2)=41 p2=42 p3=43 p4=40");
+    }
+
+    #[test]
+    fn renaming_spares_what_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = pictures(dir.path(), 1);
+        files.push(dir.path().join("40.png"));
+        std::fs::write(&files[1], "damaged").unwrap();
+        let batch = Batch { mode: Mode::Rename, pattern: "$W".into(), ..Default::default() };
+        let progress = Progress::default();
+        batch.run(&files, true, &progress);
+        // the damaged one keeps its name, so the other one, 40 pixels wide, cannot have it
+        assert_eq!((progress.done.load(Relaxed), progress.failed.load(Relaxed)), (2, 2), "{:?}", progress.report);
+        assert_eq!(std::fs::read(&files[1]).unwrap(), b"damaged");
+        assert!(files[0].exists());
+    }
+
+    #[test]
+    fn a_file_that_stepped_aside_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let [aside, old, second, taken] =
+            ["a.png.1.part", "a.png", "a (2).png", "b.png"].map(|name| dir.path().join(name));
+        std::fs::write(&taken, "b").unwrap();
+        for (back, old_name_is_taken) in [(&old, false), (&second, true)] {
+            std::fs::write(&aside, "a").unwrap();
+            let error = rename(&aside, &old, taken.clone()).unwrap_err();
+            // another place than before is told
+            assert_eq!(error.contains("a (2).png"), old_name_is_taken, "{error}");
+            assert_eq!(std::fs::read(back).unwrap(), b"a");
+            assert!(!aside.exists() && std::fs::read(&taken).unwrap() == b"b");
+        }
+    }
+
+    #[test]
+    fn renaming_stops_between_two_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = pictures(dir.path(), 2);
+        files.reverse();
+        files.push(dir.path().join("x.png"));
+        std::fs::write(&files[2], "x").unwrap();
+        // p1 and p0 change their names, then x would become p2
+        let batch = Batch { mode: Mode::Rename, pattern: "p#".into(), first_number: 0, ..Default::default() };
+        let run = Run {
+            ops: Vec::new(),
+            rotate: true,
+            count: files.len(),
+            sources: files.iter().map(|file| same_file(file)).collect(),
+            used_names: Mutex::default(),
+        };
+        let (progress, told) = (Progress::default(), Mutex::new(Vec::new()));
+        // what stepped aside keeps its ending, so that it can be found should the program end here
+        let aside = dir.path().join(format!("p1.png.{}.part", std::process::id()));
+        batch.rename_all(&files, &run, &progress, |file, result| {
+            told.lock().unwrap().push((file_stem(file), result.is_ok(), aside.exists()));
+            progress.stop.store(true, Relaxed);
+        });
+        assert_eq!(*told.lock().unwrap(), [("p0".into(), true, true), ("p1".into(), true, false)]);
+        assert_eq!([0, 1].map(|index| image::image_dimensions(&files[index]).unwrap().0), [40, 41]);
+        assert!(files[2].exists() && !dir.path().join("p2.png").exists());
+    }
+
+    #[test]
+    fn a_name_is_taken_by_another_file_only() {
+        let dir = tempfile::tempdir().unwrap();
+        // the second is the sign for Kelvin, a file of its own on every system
+        let [small, kelvin, large] = ["k.png", "\u{212a}.png", "K.png"].map(|name| dir.path().join(name));
+        std::fs::write(&small, "k").unwrap();
+        assert!(!is_taken(&kelvin, &small) && !is_taken(&large, &small), "free, or the same file on Windows");
+        std::fs::write(&kelvin, "kelvin").unwrap();
+        assert!(rename(&small, &small, kelvin.clone()).is_err());
+        assert_eq!(std::fs::read(&kelvin).unwrap(), b"kelvin");
+        #[cfg(not(windows))]
+        {
+            std::fs::write(&large, "large").unwrap();
+            assert!(is_taken(&large, &small));
+            std::fs::remove_file(&large).unwrap();
+        }
+        rename(&small, &small, large.clone()).unwrap();
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert!(names.contains(&"K.png".into()) && !names.contains(&"k.png".into()), "{names:?}");
+    }
+
+    #[test]
+    fn a_link_that_leads_nowhere_has_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        std::fs::create_dir(at("gone")).unwrap();
+        crate::tests::link_folder(&at("a.png"), &at("gone"));
+        std::fs::remove_dir(at("gone")).unwrap();
+        std::fs::write(at("b.png"), "b").unwrap();
+        assert!(is_taken(&at("a.png"), &at("b.png")));
+        for mode in [Mode::Rename, Mode::Convert] {
+            let batch = Batch { mode, ..Default::default() };
+            let run =
+                Run { ops: Vec::new(), rotate: true, count: 1, sources: HashSet::new(), used_names: Mutex::default() };
+            assert_eq!(batch.free_name(&at("b.png"), at("a.png"), &run), at("a (2).png"));
+        }
+        // and what comes back after stepping aside does not replace it either
+        assert!(rename(&at("b.png"), &at("a.png"), at("a.png")).is_err());
+        assert!(at("a.png").symlink_metadata().is_ok() && at("a (2).png").exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn renaming_a_link_spares_the_file_it_leads_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let [file, link, new] = ["a.png", "link.png", "new.png"].map(|name| dir.path().join(name));
+        std::fs::write(&file, "a").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        // both lead to the same file, but the names are two
+        assert!(rename(&link, &link, file.clone()).is_err());
+        rename(&link, &link, new.clone()).unwrap();
+        assert!(!file.is_symlink() && std::fs::read(&file).unwrap() == b"a");
+        assert!(new.is_symlink() && !name_exists(&link));
+    }
+
+    #[test]
+    fn new_names_can_be_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = pictures(dir.path(), 2);
+        // a grey photo on its side, and a format where all of it has to be read
+        for name in ["photo.jpg", "moving.gif"] {
+            files.push(dir.path().join(name));
+            let picture = Arc::new(image::RgbaImage::new(30, 20));
+            img::save(&[(picture, 0)], files.last().unwrap(), &SaveOptions::default(), None).unwrap();
+        }
+        img::turn_jpeg(&files[2], img::JpegTurn::Right, false).unwrap();
+        let batch = Batch { mode: Mode::Rename, pattern: "$Wx$H $B".into(), ..Default::default() };
+        let run = || Run {
+            ops: Vec::new(),
+            rotate: true,
+            count: files.len(),
+            sources: HashSet::new(),
+            used_names: Mutex::default(),
+        };
+        let progress = Progress::default();
+        let names = batch.new_names(&files, &run(), &progress).unwrap();
+        let names: Vec<_> = names.into_iter().map(|name| file_stem(&name.unwrap())).collect();
+        assert_eq!(names, ["40x20 32", "41x20 32", "20x30 8", "30x20 32"]);
+        assert_eq!(progress.done.load(Relaxed), 3, "the bar moves");
+        progress.stop.store(true, Relaxed);
+        assert!(batch.new_names(&files, &run(), &progress).is_none());
+        batch.run(&files, true, &progress);
+        assert!(progress.done.load(Relaxed) == 0 && files.iter().all(|file| file.exists()));
+    }
+
+    #[test]
+    fn large_pictures_take_turns() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(pictures_at_once(16 * GB, 12_000_000, 16), 16);
+        assert_eq!(pictures_at_once(4 * GB, 50_000_000, 16), 2);
+        assert_eq!([pictures_at_once(0, 50_000_000, 16), pictures_at_once(GB, 0, 8)], [1, 8]);
+        // a header can claim 2^31 by 2^31 pixels: 2^62 times 16 bytes is more than a u64 holds
+        assert_eq!(pictures_at_once(GB, 1 << 62, 8), 1);
+        assert!(crate::sys::free_memory().is_some_and(|bytes| bytes > 1 << 20));
     }
 }

@@ -47,7 +47,7 @@ const HEVC: Extension = in_store("HEVC (H.265)", "ms-windows-store://pdp/?Produc
 const AV1: Extension = in_store("AV1", "ms-windows-store://pdp/?ProductId=9MVZQVXJBQ9V");
 const VP9: Extension = in_store("VP9", "ms-windows-store://pdp/?ProductId=9N4D0MSMP0PT");
 const MPEG2: Extension = in_store("MPEG-2", "ms-windows-store://pdp/?ProductId=9N95Q1ZZPMH4");
-const WEB: Extension = in_store("Ogg", "ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS");
+const OGG: Extension = in_store("Ogg", "ms-windows-store://pdp/?ProductId=9N5TDP8VCMHS");
 /// The N editions of Windows come without everything for video and sound.
 const FEATURES: Extension =
     Extension { name: NEEDED, address: "ms-settings:optionalfeatures", button: mark("Open the settings of Windows") };
@@ -77,7 +77,7 @@ fn extension_for(path: &Path) -> Option<Extension> {
     } else if has(b"V_MPEG2") || matches!(crate::img::ending(path).as_str(), "mpg" | "mpeg") {
         Some(MPEG2)
     } else {
-        data.starts_with(b"OggS").then_some(WEB)
+        data.starts_with(b"OggS").then_some(OGG)
     }
 }
 
@@ -183,10 +183,10 @@ impl App {
                     self.conf.remember(path);
                 }
             }
-            Err(Some(error)) => self.error = Some(format!("{}\n{error}", path.display())),
+            Err(Some(error)) => self.error = Some((path.to_path_buf(), error)),
             Err(None) => {
                 let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
-                self.error = Some(format!("{}\n{error}", path.display()));
+                self.error = Some((path.to_path_buf(), error));
                 self.extension = cfg!(windows).then_some(FEATURES);
                 self.unplayable = cfg!(windows);
             }
@@ -232,7 +232,7 @@ impl App {
             if let Some(extension) = self.extension {
                 error = tf("Windows needs an extension from the Microsoft Store for this file: {}", &[&extension.name]);
             }
-            self.error = Some(format!("{}\n{error}", path.display()));
+            self.error = Some((path, error));
             self.player = None;
         } else if self.in_thumbs {
             player.pause(true);
@@ -668,6 +668,15 @@ mod mpv {
                 ] {
                     (mpv.set_option)(handle, name.as_ptr(), value.as_ptr());
                 }
+                // a library that lacks one of these must not play: files could go online by themselves
+                for (name, value) in [
+                    // a list or a film of parts under the name of a video would open web addresses
+                    (c"access-references", c"no"),
+                    // and the description of a broadcast (SDP) a connection of its own, past the option above
+                    (c"demuxer-lavf-o", c"protocol_whitelist=file"),
+                ] {
+                    player.check((mpv.set_option)(handle, name.as_ptr(), value.as_ptr()))?;
+                }
                 player.check((mpv.initialize)(handle))?;
                 // MPV_RENDER_PARAM_API_TYPE: into the memory
                 let how = [Param { kind: 1, data: c"sw".as_ptr().cast() }, Param { kind: 0, data: null() }];
@@ -838,6 +847,14 @@ mod tests {
         assert!(!crate::img::is_picture(Path::new("a.mp4")));
     }
 
+    /// Only missing parts may end a test early. Past the capture of the tests, or a green one would hide it.
+    fn skipped(error: Option<String>) {
+        use std::io::Write;
+        assert_eq!(error, None);
+        let name = std::thread::current().name().unwrap_or_default().to_string();
+        let _ = writeln!(std::io::stderr(), "{name}: nothing checked, {NEEDED} or libmpv is missing");
+    }
+
     /// Plays a sound that is made here, up to its end. Servers have no parts for it, and that has to be told.
     #[test]
     fn a_sound_plays_to_its_end() {
@@ -848,7 +865,7 @@ mod tests {
         std::fs::write(&path, crate::tests::silence()).unwrap();
         let player = match Player::open(&path, 0.0, 0) {
             Ok(player) => player,
-            Err(error) => return assert_eq!(error, None),
+            Err(error) => return skipped(error),
         };
         let start = Instant::now();
         while !player.ended() && player.engine.error().is_none() {
@@ -863,7 +880,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// In Windows this needs the library in the folder of the settings; without it nothing is said.
+    /// In Windows this needs the library in the folder of the settings; without it the test says so.
     #[test]
     fn the_free_library_plays_a_sound() {
         let _one = crate::tests::one_player();
@@ -872,13 +889,51 @@ mod tests {
         std::fs::write(&path, crate::tests::silence()).unwrap();
         let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
             Ok(player) => player,
-            Err(error) => return assert_eq!(error, None),
+            Err(error) => return skipped(error),
         };
         let start = Instant::now();
         while !player.ended() {
             assert_eq!(player.engine.error(), None);
             assert!(start.elapsed() < Duration::from_secs(20), "it does not end");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Lists that call themselves a video must not reach the internet. Like above, only where the library is there.
+    #[test]
+    fn a_video_that_names_an_address_opens_nothing() {
+        let _one = crate::tests::one_player();
+        let dir = tempfile::tempdir().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}/a.mp4", listener.local_addr().unwrap());
+        // free again after this line, for whoever listens to the broadcast
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let broadcast = "v=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\n";
+        let manifest = "<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" mediaPresentationDuration=\"PT1S\" \
+            profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period><AdaptationSet mimeType=\"video/mp4\">\
+            <Representation id=\"1\" bandwidth=\"1\">";
+        let manifest_end = "</Representation></AdaptationSet></Period></MPD>";
+        for (name, text) in [
+            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}")),
+            ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
+            ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
+            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
+            ("edl.mp4", format!("# mpv EDL v0\n{address}\n")),
+            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n")),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
+                Ok(player) => player,
+                Err(error) => return skipped(error),
+            };
+            let start = Instant::now();
+            while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(listener.accept().is_err(), "{name} opens the address");
+            assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
         }
     }
 
@@ -897,7 +952,7 @@ mod tests {
         assert_eq!(found("a.mkv", b"\x1aE V_MPEGH/ISO/HEVC", b""), Some(HEVC));
         assert_eq!(found("a.webm", b"\x1aE V_VP9", b""), Some(VP9));
         assert_eq!(found("a.mpg", b"", b""), Some(MPEG2));
-        assert_eq!(found("a.ogg", b"OggS", b""), Some(WEB));
+        assert_eq!(found("a.ogg", b"OggS", b""), Some(OGG));
         // letters somewhere in the picture say nothing
         assert_eq!(found("a.mp4", b"hvc1", &track(b"apcn")), None);
     }
@@ -908,7 +963,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.mp4");
         std::fs::write(&path, "nothing").unwrap();
-        let Ok(player) = Player::open(&path, 0.0, 0) else { return };
+        let player = match Player::open(&path, 0.0, 0) {
+            Ok(player) => player,
+            Err(error) => return skipped(error),
+        };
         let start = Instant::now();
         while player.engine.error().is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "no error");

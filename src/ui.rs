@@ -5,7 +5,7 @@ use crate::img::JpegTurn;
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::sys::WallpaperMode;
 use crate::{App, Command, ops, plugin};
-use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, RichText, Vec2, pos2, vec2};
 use rust_bausteine::look::{self, icon, step};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -82,6 +82,11 @@ pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui
 pub fn with_spoken_name(response: egui::Response, name: &str) -> egui::Response {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
     response
+}
+
+/// A framed button that is only a sign; `name` is its tooltip, and what programs that read the screen say.
+pub fn sign_button(ui: &mut egui::Ui, on: bool, sign: &str, name: &str) -> bool {
+    with_spoken_name(ui.add_enabled(on, egui::Button::new(sign)), name).on_hover_text(name).clicked()
 }
 
 /// A menu of the menu bar, also for programs that read the screen aloud.
@@ -543,11 +548,19 @@ impl App {
 
     // ---- bars ----
 
+    fn icon_size(&self) -> f32 {
+        self.conf.icon_size.clamp(12.0, 64.0)
+    }
+
+    fn tool_size(&self) -> Vec2 {
+        Vec2::splat(self.icon_size()) + vec2(12.0, 14.0)
+    }
+
     fn tool(&mut self, ui: &mut egui::Ui, sign: &str, text: &str, command: Command) {
-        let (icon_size, text) = (self.conf.icon_size.clamp(12.0, 64.0), text.trim_end_matches(" …"));
-        let tool_button = egui::Button::new(RichText::new(sign).size(icon_size))
+        let text = text.trim_end_matches(" …");
+        let tool_button = egui::Button::new(RichText::new(sign).size(self.icon_size()))
             .frame_when_inactive(false)
-            .min_size(vec2(icon_size + 12.0, icon_size + 14.0));
+            .min_size(self.tool_size());
         let response = with_spoken_name(ui.add_enabled(self.allowed(command), tool_button), text);
         let tip = self.conf.keys.text(command).map_or(text.to_string(), |shortcut| format!("{text}  ({shortcut})"));
         if response.on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
@@ -556,7 +569,7 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().button_padding = egui::Vec2::splat(step::XS);
+        ui.spacing_mut().button_padding = Vec2::splat(step::XS);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
             self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
@@ -583,17 +596,24 @@ impl App {
 
     fn zoom_box(&mut self, ui: &mut egui::Ui) {
         let open = !self.frames.is_empty() && !self.in_thumbs;
-        ui.add_enabled_ui(open, |ui| {
-            let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
-            ui.add_space(step::XS);
-            let combo = egui::ComboBox::from_id_salt("zoom")
-                .width(72.0)
+        let now = if open { format!("{:.0} %", self.view.zoom * 100.0) } else { String::new() };
+        const WIDTH: f32 = 72.0;
+        // unlike a button it would not go to the next line by itself
+        if ui.available_size_before_wrap().x < WIDTH + 2.0 * step::XS {
+            ui.end_row();
+            // as high as the buttons that follow, or it would stand above their middle
+            ui.allocate_space(vec2(0.0, self.tool_size().y));
+        }
+        ui.add_space(step::XS);
+        let combo = ui.add_enabled_ui(open, |ui| {
+            egui::ComboBox::from_id_salt("zoom")
+                .width(WIDTH)
                 .selected_text(now)
                 .height(500.0)
-                .show_ui(ui, |ui| self.zoom_menu(ui));
-            with_spoken_name(combo.response, tr("Zoom"));
-            ui.add_space(step::XS);
+                .show_ui(ui, |ui| self.zoom_menu(ui))
         });
+        with_spoken_name(combo.inner.response, tr("Zoom"));
+        ui.add_space(step::XS);
     }
 
     /// The entries of the zoom box: the percentages, then the ways to fit.
@@ -631,9 +651,16 @@ impl App {
         });
     }
 
+    /// Which file of the list is shown, such as 3/12.
+    pub fn place(&self) -> String {
+        format!("{}/{}", self.position + 1, self.files.len().max(1))
+    }
+
     /// The texts at the left of the status bar: the folder list, or the picture shown.
     fn status_parts(&self) -> Vec<String> {
-        if self.in_thumbs {
+        if let Some(path) = self.slow_load() {
+            vec![tf("Loading {} …", &[&file_name(path)])]
+        } else if self.in_thumbs {
             self.thumbs.status()
         } else if let (Some(doc), Some(picture)) = (&self.doc, self.image()) {
             let (page, pages) = self.page_and_count();
@@ -658,8 +685,12 @@ impl App {
             parts
         } else if let Some(player) = &self.player {
             let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
-            let place = format!("{}/{}", self.position + 1, self.files.len().max(1));
-            vec![file_name(&player.path), place, crate::batch::file_size(size)]
+            vec![file_name(&player.path), self.place(), crate::batch::file_size(size)]
+        } else if self.loading() {
+            // a quick load shows a blank line of text; "No file is open" would only flicker
+            vec![" ".into()]
+        } else if let Some((path, _)) = self.failed() {
+            vec![file_name(path), self.place()]
         } else {
             vec![tr("No file is open (menu File, Open)").into()]
         }
