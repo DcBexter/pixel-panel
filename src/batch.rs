@@ -305,7 +305,7 @@ fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
 /// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
 /// are cores would not fit into the memory.
 pub fn group_size(files: &[PathBuf]) -> usize {
-    let pixels = |file: &PathBuf| image::image_dimensions(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
+    let pixels = |file: &PathBuf| img::size_in_file(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
     let largest = files.par_iter().map(pixels).max().unwrap_or(0);
     let threads = rayon::current_num_threads();
     let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));

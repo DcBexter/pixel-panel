@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZByteReaderTrait;
+use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
 pub const LIMIT: u64 = 2 << 30;
@@ -284,6 +287,32 @@ fn turned(img: RgbaImage, turn: Orientation) -> RgbaImage {
     img.into_rgba8()
 }
 
+/// Reads the beginning of a JPEG with the settings of `image`, which would read all of the file for it.
+fn jpeg_start<R: ZByteReaderTrait>(source: R) -> Option<JpegDecoder<R>> {
+    let options = DecoderOptions::default().set_strict_mode(false).set_max_width(usize::MAX);
+    let mut decoder = JpegDecoder::new_with_options(source, options.set_max_height(usize::MAX));
+    decoder.decode_headers().ok()?;
+    Some(decoder)
+}
+
+fn jpeg_size<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Option<(u32, u32)> {
+    let (width, height) = decoder.dimensions()?;
+    Some((width as u32, height as u32))
+}
+
+fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientation {
+    decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms)
+}
+
+/// Width and height as they are in the file, before it is turned.
+pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
+    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    if reader.format() == Some(ImageFormat::Jpeg) {
+        return jpeg_size(&jpeg_start(reader.into_inner())?);
+    }
+    reader.into_dimensions().ok()
+}
+
 /// What the beginning of a file tells about the picture, without reading its pixels.
 pub struct Header {
     pub format: String,
@@ -295,11 +324,17 @@ pub struct Header {
 /// None for files with several pictures, for those of plugins and for those whose beginning is damaged or whose end is
 /// missing: they have to be read. Damage in between goes unnoticed.
 pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
-    let open = || Some(std::io::BufReader::new(std::fs::File::open(path).ok()?));
-    let bytes = std::fs::metadata(path).ok()?.len();
+    // opened once: with a virus scanner that takes longer than all the reading
+    let file = std::fs::File::open(path).ok()?;
+    let bytes = file.metadata().ok()?.len();
+    let at = |place: SeekFrom| {
+        (&file).seek(place).ok()?;
+        Some(std::io::BufReader::new(&file))
+    };
+    let open = || at(SeekFrom::Start(0));
     let eight_at = |place: SeekFrom| {
-        let (mut file, mut eight) = (std::fs::File::open(path).ok()?, [0; 8]);
-        file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
+        let mut eight = [0; 8];
+        at(place)?.read_exact(&mut eight).ok()?;
         Some(eight)
     };
     let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
@@ -317,16 +352,19 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     if !one_and_whole {
         return None;
     }
-    let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
-    let (width, height) = decoder.dimensions();
+    let ((width, height), bpp, turn) = if format == ImageFormat::Jpeg {
+        let decoder = jpeg_start(open()?)?;
+        let bpp = if decoder.input_colorspace()? == ColorSpace::Luma { 8 } else { 24 };
+        (jpeg_size(&decoder)?, bpp, jpeg_orientation(&decoder))
+    } else {
+        let mut decoder = ImageReader::with_format(open()?, format).into_decoder().ok()?;
+        let bpp = decoder.original_color_type().bits_per_pixel() as u32;
+        (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
+    };
     check_size(width, height).ok()?;
-    let on_its_side = rotate && decoder.orientation().is_ok_and(|turn| turn.to_exif() > 4);
-    Some(Header {
-        format: format_name(format),
-        size: if on_its_side { (height, width) } else { (width, height) },
-        bpp: decoder.original_color_type().bits_per_pixel() as u32,
-        bytes,
-    })
+    let on_its_side = rotate && turn.to_exif() > 4;
+    let size = if on_its_side { (height, width) } else { (width, height) };
+    Some(Header { format: format_name(format), size, bpp, bytes })
 }
 
 /// The same as `into_rgba8`, on all cores.
@@ -959,7 +997,7 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
         num(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)? as usize,
     );
     let small = image::load_from_memory_with_format(exif_data.buf().get(at..)?.get(..len)?, ImageFormat::Jpeg).ok()?;
-    let (width, height) = image::image_dimensions(path).ok()?;
+    let (width, height) = size_in_file(path)?;
     // cameras put black bars around small pictures, and edited files keep the old one: then the proportions differ
     let differ = |a: f32, b: f32| (a / b - 1.0).abs() > 0.02;
     if small.width().max(small.height()) < side * 3 / 4
@@ -1004,6 +1042,7 @@ pub fn date_taken(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moxcms::ColorProfile;
 
     fn sample(width: u32, height: u32) -> RgbaImage {
         RgbaImage::from_fn(width, height, |x, y| image::Rgba([(x * 8) as u8, (y * 8) as u8, 90, 255]))
@@ -1171,6 +1210,59 @@ mod tests {
         bmp.resize(60, 0);
         assert!(decode(&bmp, Path::new("a.bmp"), 0, true).is_err());
         assert!(check_size(20_000, 20_000).is_ok());
+    }
+
+    /// The kinds of JPG there are, each a picture of this size.
+    fn all_kinds_of_jpg(width: u16, height: u16) -> Vec<(String, Vec<u8>)> {
+        use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+        let profile = ColorProfile::new_display_p3().encode().unwrap();
+        let exif =
+            |turn: u8| [b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0", &[turn, 0, 0, 0, 0, 0, 0, 0][..]].concat();
+        let kinds = [(ColorType::Luma, 1), (ColorType::Rgb, 3), (ColorType::Cmyk, 4), (ColorType::CmykAsYcck, 4)];
+        let mut list = Vec::new();
+        for (index, (kind, channels)) in kinds.into_iter().enumerate() {
+            // soft, as in a photo
+            let wave = |x: usize, y: usize, channel: usize| {
+                let turns = x as f32 / 300.0 * (channel + 1) as f32 + y as f32 / 250.0;
+                (128.0 + 100.0 * turns.sin()) as u8
+            };
+            let pixels: Vec<u8> = (0..height as usize)
+                .flat_map(|y| {
+                    (0..width as usize).flat_map(move |x| (0..channels).map(move |channel| wave(x, y, channel)))
+                })
+                .collect();
+            for turn in 1..=8 {
+                let mut data = Vec::new();
+                let mut encoder = Encoder::new(&mut data, 90);
+                encoder.set_progressive(turn % 2 == 0);
+                encoder.set_sampling_factor(if turn % 3 == 0 { SamplingFactor::F_2_2 } else { SamplingFactor::F_1_1 });
+                encoder.add_exif_metadata(&exif(turn)).unwrap();
+                if turn > 4 {
+                    encoder.add_icc_profile(&profile).unwrap();
+                }
+                encoder.encode(&pixels, width, height, kind).unwrap();
+                list.push((format!("{index}, turn {turn}"), data));
+            }
+        }
+        list
+    }
+
+    #[test]
+    fn the_beginning_of_a_jpg_tells_what_all_of_it_does() {
+        let dir = tempfile::tempdir().unwrap();
+        // the content counts, not the name
+        let path = dir.path().join("x.png");
+        for (what, data) in all_kinds_of_jpg(33, 20) {
+            std::fs::write(&path, &data).unwrap();
+            assert_eq!(size_in_file(&path), Some((33, 20)), "{what}");
+            for rotate in [false, true] {
+                let (header, doc) = (read_header(&path, rotate).unwrap(), load(&path, 0, rotate).unwrap());
+                let size = doc.frames[0].0.dimensions();
+                assert_eq!((header.size, header.bpp, header.format), (size, doc.bpp, doc.format), "{what}");
+            }
+        }
+        std::fs::write(&path, b"\xff\xd8\xff\xe0\0\x02 nothing").unwrap();
+        assert!(size_in_file(&path).is_none() && read_header(&path, true).is_none());
     }
 
     #[test]

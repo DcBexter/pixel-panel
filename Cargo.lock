@@ -3482,6 +3482,7 @@ dependencies = [
  "windows-core",
  "windows-sys 0.101.0",
  "winresource",
+ "zune-jpeg",
 ]
 
 [[package]]
