@@ -108,6 +108,14 @@ struct Subfolders {
     coming: Option<Receiver<Vec<(PathBuf, bool)>>>,
 }
 
+/// How a line of the tree came out the last time it was drawn.
+#[derive(Clone, Copy)]
+struct FolderLine {
+    scale: f32,
+    size: Vec2,
+    widgets: [egui::Id; 2],
+}
+
 /// The folders in this one, and whether the system hides them.
 fn subfolders(dir: &Path) -> Vec<(PathBuf, bool)> {
     let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
@@ -499,12 +507,23 @@ impl App {
         open: &mut bool,
         target_folder: &mut Option<PathBuf>,
     ) -> Rect {
+        // Out of sight a line only takes its room, thousands of folders would hold up every frame. The lines close by
+        // are there for Tab, the one with the focus keeps it, and a program that reads aloud finds them all.
+        let known: Option<FolderLine> = ui.data(|data| data.get_temp(id));
+        let scale = ui.pixels_per_point();
+        if let Some(known) = known.filter(|known| known.scale == scale)
+            && !ui.clip_rect().y_range().expand(500.0).contains(ui.cursor().top())
+            && !ui.memory(|memory| memory.focused().is_some_and(|focus| known.widgets.contains(&focus)))
+            && ui.ctx().accesskit_node_builder(ui.unique_id(), |_| ()).is_none()
+        {
+            return ui.allocate_space(known.size).1;
+        }
         let line = ui.horizontal(|ui| {
             // look: one level of the tree
             ui.add_space(depth as f32 * 14.0);
             // look: the caret belongs to its folder
             ui.spacing_mut().item_spacing.x = 2.0;
-            Self::folder_caret(ui, dir, id, open);
+            let caret = Self::folder_caret(ui, dir, id, open);
             let sign = if depth == 0 { icon::HARD_DRIVE } else { icon::FOLDER };
             let name = ui::file_name(dir);
             let label = ui::with_spoken_name(ui.selectable_label(here, format!("{sign}  {name}")), &name);
@@ -514,12 +533,20 @@ impl App {
             if label.double_clicked() {
                 ui.data_mut(|data| data.insert_temp(id, !*open));
             }
+            for widget in [&caret, &label] {
+                if widget.gained_focus() && !ui.clip_rect().contains_rect(widget.rect) {
+                    widget.scroll_to_me(None);
+                }
+            }
+            [caret.id, label.id]
         });
-        line.response.rect
+        let rect = line.response.rect;
+        ui.data_mut(|data| data.insert_temp(id, FolderLine { scale, size: rect.size(), widgets: line.inner }));
+        rect
     }
 
     /// The caret that opens or closes a folder; a click toggles it and remembers it under the id.
-    fn folder_caret(ui: &mut egui::Ui, dir: &Path, id: egui::Id, open: &mut bool) {
+    fn folder_caret(ui: &mut egui::Ui, dir: &Path, id: egui::Id, open: &mut bool) -> egui::Response {
         let sign = if *open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
         let caret = egui::Button::new(RichText::new(sign).size(11.0)).frame(false).min_size(vec2(16.0, 20.0));
         let caret = ui::with_spoken_name(ui.add(caret), &tf("Folders in {}", &[&ui::file_name(dir)]));
@@ -528,6 +555,7 @@ impl App {
             *open = !*open;
             ui.data_mut(|data| data.insert_temp(id, *open));
         }
+        caret
     }
 
     fn grid(&mut self, ui: &mut egui::Ui) {
@@ -768,6 +796,64 @@ mod tests {
             let found = thumbs.subfolders(&egui::Context::default(), "x".as_ref());
             assert_eq!(found, shown.iter().map(|name| Path::new("x").join(name)).collect::<Vec<_>>(), "{open}");
         }
+    }
+
+    #[test]
+    fn lines_of_the_tree_out_of_sight_only_take_their_room() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = channel();
+        let mut app = App::new(&ctx, Default::default(), Default::default(), tx, rx);
+        let dirs: Vec<PathBuf> = (0..300).map(|index| format!("{index}{}", "x".repeat(index / 9)).into()).collect();
+        // the lines drawn, the room all of them take, and how far it is scrolled
+        let mut frame = |events: Vec<egui::Event>, offset: Option<f32>| {
+            let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0));
+            let mut seen = (0, Vec2::ZERO, 0.0);
+            let mut out =
+                ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| {
+                    let mut area = egui::ScrollArea::both().auto_shrink(false);
+                    area = if let Some(offset) = offset { area.vertical_scroll_offset(offset) } else { area };
+                    let out = area.show(ui, |ui| dirs.iter().for_each(|dir| app.folder_row(ui, dir, 1, &mut None)));
+                    let drawn = |dir: &&PathBuf| {
+                        let line: FolderLine =
+                            ui.data(|data| data.get_temp(egui::Id::unique(("folder", *dir)))).unwrap();
+                        ui.ctx().viewport(|viewport| viewport.this_pass.widgets.contains(line.widgets[1]))
+                    };
+                    seen = (dirs.iter().filter(drawn).count(), out.content_size, out.state.clamped_offset().y);
+                });
+            out.textures_delta.clear();
+            seen
+        };
+        let (all, size, _) = frame(Vec::new(), None);
+        assert_eq!(all, dirs.len(), "each is measured once");
+        for offset in [0.0, 3000.0] {
+            let (drawn, room, _) = frame(Vec::new(), Some(offset));
+            assert!((10..100).contains(&drawn), "{drawn}");
+            assert_eq!(room, size);
+        }
+        // Tab goes through all of them and takes the tree along, two stops for each
+        frame(Vec::new(), Some(0.0));
+        let tab = |pressed| egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        for _ in 0..200 {
+            frame(vec![tab(true), tab(false)], None);
+            frame(Vec::new(), None);
+        }
+        let focus = ctx.memory(|memory| memory.focused());
+        let line = |dir: &PathBuf| ctx.data(|data| data.get_temp::<FolderLine>(egui::Id::unique(("folder", dir))));
+        let at = dirs.iter().position(|dir| line(dir).is_some_and(|line| line.widgets.contains(&focus.unwrap())));
+        assert_eq!(at, Some(99));
+        // the one with the focus keeps it when it is scrolled away
+        frame(Vec::new(), Some(0.0));
+        frame(Vec::new(), Some(0.0));
+        assert_eq!(ctx.memory(|memory| memory.focused()), focus);
+        // a program that reads the screen aloud finds all of them
+        ctx.enable_accesskit();
+        assert_eq!(frame(Vec::new(), None).0, dirs.len());
     }
 
     #[test]
