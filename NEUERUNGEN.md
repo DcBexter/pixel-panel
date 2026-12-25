@@ -1,3 +1,13 @@
+## Neu in 0.11.0
+
+- **Standardprogramm:** Pixel Panel lässt sich jetzt auch für PDF, Videos und Ton als Standard wählen und steht bei diesen Dateien unter „Öffnen mit“. Windows verlangt die Wahl weiter für jeden Dateityp einzeln. Unter Linux gilt „Als Standard für alle festlegen“ auch für die neuen Typen.
+- **SVG:** Eine beschädigte oder bösartige SVG-Zeichnung beendet das Programm nicht mehr und beschäftigt es nicht mehr endlos, auch nicht in der Übersicht. Wie bei PDF zeichnen eigene Prozesse mit begrenztem Arbeitsspeicher und etwa einer Minute Zeit. Reicht das nicht, sagt eine Meldung das. Das gilt für alle Plugins, die Dateien öffnen.
+
+## New in 0.11.0
+
+- **Default program:** Pixel Panel can now be chosen as the default for PDF, videos and sound too, and is listed for these files under “Open with”. Windows still wants the choice for each file type separately. On Linux, “Make it the default for all” includes the new types.
+- **SVG:** A damaged or malicious SVG drawing no longer ends the program or keeps it busy forever, not even in the overview. As with PDF, processes of their own draw it, with limited memory and about a minute of time. When that is not enough, a message says so. This holds for all plugins that open files.
+
 ## Neu in 0.10.0
 
 - **PDF:** Eine beschädigte oder bösartige PDF zu öffnen, beendet das Programm nicht mehr, auch nicht in der Übersicht. Eigene Prozesse zeichnen die Seiten. Jeder bekommt höchstens 4 GB Arbeitsspeicher, weniger, wenn weniger frei ist, und für jede Seite etwa eine Minute. Reicht das nicht, sagt eine Meldung das, und alles andere läuft weiter.
