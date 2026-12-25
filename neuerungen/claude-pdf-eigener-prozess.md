@@ -1,7 +1,7 @@
 ## Neu
 
-- **PDF:** Eine beschädigte oder bösartige PDF kann das Programm nicht mehr beenden, auch nicht in der Übersicht. Jede Seite wird getrennt gezeichnet und darf höchstens 4 GB Arbeitsspeicher und eine Minute brauchen. Klappt das nicht, sagt eine Meldung das, und alles andere läuft weiter.
+- **PDF:** Eine beschädigte oder bösartige PDF zu öffnen, beendet das Programm nicht mehr, auch nicht in der Übersicht. Ein eigener Prozess mit begrenztem Arbeitsspeicher (etwa 4 GB) und höchstens einer Minute Zeit zeichnet die Seiten. Klappt das nicht, sagt eine Meldung das, und alles andere läuft weiter.
 
 ## New
 
-- **PDF:** A damaged or malicious PDF can no longer end the program, not even in the overview. Each page is drawn separately and may take at most 4 GB of memory and one minute. When that is not enough, a message says so, and everything else goes on working.
+- **PDF:** Opening a damaged or malicious PDF no longer ends the program, not even in the overview. A process of its own with limited memory (about 4 GB) and at most a minute of time draws the pages. When that is not enough, a message says so, and everything else goes on working.
