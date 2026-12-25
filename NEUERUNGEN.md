@@ -1,3 +1,29 @@
+## Neu in 0.7.1
+
+- **Titelleiste:** Sie behält unter Windows ihre Farbe, auch wenn sich in Windows eine Einstellung ändert.
+- **Updates:** Reißt die Verbindung ab, meldet das Programm es nach 15 Sekunden, statt bis zu einer halben Stunde zu warten.
+- **Kleine Fenster:** Die Knöpfe im Über-Fenster werden nicht mehr abgeschnitten.
+- **Ränder:** Leere Kästchen, Felder und Knöpfe heben sich deutlicher vom Hintergrund ab.
+- **Schneller da, weniger Arbeitsspeicher:** Das Fenster öffnet sich schneller, und das Programm braucht deutlich weniger Arbeitsspeicher.
+- Kleine Verbesserungen im Hintergrund
+- **Neuerungen:** Die Stichworte im Update-Fenster sind fett und so schneller zu finden.
+- **Vorlesen:** Wird das Fenster mit allen Versionen vorgelesen, nennt jeder Knopf seine Version.
+- **Kleine Fenster:** Die Knöpfe im Über-Fenster werden nicht mehr abgeschnitten, und die Tabulatortaste rollt dort zu allem, was sie erreicht.
+- **Fedora, openSUSE und Arch:** Dateinamen in weiteren Schriften, etwa Georgisch, erscheinen auch dort, wenn DejaVu installiert ist.
+
+## New in 0.7.1
+
+- **Title bar:** On Windows it keeps its colour, even when a setting changes in Windows.
+- **Updates:** When the connection breaks off, the program says so after 15 seconds instead of waiting for up to half an hour.
+- **Small windows:** The buttons of the About window are no longer cut off.
+- **Borders:** Empty checkboxes, fields and buttons stand out more clearly from the background.
+- **Opens faster, less memory:** The window opens faster, and the program needs much less memory.
+- Small improvements behind the scenes
+- **What is new:** The key words in the update window are bold and quicker to find.
+- **Screen readers:** In the window with all versions, every button says which version it installs.
+- **Small windows:** The buttons of the About window are no longer cut off, and the Tab key scrolls to everything it reaches there.
+- **Fedora, openSUSE and Arch:** File names in further scripts such as Georgian show there too when DejaVu is installed.
+
 ## Neu in 0.7.0
 
 - **Schneller:** große Bilder zoomen, viele Bilder nach ihrer Größe umbenennen, Füllen und Texthintergrund.
