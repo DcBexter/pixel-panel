@@ -295,6 +295,7 @@ impl App {
                 self.item(ui, tr("Command line"), Command::CommandLine);
                 ui.separator();
                 self.item(ui, tr("Look for updates"), Command::Update);
+                self.item(ui, tr("What is new?"), Command::WhatsNew);
                 self.item(ui, tr("About Pixel Panel"), Command::About);
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
