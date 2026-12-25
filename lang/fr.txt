@@ -418,6 +418,7 @@ The download broke off:=Le téléchargement a été interrompu :
 The file loaded is damaged. Nothing was changed.=Le fichier téléchargé est endommagé. Rien n’a été modifié.
 The free libmpv of the mpv project plays nearly every file.=La bibliothèque gratuite libmpv du projet mpv lit presque tous les fichiers.
 The mouse wheel goes to the next picture=La molette passe à l’image suivante
+The mouse wheel zooms without Ctrl=La molette zoome sans Ctrl
 The name cannot be empty and cannot contain a slash or backslash.=Le nom ne peut pas être vide ni contenir de barre oblique ou inversée.
 The one before=Le précédent
 The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.=L’image ne peut pas être affichée. Le fichier est peut-être endommagé ou dans un format que Pixel Panel ne sait pas lire.

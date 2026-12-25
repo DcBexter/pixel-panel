@@ -463,7 +463,8 @@ impl App {
         let (delta, pinch, events) =
             ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone()));
         let (lines, ctrl) = wheel_lines(events);
-        if ctrl {
+        // without lines it may be a pinch
+        if ctrl || (self.conf.wheel_zooms && lines != 0.0) {
             if lines != 0.0 {
                 self.zoom_step(lines > 0.0, pos);
             }
@@ -477,7 +478,7 @@ impl App {
         let fits = size.y * self.view.zoom <= area.y + 1.0 && size.x * self.view.zoom <= area.x + 1.0;
         if self.conf.wheel_browses && fits {
             self.wheel_browse(lines);
-        } else if delta != Vec2::ZERO {
+        } else if delta != Vec2::ZERO && !self.conf.wheel_zooms {
             self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
         }
     }

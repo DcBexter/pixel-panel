@@ -77,6 +77,8 @@ pub struct Conf {
     #[serde(alias = "back")]
     pub background: [u8; 3],
     pub wheel_browses: bool,
+    /// without ctrl too
+    pub wheel_zooms: bool,
     pub centered: bool,
     pub loop_folder: bool,
     pub sort: Sort,
@@ -132,6 +134,7 @@ impl Default for Conf {
             checkers: false,
             background: [0; 3],
             wheel_browses: true,
+            wheel_zooms: false,
             centered: true,
             loop_folder: false,
             sort: Sort::Name,
