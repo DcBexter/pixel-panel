@@ -1470,12 +1470,9 @@ impl App {
         files.retain(|path| img::is_jpeg(path));
         let keep_date = self.conf.save_options.keep_date;
         self.run_in_background(tr("Working …"), move || {
-            let bad: Vec<String> = files
-                .iter()
-                .filter_map(|file| {
-                    Some(format!("{}: {}", file.display(), img::turn_jpeg(file, turn, keep_date).err()?))
-                })
-                .collect();
+            // each error names its file
+            let bad: Vec<String> =
+                files.iter().filter_map(|file| img::turn_jpeg(file, turn, keep_date).err()).collect();
             Box::new(move |app| {
                 for file in &files {
                     app.forget_loaded(file);

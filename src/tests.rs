@@ -1283,6 +1283,20 @@ fn the_picture_before_is_shown_with_the_space_bar_too() {
 }
 
 #[test]
+fn a_photo_that_cannot_be_turned_is_named_once() {
+    let mut rig = Rig::new(1);
+    let photo = rig.file("bad.jpg");
+    img::save(&rig.app().frames.clone(), &photo, &Default::default(), None).unwrap();
+    rig.app().open(&photo);
+    rig.wait(|app| app.path().is_some_and(|path| path.ends_with("bad.jpg")) && !app.loading());
+    std::fs::write(&photo, "nothing").unwrap();
+    rig.app().turn_without_loss(img::JpegTurn::Right);
+    rig.wait(|app| app.message.is_some());
+    let text = rig.app().message.take().unwrap().1;
+    assert_eq!(text.matches("bad.jpg").count(), 1, "{text}");
+}
+
+#[test]
 fn every_file_that_could_not_be_moved_is_named() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
