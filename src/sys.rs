@@ -294,10 +294,25 @@ mod os {
             .collect()
     }
 
-    /// Output of a program with a window goes to the console it was started from.
+    /// Output of a program with a window goes to the console it was started from. What cmd has sent into a file or to
+    /// another program stays there: attaching puts the console in its place.
     pub fn attach_console() {
-        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_UNKNOWN, GetFileType};
+        use windows_sys::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            SetStdHandle,
+        };
+        let places = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE];
+        // SAFETY: the handles are only asked for and put back; one that leads nowhere is told as unknown
+        unsafe {
+            let before = places.map(|place| GetStdHandle(place));
+            AttachConsole(ATTACH_PARENT_PROCESS);
+            for (place, handle) in places.into_iter().zip(before) {
+                if GetFileType(handle) != FILE_TYPE_UNKNOWN {
+                    SetStdHandle(place, handle);
+                }
+            }
+        }
     }
 
     /// 0 all screens, 1 the screen with the pointer, 2 the window in front, 3 all screens to choose from
