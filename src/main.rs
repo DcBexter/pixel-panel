@@ -19,6 +19,7 @@ mod thumbs;
 mod ui;
 mod update;
 mod view;
+mod worker;
 
 use conf::{Advance, Conf, Fit, Sort};
 use dialogs::Dialog;
@@ -225,10 +226,7 @@ pub struct App {
 
 fn main() {
     sys::only_system_libraries();
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == pdf::WORKER) {
-        pdf::worker(args.next().unwrap_or_default().as_ref());
-    }
+    worker::run_if_asked(std::env::args_os().skip(1));
     sys::attach_console();
     let (conf, problem) = conf::load();
     lang::set_language(&conf.language());

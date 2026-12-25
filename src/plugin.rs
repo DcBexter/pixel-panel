@@ -1,10 +1,12 @@
 //! Plugins: shared libraries in the `Plugins` folder which open more formats or add effects.
 //! The interface is described in plugins/README.md.
+use crate::worker::{Pool, Requests, Work};
 use image::RgbaImage;
 use libloading::Library;
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Goes up when the interface changes; plugins with another number are listed, but not used.
 pub const ABI: u32 = 1;
@@ -45,6 +47,8 @@ pub struct Plugin {
     /// why it is not used
     pub problem: Option<String>,
     pub disabled: bool,
+    /// the processes that open files with it
+    workers: Pool,
     load: Option<LoadFn>,
     effect: Option<EffectFn>,
     free: Option<FreeFn>,
@@ -115,6 +119,7 @@ fn open_library(file: PathBuf, off: &[String]) -> Plugin {
         effects: Vec::new(),
         problem: None,
         disabled: off.contains(&stem),
+        workers: Pool::new(Work::Plugin, &file),
         load: None,
         effect: None,
         free: None,
@@ -170,23 +175,24 @@ impl Plugin {
         self.file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
     }
 
-    /// Lets the plugin fill in a picture and takes a copy of it.
-    fn picture(&self, call: impl FnOnce(*mut Picture) -> i32) -> Result<RgbaImage, String> {
+    /// Lets the plugin fill in a picture and hands over its size and pixels.
+    fn picture<T>(
+        &self,
+        fill: impl FnOnce(*mut Picture) -> i32,
+        take: impl FnOnce((u32, u32), &[u8]) -> T,
+    ) -> Result<T, String> {
         let mut out = Picture { width: 0, height: 0, pixels: std::ptr::null_mut(), len: 0 };
-        let code = call(&mut out);
+        let code = fill(&mut out);
         let want = (out.width as usize).checked_mul(out.height as usize).and_then(|count| count.checked_mul(4));
-        let img = if code == 0 && !out.pixels.is_null() && want == Some(out.len) && out.len > 0 {
-            // SAFETY: the plugin says that so many bytes are there
-            let data = unsafe { std::slice::from_raw_parts(out.pixels, out.len) }.to_vec();
-            RgbaImage::from_raw(out.width, out.height, data)
-        } else {
-            None
-        };
+        let whole = code == 0 && !out.pixels.is_null() && want == Some(out.len) && out.len > 0;
+        // SAFETY: the plugin says that so many bytes are there
+        let taken =
+            whole.then(|| take((out.width, out.height), unsafe { std::slice::from_raw_parts(out.pixels, out.len) }));
         if let Some(free) = self.free.filter(|_| !out.pixels.is_null()) {
             // SAFETY: it is the picture the plugin has just made
             unsafe { free(&mut out) };
         }
-        img.ok_or_else(|| format!("{}: {code}", self.name))
+        taken.ok_or_else(|| format!("{}: {code}", self.name))
     }
 }
 
@@ -199,12 +205,28 @@ pub fn effects() -> Vec<String> {
     active().flat_map(|plugin| plugin.effects.iter().cloned()).collect()
 }
 
-/// The picture when a plugin opens files with this ending.
+/// The picture when a plugin opens files with this ending. A process of its own does that, see worker.rs.
 pub fn load_picture(ending: &str, data: &[u8]) -> Option<Result<RgbaImage, String>> {
     let plugin = active().find(|plugin| plugin.endings.iter().any(|supported| supported == ending))?;
-    let function = plugin.load?;
-    // SAFETY: the pointer and the length belong together, `out` is there during the call
-    Some(plugin.picture(|out| unsafe { function(data.as_ptr(), data.len(), out) }))
+    Some(plugin.workers.draw(data).map(|drawn| drawn.picture))
+}
+
+/// The work of the process: a picture for each file that comes. It has only this one plugin.
+pub fn draw_files(library: &Path, requests: &mut Requests) -> Result<(), String> {
+    /// Starting takes longer than drawing a small file, so the process stays for the next ones.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    let plugin = open_library(library.into(), &[]);
+    let function = plugin.load.ok_or("pp_load?")?;
+    while let Some(data) = requests.next(PATIENCE) {
+        // SAFETY: the pointer and the length belong together, `out` is there during the call
+        let fill = |out| unsafe { function(data.as_ptr(), data.len(), out) };
+        let Ok(sent) = plugin.picture(fill, |size, pixels| requests.send(size, pixels, 0, 1)) else {
+            // maybe it had too little memory: without an answer the program tries once more with more of it
+            return Ok(());
+        };
+        sent?;
+    }
+    Ok(())
 }
 
 pub fn run_effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImage, String> {
@@ -214,5 +236,108 @@ pub fn run_effect(name: &str, strength: i32, img: &RgbaImage) -> Result<RgbaImag
     let (plugin, index, function) = found.ok_or_else(|| format!("{name}?"))?;
     let from = Picture { width: img.width(), height: img.height(), pixels: img.as_ptr().cast_mut(), len: img.len() };
     // SAFETY: the plugin only reads `from`, which is what `const` in the interface says
-    plugin.picture(|out| unsafe { function(index as u32, strength, &from, out) })
+    let fill = |out| unsafe { function(index as u32, strength, &from, out) };
+    plugin
+        .picture(fill, |(width, height), pixels| RgbaImage::from_raw(width, height, pixels.to_vec()))?
+        .ok_or("size".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worker::tests::{ends_with_the_program, processes, stop_idle, takes_too_long};
+    use crate::worker::{MOST_TIME, cannot_open};
+    use std::io::Write;
+    use std::sync::LazyLock;
+
+    /// The plugin for SVG. `cargo test` makes no library of it that could be loaded.
+    fn svg() -> Plugin {
+        static FILE: LazyLock<PathBuf> = LazyLock::new(|| {
+            let mut cargo = std::process::Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()));
+            // with the whole workspace the libraries it needs are the ones that are there already
+            cargo.args(["build", "--workspace", "--lib", "--locked", "--message-format=json"]);
+            let built = cargo.current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
+            assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+            let messages = built.stdout.split(|&byte| byte == b'\n');
+            let messages = messages.filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok());
+            let files = messages.filter(|message| message["target"]["name"] == "pixel_panel_svg");
+            let files = files.flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default());
+            let mut files = files.filter_map(|file| file.as_str().map(PathBuf::from));
+            files.find(|file| file.extension().is_some_and(|end| end == std::env::consts::DLL_EXTENSION)).unwrap()
+        });
+        let plugin = open_library(FILE.clone(), &[]);
+        assert_eq!((plugin.problem.as_deref(), &plugin.endings[..]), (None, &["svg".into(), "svgz".into()][..]));
+        plugin
+    }
+
+    fn drawing(inside: &str) -> Vec<u8> {
+        let kind = r#"xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink""#;
+        format!(r#"<svg {kind} width="64" height="48">{inside}</svg>"#).into_bytes()
+    }
+
+    fn packed(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn a_process_draws_the_same_picture() {
+        let plugin = svg();
+        let here = |data: &[u8]| {
+            let fill = |out| unsafe { plugin.load.unwrap()(data.as_ptr(), data.len(), out) };
+            let copy = |(width, height), pixels: &[u8]| RgbaImage::from_raw(width, height, pixels.to_vec()).unwrap();
+            plugin.picture(fill, copy).unwrap()
+        };
+        let files = [
+            std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/packaging/icon.svg")).unwrap(),
+            drawing(r#"<text x="4" y="30" font-size="20" font-family="sans-serif">Text</text>"#),
+            packed(&drawing(r#"<circle cx="20" cy="20" r="15" fill="teal" opacity="0.4"/>"#)),
+        ];
+        for data in &files {
+            let drawn = plugin.workers.draw(data).unwrap();
+            assert_eq!((drawn.page, drawn.pages), (0, 1));
+            assert!(drawn.picture == here(data));
+        }
+        assert_eq!(processes(&plugin.workers), 1, "one for all of them");
+        // the first thread of a program does not have room for that many groups in each other
+        let deep = ["<g opacity='0.9'>".repeat(1000), "<path d='M0 0h9v9z'/>".into(), "</g>".repeat(1000)].concat();
+        assert!(plugin.workers.draw(&drawing(&deep)).is_ok());
+        stop_idle(&plugin.workers);
+        assert!(plugin.workers.draw(&files[0]).is_ok());
+        assert_eq!(processes(&plugin.workers), 1);
+    }
+
+    #[test]
+    fn a_trap_costs_only_its_own_file() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let plugin = svg();
+        // PNG files without their pixels, which say that they have 14 000 and 300 000 on each side: 784 MB and 360 GB
+        let [large, trap] = [
+            "iVBORw0KGgoAAAANSUhEUgAANrAAADawCAYAAACk2/VpAAAAAElEQVQ1rwYeAAAAAElFTkSuQmCC",
+            "iVBORw0KGgoAAAANSUhEUgAEk+AABJPgCAYAAAADtKSQAAAAAElEQVQ1rwYeAAAAAElFTkSuQmCC",
+        ]
+        .map(|png| drawing(&format!(r#"<image width="64" height="48" xlink:href="data:image/png;base64,{png}"/>"#)));
+        let with = |memory| plugin.workers.start(memory, MOST_TIME).unwrap().draw(&large).unwrap();
+        assert!(with(256 << 20).is_none(), "the limit holds");
+        assert!(with(2 << 30).is_some());
+        for broken in [&trap[..], b"<svg"] {
+            assert_eq!(plugin.workers.draw(broken).err(), Some(cannot_open()));
+        }
+        assert!(plugin.workers.draw(&drawing("")).is_ok());
+    }
+
+    #[test]
+    fn a_drawing_that_takes_too_long_is_given_up() {
+        let _language = crate::tests::LANGUAGE.lock();
+        // each mask shows the next one twice: two to the power of sixty in the end
+        let shown = |next: usize| format!(r#"<rect width="64" height="48" fill="white" mask="url(#m{next})"/>"#);
+        let mask = |index: usize| format!(r#"<mask id="m{index}">{}</mask>"#, shown(index + 1).repeat(2));
+        let masks: String = (0..60).map(mask).collect();
+        let last = r#"<mask id="m60"><rect width="9" height="9" fill="white"/></mask>"#;
+        let endless = drawing(&[&masks, last, &shown(0)].concat());
+        let plugin = svg();
+        takes_too_long(&plugin.workers, &endless);
+        ends_with_the_program(&plugin.workers, &endless);
+    }
 }

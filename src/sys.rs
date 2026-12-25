@@ -339,6 +339,16 @@ mod os {
         unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
     }
 
+    /// The way to the program that started this one. What others in this process print from now on goes where errors go.
+    pub fn take_stdout() -> std::io::Result<std::fs::File> {
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+        let own = std::io::stdout().as_handle().try_clone_to_owned()?;
+        // SAFETY: the handles stay open until the process ends
+        unsafe { SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE)) };
+        Ok(own.into())
+    }
+
     /// This process gets no more memory than this. When it breaks down over that, Windows shows no message.
     pub fn limit_memory(bytes: u64) -> std::io::Result<()> {
         use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
@@ -706,6 +716,15 @@ mod os {
 
     /// Linux does not look for libraries in the folder the program is started in.
     pub fn only_system_libraries() {}
+
+    /// The way to the program that started this one. What others in this process print from now on goes where errors go.
+    pub fn take_stdout() -> std::io::Result<std::fs::File> {
+        use std::os::fd::AsFd;
+        let own = std::io::stdout().as_fd().try_clone_to_owned()?;
+        // SAFETY: both are open all the time
+        unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) };
+        Ok(own.into())
+    }
 
     /// This process gets no more memory than this. It is also the first to go when the computer runs out of it, and
     /// leaves no crash report.
