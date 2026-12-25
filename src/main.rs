@@ -1444,9 +1444,8 @@ impl App {
     // the commands that take more than a line
 
     fn open_picker(&mut self) {
-        let all: Vec<String> = img::endings().into_iter().chain(media::endings().map(String::from)).collect();
         let mut picker = rfd::FileDialog::new()
-            .add_filter(tr("Pictures, video and sound"), &all)
+            .add_filter(tr("Pictures, video and sound"), &sys::file_types())
             .add_filter(tr("All files"), &["*"]);
         if let Some(folder) =
             self.path().and_then(Path::parent).or(self.conf.recent_folders.first().map(|path| path.as_path()))
