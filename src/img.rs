@@ -300,6 +300,10 @@ fn jpeg_size<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Option<(u32, u32)
     Some((width as u32, height as u32))
 }
 
+pub fn size_of_jpeg(data: &[u8]) -> Option<(u32, u32)> {
+    jpeg_size(&jpeg_start(ZCursor::new(data))?)
+}
+
 fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientation {
     decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms)
 }

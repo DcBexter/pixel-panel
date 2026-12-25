@@ -4,7 +4,9 @@
 // ponytail: what still goes unnoticed until hayro has limits of its own:
 // - parts packed with LZW or RunLength, which need about a megabyte in the file for each two gigabytes, or thirty;
 // - parts that are needed to open the file (lists of objects) when they are encrypted, written as letters (ASCIIHex,
-//   ASCII85), or packed once and called a picture. On a page all of that is seen.
+//   ASCII85), or packed once and called a picture. On a page all of that is seen;
+// - a picture of up to 715 megapixels is let in, and the library needs several bytes for each of them. One packed with
+//   JBIG2 can be larger than it says in the file.
 use crate::img::LIMIT;
 use crate::lang::tr;
 use flate2::{Decompress, FlushDecompress, Status};
@@ -22,7 +24,7 @@ use memchr::memmem;
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Result as IoResult};
+use std::io::{BufRead, Read, Result as IoResult};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -141,19 +143,17 @@ fn takes_too_much(sheet: &Page, limit: u64, work: &Work) -> bool {
     let above = std::iter::successors(Some(page.clone()), |list| list.get::<Dict>("Parent")).take(50);
     roots.extend(above.filter_map(|list| list.get::<Object>("Resources")));
     let (pictures, others): (Vec<_>, Vec<_>) = streams_in(roots, xref).into_iter().partition(is_picture);
+    if pictures.iter().any(|picture| is_too_large(picture, limit, work)) {
+        return true;
+    }
 
     // usually this tells enough, without unpacking anything
-    let at_most = |stream: &Stream| {
-        let packed = stream.filters().iter().filter(|filter| **filter == Filter::FlateDecode).count();
-        (stream.raw_data().len() as u64).saturating_mul(1032_u64.saturating_pow(packed as u32))
-    };
     let most = most_without_pictures(limit);
-    let sum = contents.iter().chain(&others).map(at_most).fold(0, u64::saturating_add);
-    if sum <= most / DEEPEST && pictures.iter().all(|picture| at_most(picture) <= limit) {
+    // the drawing can name one part a thousand times, and an encrypted one is no quick read
+    let mut known = HashMap::new();
+    let sizes = contents.iter().chain(&others).map(|part| *known.entry(part.obj_id()).or_insert_with(|| at_most(part)));
+    if sizes.fold(0, u64::saturating_add) <= most / DEEPEST {
         return false;
-    }
-    if pictures.iter().any(|picture| at_most(picture) > limit && size_of(picture, limit, work) > limit) {
-        return true;
     }
     let mut sizes = HashMap::new();
     let mut sum = 0_u64;
@@ -170,6 +170,45 @@ fn takes_too_much(sheet: &Page, limit: u64, work: &Work) -> bool {
         }
     }
     work.is_over()
+}
+
+/// Without unpacking anything: no byte of Flate becomes more than 1032.
+fn at_most(stream: &Stream) -> u64 {
+    let packed = stream.filters().iter().filter(|filter| **filter == Filter::FlateDecode).count();
+    (stream.raw_data().len() as u64).saturating_mul(1032_u64.saturating_pow(packed as u32))
+}
+
+/// Whether a picture takes more than this, packed as it is or with three bytes for a pixel. Each kind of picture tells
+/// its size in its own way.
+fn is_too_large(picture: &Stream, limit: u64, work: &Work) -> bool {
+    if at_most(picture) > limit && size_of(picture, limit, work) > limit {
+        return true;
+    }
+    let dict = picture.dict();
+    let number = |dict: &Dict, key: &str, short: &str| dict.get::<u32>(key).or(dict.get(short)).unwrap_or(0);
+    let mut size = (number(dict, "Width", "W"), number(dict, "Height", "H"));
+    for key in ["DecodeParms", "DP"] {
+        let list = dict.get::<Array>(key).into_iter().flat_map(|list| list.iter::<Object>().collect::<Vec<_>>());
+        for facts in list.filter_map(Object::into_dict).chain(dict.get::<Dict>(key)) {
+            // of a fax
+            size = (size.0.max(number(&facts, "Columns", "")), size.1.max(number(&facts, "Rows", "")));
+        }
+    }
+    let mut sizes = vec![size];
+    match picture.filters().last() {
+        Some(Filter::DctDecode) => sizes.extend(crate::img::size_of_jpeg(&beginning_of(picture, work))),
+        Some(Filter::JpxDecode) => {
+            let start = beginning_of(picture, work);
+            // the mark of the beginning, then after four bytes: right, bottom, left, top
+            let number = |at: usize| Some(u32::from_be_bytes(*start.get(at..)?.first_chunk()?));
+            sizes.extend(memmem::find_iter(&start, b"\xff\x4f\xff\x51").filter_map(|at| {
+                let side = |end, start| Some(number(at + end)?.saturating_sub(number(at + start)?));
+                Some((side(8, 16)?, side(12, 20)?))
+            }));
+        }
+        _ => {}
+    }
+    sizes.into_iter().any(|(width, height)| (width as u64 * height as u64).saturating_mul(3) > limit)
 }
 
 /// How many forms the library draws inside each other.
@@ -223,6 +262,23 @@ fn streams_in<'a>(objects: Vec<Object<'a>>, xref: &'a XRef) -> Vec<Stream<'a>> {
 
 /// How long the stream is unpacked, with all the steps to it.
 fn size_of(stream: &Stream, limit: u64, work: &Work) -> u64 {
+    let (data, times) = without_letters(stream);
+    if times > MOST_TIMES {
+        return u64::MAX;
+    }
+    (1..=times).fold(data.len() as u64, |sum, times| sum.saturating_add(unpacked_size(&data, times, limit, work)))
+}
+
+/// What a picture that is packed in its own way says about itself: enough of it for the longest notes of a camera.
+fn beginning_of(picture: &Stream, work: &Work) -> Vec<u8> {
+    let (data, times) = without_letters(picture);
+    let mut start = Vec::new();
+    let _ = unpack(&data, times.min(MOST_TIMES), work).take(8 << 20).read_to_end(&mut start);
+    start
+}
+
+/// The data of a stream, and how many times it is packed with Flate from there on.
+fn without_letters<'a>(stream: &Stream<'a>) -> (Cow<'a, [u8]>, usize) {
     let mut data = stream.raw_data();
     let filters = stream.filters();
     let mut filters = filters.iter().skip_while(|filter| **filter == Filter::Crypt).peekable();
@@ -230,11 +286,7 @@ fn size_of(stream: &Stream, limit: u64, work: &Work) -> u64 {
     {
         data = Cow::Owned(from_letters(&data, *letters == Filter::AsciiHexDecode));
     }
-    let times = filters.take_while(|filter| **filter == Filter::FlateDecode).count();
-    if times > MOST_TIMES {
-        return u64::MAX;
-    }
-    (1..=times).fold(data.len() as u64, |sum, times| sum.saturating_add(unpacked_size(&data, times, limit, work)))
+    (data, filters.take_while(|filter| **filter == Filter::FlateDecode).count())
 }
 
 /// Bytes that were written as letters: two digits for each, or five for each four. Ends where the library does.
@@ -274,8 +326,7 @@ fn from_letters(text: &[u8], hex: bool) -> Vec<u8> {
 
 /// How long the data is after it was unpacked so many times. Stops soon after the limit.
 fn unpacked_size(data: &[u8], times: usize, limit: u64, work: &Work) -> u64 {
-    let mut reader =
-        (0..times).fold(Box::new(data) as Box<dyn BufRead>, |packed, _| Box::new(Flate::new(packed, work)));
+    let mut reader = unpack(data, times, work);
     let mut size = 0;
     while size <= limit {
         let Some(length) = reader.fill_buf().ok().map(<[u8]>::len).filter(|&length| length > 0) else { break };
@@ -283,6 +334,10 @@ fn unpacked_size(data: &[u8], times: usize, limit: u64, work: &Work) -> u64 {
         size += length as u64;
     }
     size
+}
+
+fn unpack<'a>(data: &'a [u8], times: usize, work: &'a Work) -> Box<dyn BufRead + 'a> {
+    (0..times).fold(Box::new(data), |packed, _| Box::new(Flate::new(packed, work)))
 }
 
 /// Unpacks like the library, which takes files that are not quite right too.
@@ -334,7 +389,7 @@ impl BufRead for Flate<'_> {
     }
 }
 
-impl std::io::Read for Flate<'_> {
+impl Read for Flate<'_> {
     fn read(&mut self, out: &mut [u8]) -> IoResult<usize> {
         let count = self.fill_buf()?.read(out)?;
         self.consume(count);
@@ -352,7 +407,7 @@ fn count_steps(sheet: &Page, most: u32) -> Result<(), String> {
     let area = Rect::new(0.0, 0.0, width as f64, height as f64);
     let transform = Affine::new(sheet.initial_transform(true).as_coeffs());
     let mut context = Context::new(transform, area, &Default::default(), sheet.xref(), Default::default());
-    let mut steps = Steps { left: most, seen: HashSet::new() };
+    let mut steps = Steps { left: most, seen: HashSet::new(), work: Work::up_to(2 * LIMIT) };
     let count = || interpret_page(sheet, &mut context, &mut steps);
     catch_unwind(AssertUnwindSafe(count)).or_else(|reason| match reason.downcast::<TooMany>() {
         Ok(_) => Err(too_large(&most)),
@@ -366,6 +421,7 @@ struct Steps {
     left: u32,
     /// patterns, masks and letters, each of which is drawn once and then used again
     seen: HashSet<u128>,
+    work: Work,
 }
 
 impl Steps {
@@ -418,8 +474,14 @@ impl<'a> Device<'a> for Steps {
         }
     }
 
-    fn draw_image(&mut self, _: Image<'a, '_>, props: ImageDrawProps<'a>) {
-        self.take(1);
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        let picture = match &image {
+            Image::Stencil(picture) => picture.stream(),
+            Image::Raster(picture) => picture.stream(),
+        };
+        // one that stands in the drawing itself; the others have been seen by now
+        let is_inside = picture.obj_id() == ObjectIdentifier::new(0, 0);
+        self.take(if is_inside && is_too_large(picture, LIMIT, &self.work) { u32::MAX } else { 1 });
         self.mask(&props.soft_mask);
     }
 
@@ -431,9 +493,11 @@ impl<'a> Device<'a> for Steps {
 #[cfg(test)]
 mod tests {
     use super::{Work, count_steps, from_letters, hides_too_much, open, takes_too_much};
-    use crate::img::{all_pages, decode};
+    use crate::img::{self, all_pages, decode};
+    use image::RgbaImage;
     use std::io::Write;
     use std::path::Path;
+    use std::sync::Arc;
 
     /// A file with these objects, the first of which is its catalogue.
     fn pdf(parts: &[Vec<u8>]) -> Vec<u8> {
@@ -575,6 +639,35 @@ mod tests {
         let picture = vec![stream(&format!("{picture}{}", flate(1)), &spaces)];
         let file = one_page("/XObject<</X 5 0 R>>", stream("", b"/X Do"), picture);
         assert!(!is_refused(4 * MB, &file) && is_refused(2 * MB, &file));
+    }
+
+    #[test]
+    fn a_picture_tells_its_size_in_many_ways() {
+        let picture = |facts: &str, data: &[u8]| {
+            let facts = format!("/Type/XObject/Subtype/Image/ColorSpace/DeviceRGB/BitsPerComponent 8{facts}");
+            one_page("/XObject<</X 5 0 R>>", stream("", b"72 0 0 72 0 0 cm /X Do"), vec![stream(&facts, data)])
+        };
+        let image = Arc::new(RgbaImage::new(1000, 700));
+        let mut jpeg = img::encode(&[(image, 0)], "jpg", &Default::default(), None).unwrap();
+        // the size stands behind the mark of the frame: length, bits, height, width
+        let frame = jpeg.windows(2).position(|mark| mark == [0xff, 0xc0]).unwrap();
+        jpeg[frame + 5..][..4].copy_from_slice(&[0xff, 0, 0xff, 0]);
+        let jpx = [&b"\xff\x4f\xff\x51\0\x2f\0\0"[..], &60_000_u32.to_be_bytes().repeat(2), &[0; 8]].concat();
+        for (facts, data) in [
+            ("/Width 60000/Height 60000", &b""[..]),
+            ("/Width 9/Height 60000/DecodeParms[null<</Columns 60000>>]/Filter/CCITTFaxDecode", b""),
+            ("/Width 9/Height 9/Filter/DCTDecode", &jpeg),
+            ("/Width 9/Height 9/Filter[/FlateDecode/DCTDecode]", &pack(&jpeg)),
+            ("/Width 9/Height 9/Filter/JPXDecode", &jpx),
+        ] {
+            assert!(is_refused(crate::img::LIMIT, &picture(facts, data)), "{facts}");
+        }
+        // A0 with 600 dots per inch
+        assert!(!is_refused(crate::img::LIMIT, &picture("/Width 19866/Height 28087", b"")));
+        // and one that stands in the drawing
+        let inside = [b"BI /W 9 /H 9 /BPC 8 /CS /RGB /F /DCT ID ", &jpeg[..], b" EI"].concat();
+        let file = open(&one_page("", stream("", &inside), Vec::new())).unwrap();
+        assert!(count_steps(&file.pages()[0], 10_000).is_err());
     }
 
     #[test]
