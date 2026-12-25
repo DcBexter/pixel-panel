@@ -9,7 +9,7 @@
 - **Sicher speichern:** Ein ersetztes Bild übersteht einen Stromausfall, und Verknüpfungen (Symlinks) bleiben bestehen. Dateien im Stapel zu ersetzen, dauert dadurch etwas länger, bei großen Fotos etwa ein Sechstel.
 - **Stapel:** Das Original bleibt, wenn nicht alle Seiten oder Einzelbilder gespeichert wurden.
 - **Kopieren und Verschieben:** Auf einem anderen Laufwerk bleibt nach einem Abbruch keine halbe Datei unter dem richtigen Namen zurück.
-- **Sicherheit:** Aus dem Ordner des Programms werden nur noch Plugins (`pixel_panel_….dll`) geladen und keine anderen DLLs, aus dem Ordner der Bilder gar keine. Viele präparierte PDF-Dateien werden abgelehnt, statt den Arbeitsspeicher zu füllen oder endlos zu rechnen, und zu aufwendige SVG-Zeichnungen erscheinen kleiner.
+- **Sicherheit:** Aus dem Ordner des Programms werden nur noch Plugins (`pixel_panel_….dll`) geladen und keine anderen DLLs, aus dem Ordner der Bilder gar keine. SVG-Zeichnungen mit sehr vielen großen Ebenen oder Filtern erscheinen kleiner, statt den Arbeitsspeicher zu füllen.
 - **Kleine Fenster:** Die Knöpfe eines Dialogs sind immer zu sehen, und für das Bild bleibt mehr Platz.
 - **Tastatur:** Tab bleibt im Dialog. Pfeile und andere Tasten gehen auch, wenn ein Knopf den Fokus hat, und Esc beendet das Programm dann nicht mehr gleich. Die Taste I öffnet wieder die Informationen.
 - **Meldungen:** Sie schließen sich nicht mehr von selbst und nennen alle betroffenen Dateien. Fehlt eine Datei, steht das da, statt dass sie endlos lädt.
@@ -26,7 +26,7 @@
 - **Safe saving:** A replaced picture survives a power cut, and symbolic links stay links. Replacing files in a batch takes a little longer for it, about a sixth with large photos.
 - **Batch:** The original stays when not all pages or frames were saved.
 - **Copying and moving:** To another drive, an interruption no longer leaves half a file under the right name.
-- **Security:** From the folder of the program only plugins (`pixel_panel_….dll`) are loaded and no other DLLs, from the folder of the pictures none at all. Many crafted PDF files are refused instead of filling the memory or calculating forever, and SVG drawings that take too much appear smaller.
+- **Security:** From the folder of the program only plugins (`pixel_panel_….dll`) are loaded and no other DLLs, from the folder of the pictures none at all. SVG drawings with a great many large layers or filters appear smaller instead of filling the memory.
 - **Small windows:** The buttons of a dialog are always in sight, and more room is left for the picture.
 - **Keyboard:** Tab stays in the dialog. The arrows and other keys also work while a button has the focus, and Esc no longer quits right away then. The I key opens the information again.
 - **Messages:** They no longer close by themselves and name every file concerned. A missing file is reported instead of loading forever.
