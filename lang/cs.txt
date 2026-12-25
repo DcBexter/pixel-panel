@@ -510,3 +510,4 @@ Type a text first.=Nejdřív napište text.
 Windows cannot play this file.=Systém Windows nemůže tento soubor přehrát.
 Windows needs an extension from the Microsoft Store for this file: {}=Pro tento soubor potřebuje systém Windows rozšíření z Microsoft Store: {}
 {} was taken from: {}={} bylo odebráno příkazu: {}
+Key bindings=Klávesové zkratky

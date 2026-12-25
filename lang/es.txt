@@ -510,3 +510,4 @@ Type a text first.=Primero escriba un texto.
 Windows cannot play this file.=Windows no puede reproducir este archivo.
 Windows needs an extension from the Microsoft Store for this file: {}=Para este archivo, Windows necesita una extensión de Microsoft Store: {}
 {} was taken from: {}={} se ha quitado de: {}
+Key bindings=Atajos de teclado

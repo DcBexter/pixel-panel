@@ -510,3 +510,4 @@ Type a text first.=Saisissez d'abord un texte.
 Windows cannot play this file.=Windows ne peut pas lire ce fichier.
 Windows needs an extension from the Microsoft Store for this file: {}=Pour ce fichier, Windows a besoin d’une extension du Microsoft Store : {}
 {} was taken from: {}={} a été retiré de : {}
+Key bindings=Raccourcis clavier

@@ -510,3 +510,4 @@ Type a text first.=Сначала введите текст.
 Windows cannot play this file.=Windows не может воспроизвести этот файл.
 Windows needs an extension from the Microsoft Store for this file: {}=Для этого файла Windows требуется расширение из Microsoft Store: {}
 {} was taken from: {}={} больше не относится к: {}
+Key bindings=Сочетания клавиш

@@ -546,6 +546,50 @@ fn a_key_is_changed_by_clicks() {
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
+/// The same list in the settings: it keeps the pressed key from the tabs, and leaving the tab ends the waiting.
+#[test]
+fn a_key_is_changed_in_the_settings() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let click = |rig: &mut Rig, name: &str| {
+        rig.h.run_steps(3);
+        rig.h.get_by_label(name).click();
+        rig.h.run_steps(2);
+    };
+    rig.app().run(Command::Settings);
+    click(&mut rig, "Key bindings");
+    assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+    click(&mut rig, "Open …: O");
+    rig.h.key_press(Key::Escape);
+    rig.h.run_steps(2);
+    assert!(rig.app().dialog.is_some() && !rig.app().conf.keys.is_changed(Command::Open));
+    // Enter would press the tab that has the focus
+    click(&mut rig, "Thumbnails: T");
+    rig.h.get_by_label("Viewing").focus();
+    rig.h.key_press(Key::Enter);
+    rig.h.run_steps(2);
+    assert_eq!(rig.app().conf.keys.text(Command::Thumbs).as_deref(), Some("Enter"));
+    click(&mut rig, "Open …: O");
+    click(&mut rig, "Browsing");
+    rig.h.key_press(Key::K);
+    click(&mut rig, "Key bindings");
+    rig.h.key_press(Key::K);
+    rig.h.run_steps(2);
+    assert!(!rig.app().conf.keys.is_changed(Command::Open));
+    for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
+        rig.h.set_size(size);
+        rig.h.run_steps(5);
+        let close = rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect();
+        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close), "{size}: {close}");
+    }
+    click(&mut rig, "Reset all keys");
+    assert!(!rig.app().conf.keys.is_changed(Command::Thumbs));
+    rig.h.key_press(Key::Escape);
+    rig.h.run_steps(2);
+    assert!(rig.app().dialog.is_none());
+}
+
 #[test]
 fn zoom_shows_the_old_picture_until_it_rests() {
     let mut rig = Rig::new(1);

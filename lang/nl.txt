@@ -510,3 +510,4 @@ Type a text first.=Typ eerst een tekst.
 Windows cannot play this file.=Windows kan dit bestand niet afspelen.
 Windows needs an extension from the Microsoft Store for this file: {}=Voor dit bestand heeft Windows een extensie uit de Microsoft Store nodig: {}
 {} was taken from: {}={} hoorde eerst bij: {}
+Key bindings=Sneltoetsen

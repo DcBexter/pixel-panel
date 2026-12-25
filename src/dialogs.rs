@@ -1524,19 +1524,9 @@ impl KeysAndMouse {
     fn wait_for(&mut self, command: Command, place: usize) {
         *self = Self { waiting: Some((command, place)), note: String::new() };
     }
-}
 
-impl Dialog for KeysAndMouse {
-    fn title(&self) -> String {
-        tr("Keys and mouse").into()
-    }
-
-    fn width(&self) -> f32 {
-        620.0
-    }
-
-    fn show(&mut self, app: &mut App, ui: &mut Ui) {
-        self.take_key(app, ui);
+    /// The list; `around` is the height of everything else in the window.
+    fn list_ui(&mut self, app: &mut App, ui: &mut Ui, around: f32) {
         ui.label(crate::ui::bold(if self.waiting.is_some() {
             tr("Press the new key. Esc cancels.")
         } else if self.note.is_empty() {
@@ -1545,7 +1535,7 @@ impl Dialog for KeysAndMouse {
             &self.note
         }));
         ui.separator();
-        ScrollArea::vertical().id_salt("keys").max_height(list_height(ui, 600.0, 245.0)).auto_shrink(false).show(
+        ScrollArea::vertical().id_salt("keys").max_height(list_height(ui, 600.0, around)).auto_shrink(false).show(
             ui,
             |ui| {
                 for text in [
@@ -1580,13 +1570,32 @@ impl Dialog for KeysAndMouse {
         );
     }
 
-    fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        let close = main_button(ui, tr("Close"));
+    fn reset_button(&mut self, app: &mut App, ui: &mut Ui) {
         if button(ui, tr("Reset all keys")) {
             *self = Self::default();
             app.conf.keys = Default::default();
             app.store_settings();
         }
+    }
+}
+
+impl Dialog for KeysAndMouse {
+    fn title(&self) -> String {
+        tr("Keys and mouse").into()
+    }
+
+    fn width(&self) -> f32 {
+        620.0
+    }
+
+    fn show(&mut self, app: &mut App, ui: &mut Ui) {
+        self.take_key(app, ui);
+        self.list_ui(app, ui, 245.0);
+    }
+
+    fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
+        let close = main_button(ui, tr("Close"));
+        self.reset_button(app, ui);
         !close
     }
 }
@@ -2445,7 +2454,14 @@ fn show_capture(app: &mut App, result: Result<image::RgbaImage, String>, saved: 
 }
 
 #[derive(Default)]
-pub struct Settings(u8);
+pub struct Settings {
+    tab: u8,
+    keys: KeysAndMouse,
+}
+
+impl Settings {
+    const KEYS: u8 = 3;
+}
 
 impl Dialog for Settings {
     fn title(&self) -> String {
@@ -2457,16 +2473,21 @@ impl Dialog for Settings {
     }
 
     fn show(&mut self, app: &mut App, ui: &mut Ui) {
+        // before the tabs, which would react to the new key too
+        self.keys.take_key(app, ui);
         ui.horizontal_wrapped(|ui| {
-            for (index, text) in [tr("Viewing"), tr("Browsing"), tr("Editing"), tr("Program")].into_iter().enumerate() {
-                ui.selectable_value(&mut self.0, index as u8, text);
+            let tabs = [tr("Viewing"), tr("Browsing"), tr("Editing"), tr("Key bindings"), tr("Program")];
+            for (index, text) in tabs.into_iter().enumerate() {
+                if ui.selectable_value(&mut self.tab, index as u8, text).changed() {
+                    self.keys = KeysAndMouse::default();
+                }
             }
         });
         ui.separator();
         let config = &mut app.conf;
         let before = (config.rotate_exif, config.smooth);
         ui.set_min_height(290.0);
-        match self.0 {
+        match self.tab {
             0 => {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Open pictures"));
@@ -2530,6 +2551,7 @@ impl Dialog for Settings {
                     });
                 }
             }
+            Self::KEYS => self.keys.list_ui(app, ui, 290.0),
             _ => {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(tr("Look"));
@@ -2552,10 +2574,6 @@ impl Dialog for Settings {
                 if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
                     config.update.off = !on;
                 }
-                if button(ui, tr("Keys and mouse")) {
-                    app.store_settings();
-                    app.open_dialog(KeysAndMouse::default());
-                }
                 ui.add_space(step::S);
                 ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
             }
@@ -2569,6 +2587,9 @@ impl Dialog for Settings {
         let close = main_button(ui, tr("Close"));
         if close {
             app.store_settings();
+        }
+        if self.tab == Self::KEYS {
+            self.keys.reset_button(app, ui);
         }
         !close
     }

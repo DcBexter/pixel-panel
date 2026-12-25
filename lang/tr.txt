@@ -510,3 +510,4 @@ Type a text first.=Önce bir metin yazın.
 Windows cannot play this file.=Windows bu dosyayı oynatamıyor.
 Windows needs an extension from the Microsoft Store for this file: {}=Windows’un bu dosya için Microsoft Store’dan bir uzantıya ihtiyacı var: {}
 {} was taken from: {}={} şu komuttan alındı: {}
+Key bindings=Kısayol tuşları
