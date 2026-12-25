@@ -57,14 +57,9 @@ pub fn page(pdf: &Pdf, page: usize) -> Result<(RgbaImage, usize, usize), String>
 /// times count together: a drawing needs no such thing, and a few bytes become a gigabyte there.
 // ponytail: knows Flate only. LZW, ASCII85 around it and encrypted files go unnoticed until hayro has a limit itself
 fn unpacks_to_more_than(limit: u64, data: &[u8]) -> bool {
-    const PIECE: usize = 1 << 20;
     const WORD: &[u8] = b"stream";
     // the beginnings and the ends, which are named "endstream"
-    let words = (0..data.len()).into_par_iter().step_by(PIECE).flat_map_iter(|from| {
-        let piece = &data[from..(from + PIECE + WORD.len() - 1).min(data.len())];
-        piece.windows(WORD.len()).enumerate().filter(|(_, bytes)| *bytes == WORD).map(move |(at, _)| from + at)
-    });
-    let words: Vec<usize> = words.chain([data.len()]).collect();
+    let words: Vec<usize> = memchr::memmem::find_iter(data, WORD).chain([data.len()]).collect();
     let sizes = words.par_windows(2).filter(|pair| !data[..pair[0]].ends_with(b"end")).map(|pair| {
         // up to where unpacking ends by itself: the next word can be one in the middle of the packed bytes
         let part = &data[pair[0] + WORD.len()..];

@@ -3468,6 +3468,7 @@ dependencies = [
  "jpeg-encoder",
  "kamadak-exif",
  "libloading 0.9.1",
+ "memchr",
  "moxcms 0.9.3",
  "open",
  "rayon",
