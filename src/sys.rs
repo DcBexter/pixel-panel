@@ -14,9 +14,9 @@ pub enum WallpaperMode {
     Previous,
 }
 
-/// The endings the program offers itself for. Most people have another program for reading PDF files.
+/// The endings of all files the program opens, and offers itself for.
 pub fn file_types() -> Vec<String> {
-    crate::img::endings().into_iter().filter(|ending| ending != "pdf").collect()
+    crate::img::endings().into_iter().chain(crate::media::endings().map(String::from)).collect()
 }
 
 pub use os::*;
@@ -577,6 +577,25 @@ mod os {
             "pgm" => "image/x-portable-graymap",
             "ppm" => "image/x-portable-pixmap",
             "svg" | "svgz" => "image/svg+xml",
+            "pdf" => "application/pdf",
+            "mp4" | "m4v" => "video/mp4",
+            "mov" => "video/quicktime",
+            "mkv" => "video/x-matroska",
+            "webm" => "video/webm",
+            "avi" => "video/vnd.avi",
+            "wmv" => "video/x-ms-wmv",
+            "asf" => "application/vnd.ms-asf",
+            "mpg" | "mpeg" => "video/mpeg",
+            "mts" | "m2ts" => "video/mp2t",
+            "3gp" => "video/3gpp",
+            "3g2" => "video/3gpp2",
+            "mp3" => "audio/mpeg",
+            "m4a" => "audio/mp4",
+            "aac" => "audio/aac",
+            "wav" => "audio/vnd.wave",
+            "flac" => "audio/flac",
+            "ogg" | "oga" | "opus" => "audio/ogg",
+            "wma" => "audio/x-ms-wma",
             _ => return None,
         })
     }
@@ -662,6 +681,18 @@ mod os {
             path.extend(&part.as_bytes()[2..]);
         }
         Some(std::ffi::OsString::from_vec(path).into())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_desktop_knows_every_type() {
+        let text = include_str!("../packaging/pixel-panel.desktop");
+        let types = text.lines().find_map(|line| line.strip_prefix("MimeType=")).unwrap();
+        for file_type in file_types() {
+            // Farbfeld has no name there
+            let known = mime(&file_type).map_or(file_type == "ff", |name| types.split(';').any(|known| known == name));
+            assert!(known, "{file_type}");
+        }
     }
 
     #[cfg(test)]

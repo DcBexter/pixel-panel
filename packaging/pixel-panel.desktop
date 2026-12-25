@@ -9,4 +9,4 @@ Exec=pixel-panel %F
 Icon=pixel-panel
 Categories=Graphics;Viewer;RasterGraphics;2DGraphics;
 Terminal=false
-MimeType=image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/x-tga;image/x-dds;image/x-exr;image/vnd.radiance;image/qoi;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/svg+xml;
+MimeType=image/jpeg;image/png;image/apng;image/gif;image/webp;image/bmp;image/tiff;image/vnd.microsoft.icon;image/x-icon;image/x-tga;image/x-dds;image/x-exr;image/vnd.radiance;image/qoi;image/x-portable-anymap;image/x-portable-bitmap;image/x-portable-graymap;image/x-portable-pixmap;image/svg+xml;application/pdf;video/mp4;video/quicktime;video/x-matroska;video/webm;video/vnd.avi;video/x-msvideo;video/x-ms-wmv;application/vnd.ms-asf;video/x-ms-asf;video/mpeg;video/mp2t;video/3gpp;video/3gpp2;audio/mpeg;audio/mp4;audio/aac;audio/vnd.wave;audio/x-wav;audio/flac;audio/ogg;audio/x-ms-wma;
