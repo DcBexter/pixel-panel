@@ -64,7 +64,7 @@ fn pictures() -> usvg::ImageHrefResolver<'static> {
 /// drawing. None: too much in any size. Other things can still take forever, such as patterns, masks and clips that show
 /// each other twice, and so on.
 fn affordable(tree: &usvg::Tree, scale: f32) -> Option<f32> {
-    // about ten seconds, and two gigabytes
+    // from some seconds to about a minute, depending on what is in the layers, and two gigabytes
     const MOST_WORK: f32 = 4e9;
     const MOST_KEPT: f32 = 5e8;
     let (width, height) = (tree.size().width(), tree.size().height());
