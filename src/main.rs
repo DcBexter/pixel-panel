@@ -134,6 +134,7 @@ pub enum Command {
     Help,
     CommandLine,
     Update,
+    WhatsNew,
     About,
 }
 
@@ -1176,7 +1177,7 @@ impl App {
         match command {
             Open | Thumbs | Slideshow | Batch | Search | Exit | Paste | New | Panorama | Settings | Types | Plugins
             | Capture | Scan | Status | Toolbar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers | Minimize
-            | Sort(_) | SortDown | Help | CommandLine | Update | About => true,
+            | Sort(_) | SortDown | Help | CommandLine | Update | WhatsNew | About => true,
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
@@ -1353,6 +1354,7 @@ impl App {
             Help => self.open_dialog(dialogs::KeysAndMouse::default()),
             CommandLine => self.open_dialog(dialogs::CommandLine),
             Update => self.update.look(&self.ctx),
+            WhatsNew => self.update.whats_new(&self.ctx),
             About => self.update.open_about(),
         }
     }

@@ -260,6 +260,7 @@ pub const GROUPS: &[(&str, &[(&str, Command)])] = &[
             (mark("Keys and mouse"), Command::Help),
             (mark("Command line"), Command::CommandLine),
             (mark("Look for updates"), Command::Update),
+            (mark("What is new?"), Command::WhatsNew),
             (mark("About Pixel Panel"), Command::About),
         ],
     ),
