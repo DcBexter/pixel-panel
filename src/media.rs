@@ -109,6 +109,8 @@ const ENGINES: &[Open] = &[
 /// A file that is playing.
 pub struct Player {
     pub path: PathBuf,
+    /// the size of the file
+    pub bytes: u64,
     engine: Box<dyn Engine>,
     /// the place in `ENGINES` of the one to try when this cannot play the file
     next: usize,
@@ -123,7 +125,8 @@ impl Player {
             match open(path) {
                 Ok(engine) => {
                     engine.set_volume(volume);
-                    return Ok(Self { path: path.to_path_buf(), engine, next: index + 1, texture: None });
+                    let bytes = std::fs::metadata(path).map_or(0, |metadata| metadata.len());
+                    return Ok(Self { path: path.to_path_buf(), bytes, engine, next: index + 1, texture: None });
                 }
                 Err(error) => told = told.or(error),
             }

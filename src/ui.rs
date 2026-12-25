@@ -793,8 +793,7 @@ impl App {
             }
             parts
         } else if let Some(player) = &self.player {
-            let size = std::fs::metadata(&player.path).map_or(0, |metadata| metadata.len());
-            vec![file_name(&player.path), self.place(), crate::batch::file_size(size)]
+            vec![file_name(&player.path), self.place(), crate::batch::file_size(player.bytes)]
         } else if self.loading() {
             // a quick load shows a blank line of text; "No file is open" would only flicker
             vec![" ".into()]
