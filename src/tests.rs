@@ -546,6 +546,98 @@ fn a_key_is_changed_by_clicks() {
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
+/// Each thing the mouse does can be another one.
+#[test]
+fn the_mouse_does_what_is_chosen() {
+    use conf::{DoubleClick, Fit, MouseDrag, Wheel};
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(3);
+    let mid = rig.app().view.area.center();
+    let button = |rig: &mut Rig, pos: egui::Pos2, button: PointerButton, pressed: bool| {
+        rig.h.event(egui::Event::PointerMoved(pos));
+        rig.h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: NONE });
+        rig.h.step();
+    };
+    let drag = |rig: &mut Rig, which: PointerButton| {
+        button(rig, mid - vec2(30.0, 20.0), which, true);
+        mouse(rig, mid, None);
+        button(rig, mid + vec2(20.0, 10.0), which, false);
+        // so that the next press is no double click
+        rig.h.run_steps(60);
+    };
+    let turn_with_ctrl = |rig: &mut Rig, lines: f32| {
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: CTRL,
+        });
+        rig.h.run_steps(20);
+        rig.wait(|app| app.job.is_none() && !app.loading());
+    };
+
+    // the choice in the settings is kept, the wheel too
+    rig.app().run(Command::Settings);
+    for label in ["Key bindings", "Wheel", "Move the picture", "Drag with the left button", "Move the picture"] {
+        rig.h.run_steps(3);
+        // the open list is the last one drawn
+        rig.h.get_all_by_label(label).last().unwrap().click();
+        rig.h.run_steps(3);
+    }
+    assert_eq!((rig.app().conf.wheel(), rig.app().conf.mouse.left_drag), (Wheel::Move, MouseDrag::Move));
+    rig.app().close_dialog();
+    rig.h.run_steps(3);
+
+    rig.app().conf.mouse.right_drag = MouseDrag::Select;
+    rig.app().zoom_to(20.0, None);
+    rig.h.step();
+    let before = rig.app().view.center;
+    drag(&mut rig, PointerButton::Primary);
+    assert!(rig.app().selection.is_none() && (rig.app().view.center - before).length() > 1.0);
+    let before = rig.app().view.center;
+    drag(&mut rig, PointerButton::Secondary);
+    assert!(rig.app().selection.is_some() && rig.app().view.center == before);
+
+    // a click into the selection only takes it away
+    rig.app().conf.mouse.click_fits_selection = false;
+    button(&mut rig, mid, PointerButton::Primary, true);
+    button(&mut rig, mid, PointerButton::Primary, false);
+    assert!(rig.app().selection.is_none() && rig.app().view.zoom == 20.0);
+    rig.h.run_steps(60);
+
+    rig.app().conf.mouse.ctrl_wheel = Wheel::Move;
+    let before = rig.app().view.center;
+    turn_with_ctrl(&mut rig, 1.0);
+    assert!(rig.app().view.zoom == 20.0 && rig.app().view.center.y < before.y);
+    rig.app().conf.mouse.ctrl_wheel = Wheel::Browse;
+    rig.app().zoom_to(1.0, None);
+    turn_with_ctrl(&mut rig, -1.0);
+    assert_eq!((rig.app().position, rig.app().view.zoom), (1, 1.0));
+
+    for (choice, fullscreen, fit) in [
+        (DoubleClick::Nothing, false, None),
+        (DoubleClick::FitWindow, false, Some(Fit::Window)),
+        (DoubleClick::Fullscreen, true, Some(Fit::Window)),
+    ] {
+        rig.app().conf.mouse.double_click = choice;
+        rig.app().zoom_to(1.0, None);
+        rig.app().view.fit = if choice == DoubleClick::Fullscreen { fit } else { None };
+        for _ in 0..2 {
+            // in one frame, or the clicks are too far apart for a double click
+            for pressed in [true, false] {
+                let button = PointerButton::Primary;
+                let event = egui::Event::PointerButton { pos: mid, button, pressed, modifiers: NONE };
+                rig.h.input_mut().events.push(event);
+            }
+            rig.h.step();
+        }
+        assert_eq!((rig.app().fullscreen, rig.app().view.fit), (fullscreen, fit), "{choice:?}");
+        rig.h.run_steps(60);
+    }
+}
+
 /// The same list in the settings: it keeps the pressed key from the tabs, and leaving the tab ends the waiting.
 #[test]
 fn a_key_is_changed_in_the_settings() {

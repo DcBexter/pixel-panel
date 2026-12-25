@@ -2,7 +2,7 @@
 //!
 //! Only what can be seen, with some space around it, goes to the graphics card, already in the size of the screen.
 //! So every picture size works, and moving it costs nothing until the space around is used up.
-use crate::conf::{Conf, Fit};
+use crate::conf::{Conf, DoubleClick, Fit, MouseDrag, Wheel};
 use crate::lang::mark;
 use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
@@ -412,14 +412,31 @@ impl App {
             self.browse_pointer(ui, response, free);
             return;
         }
-        if response.double_clicked() || response.clicked_by(PointerButton::Middle) {
+        let command = if response.clicked_by(PointerButton::Middle) {
+            Some(Command::Fullscreen)
+        } else {
+            self.double_click(response)
+        };
+        if let Some(command) = command {
             self.selection = None;
-            self.run(Command::Fullscreen);
+            self.run(command);
             return;
         }
         self.side_buttons(ui, response);
         self.select(ui, response, pos, size);
         look::context_menu(response, |ui| self.canvas_menu(ui));
+    }
+
+    /// What a double click asks for, when there was one.
+    pub fn double_click(&self, response: &egui::Response) -> Option<Command> {
+        let command = match self.conf.mouse.double_click {
+            DoubleClick::Fullscreen => Command::Fullscreen,
+            DoubleClick::Original => Command::Original,
+            DoubleClick::FitWindow => Command::Fit(Fit::Window),
+            DoubleClick::Thumbs => Command::Thumbs,
+            DoubleClick::Nothing => return None,
+        };
+        response.double_clicked().then_some(command)
     }
 
     /// In full screen the cursor goes away while the pointer stands still.
@@ -438,8 +455,11 @@ impl App {
     fn browse_pointer(&mut self, ui: &egui::Ui, response: &egui::Response, free: bool) {
         if response.dragged() {
             self.view.center -= response.drag_delta() * ui.pixels_per_point() / self.view.zoom;
-        } else if free && response.double_clicked() && self.slideshow.is_none() {
-            self.run(Command::Fullscreen);
+        } else if free
+            && self.slideshow.is_none()
+            && let Some(command) = self.double_click(response)
+        {
+            self.run(command);
         } else if free && response.clicked() {
             self.run(Command::Next);
         } else if free && response.secondary_clicked() {
@@ -460,11 +480,20 @@ impl App {
         if !response.contains_pointer() {
             return;
         }
-        let (delta, pinch, events) =
-            ui.input(|input| (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone()));
+        let (mut delta, mut pinch, events, scrolling) = ui.input(|input| {
+            (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone(), input.is_scrolling())
+        });
         let (lines, ctrl) = wheel_lines(events);
+        let wheel = if ctrl { self.conf.mouse.ctrl_wheel } else { self.conf.wheel() };
+        if self.conf.mouse.ctrl_wheel != Wheel::Zoom && scrolling {
+            // egui makes a pinch of the wheel with ctrl, for some frames
+            pinch = 1.0;
+            if ctrl {
+                delta = vec2(0.0, lines * 50.0);
+            }
+        }
         // without lines it may be a pinch
-        if ctrl || (self.conf.wheel_zooms && lines != 0.0) {
+        if wheel == Wheel::Zoom && (ctrl || lines != 0.0) {
             if lines != 0.0 {
                 self.zoom_step(lines > 0.0, pos);
             }
@@ -476,9 +505,9 @@ impl App {
         }
         let area = self.view.area.size() * ui.pixels_per_point();
         let fits = size.y * self.view.zoom <= area.y + 1.0 && size.x * self.view.zoom <= area.x + 1.0;
-        if self.conf.wheel_browses && fits {
+        if wheel == Wheel::Browse && fits {
             self.wheel_browse(lines);
-        } else if delta != Vec2::ZERO && !self.conf.wheel_zooms {
+        } else if delta != Vec2::ZERO && wheel != Wheel::Zoom {
             self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
         }
     }
@@ -487,7 +516,7 @@ impl App {
     pub fn media_wheel(&mut self, ui: &egui::Ui, response: &egui::Response) {
         if response.contains_pointer() {
             let (lines, ctrl) = wheel_lines(ui.input(|input| input.events.clone()));
-            if self.conf.wheel_browses && !ctrl {
+            if Wheel::Browse == if ctrl { self.conf.mouse.ctrl_wheel } else { self.conf.wheel() } {
                 self.wheel_browse(lines);
             }
             if ui.input(|input| input.pointer.delta() != Vec2::ZERO) {
@@ -505,7 +534,10 @@ impl App {
     }
 
     fn select(&mut self, ui: &egui::Ui, response: &egui::Response, pos: Option<Pos2>, size: Vec2) {
-        if let Some(point) = pos.filter(|_| response.hovered() || response.dragged()) {
+        let mouse = self.conf.mouse;
+        if (mouse.left_drag == MouseDrag::Select || mouse.right_drag == MouseDrag::Select)
+            && let Some(point) = pos.filter(|_| response.hovered() || response.dragged())
+        {
             let now = if self.view.drag == Drag::None { self.drag_at(point) } else { self.view.drag };
             ui.set_cursor_icon(cursor_icon(now));
         }
@@ -553,7 +585,12 @@ impl App {
 
     /// A press starts a drag: a new selection, or the part of the selection under the press.
     fn start_drag(&mut self, ui: &egui::Ui, point: Pos2) {
-        self.view.drag = if ui.input(|input| input.pointer.primary_down()) {
+        let mouse = self.conf.mouse;
+        let selects = ui.input(|input| {
+            (mouse.left_drag == MouseDrag::Select && input.pointer.primary_down())
+                || (mouse.right_drag == MouseDrag::Select && input.pointer.secondary_down())
+        });
+        self.view.drag = if selects {
             match self.drag_at(point) {
                 Drag::None => Drag::New(self.to_image(point)),
                 drag => drag,
@@ -563,9 +600,10 @@ impl App {
         };
     }
 
-    /// A click into the selection makes it as large as the window.
+    /// A click takes the selection away; one into it makes it as large as the window before, if the person wants that.
     fn fit_selection_on_click(&mut self, ui: &egui::Ui, pos: Option<Pos2>) {
         if let (Some([x, y, width, height]), Some(point)) = (self.selection.take(), pos)
+            && self.conf.mouse.click_fits_selection
             && Rect::from_min_size(pos2(x as f32, y as f32), vec2(width as f32, height as f32))
                 .contains(self.to_image(point))
         {

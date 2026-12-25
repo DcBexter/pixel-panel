@@ -309,8 +309,8 @@ impl App {
             // the second click of two takes back what the first one did
             self.run(Command::Play);
         }
-        if response.double_clicked() {
-            self.run(Command::Fullscreen);
+        if let Some(command) = self.double_click(&response) {
+            self.run(command);
         }
         self.media_wheel(ui, &response);
         // over the video, so that this does not jump when the bar goes away with the pointer
