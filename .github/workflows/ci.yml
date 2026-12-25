@@ -28,6 +28,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: DcBexter/rust-bausteine/ablauf/pruefen@f1b602d22c61d71cf6c84d7f35c2987affe3014d # v0.4.11
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@dd46b902b3f6edef7cf5cac56d61352e86810c08 # v0.4.12
         with:
           apt: libmpv2 # sonst prüfen die Tests zu Video und Ton unter Linux nichts
