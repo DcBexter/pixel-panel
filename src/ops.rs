@@ -1,5 +1,5 @@
 //! Everything that changes a picture.
-use crate::lang::mark;
+use crate::lang::{mark, tr};
 use ab_glyph::{Font, FontArc, Glyph, PxScale, ScaleFont, point};
 use fast_image_resize as fir;
 use image::{Rgba, RgbaImage, imageops};
@@ -351,12 +351,19 @@ impl Op {
                 let (x, y) = (*x.min(&(img.width() - 1)), *y.min(&(img.height() - 1)));
                 *img = imageops::crop_imm(img, x, y, (*width).max(1), (*height).max(1)).to_image();
             }
-            Op::CropAt { size, at, corner } => {
-                let [x, y] = place_in_corner(img.dimensions(), (size[0], size[1]), *corner, *at);
-                let (x0, y0) = (x.clamp(0, img.width() as i32 - 1), y.clamp(0, img.height() as i32 - 1));
-                let (x1, y1) = (x + size[0] as i32, y + size[1] as i32);
-                *img = imageops::crop_imm(img, x0 as u32, y0 as u32, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
-                    .to_image();
+            Op::CropAt { size: [width, height], at, corner } => {
+                let [x, y] = place_in_corner(img.dimensions(), (*width, *height), *corner, *at);
+                // the part of it that is in the picture
+                let inside = |start: i32, length: u32, side: u32| {
+                    let (from, to) = (start.max(0) as i64, (start as i64 + length as i64).min(side as i64));
+                    (from < to).then_some((from as u32, (to - from) as u32))
+                };
+                let (Some((x, w)), Some((y, h))) = (inside(x, *width, img.width()), inside(y, *height, img.height()))
+                else {
+                    let (w, h) = img.dimensions();
+                    return Err(format!("{}: {width} x {height} ({x}, {y}) / {w} x {h}", tr("Crop")));
+                };
+                *img = imageops::crop_imm(img, x, y, w, h).to_image();
             }
             Op::Trim(near) => {
                 if let Some([x, y, width, height]) = find_border(img, *near) {
@@ -364,10 +371,15 @@ impl Op {
                 }
             }
             Op::Canvas { add: [left, top, right, bottom], back } => {
-                let size = |side: u32, before: i32, after: i32| {
-                    (side as i64 + before as i64 + after as i64).clamp(1, 60_000) as u32
-                };
-                let (width, height) = (size(img.width(), *left, *right), size(img.height(), *top, *bottom));
+                let width = img.width() as i64 + *left as i64 + *right as i64;
+                let height = img.height() as i64 + *top as i64 + *bottom as i64;
+                if width.min(height) < 1 {
+                    return Err(format!("{}: {width} x {height}", tr("Canvas size")));
+                }
+                if width.max(height) > 60_000 {
+                    return Err(tr("The picture would be too large.").into());
+                }
+                let (width, height) = (width as u32, height as u32);
                 check_size(width, height)?;
                 let mut new = RgbaImage::from_pixel(width, height, Rgba(*back));
                 imageops::replace(&mut new, img, *left as i64, *top as i64);

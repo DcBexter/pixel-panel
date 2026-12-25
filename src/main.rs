@@ -225,10 +225,14 @@ fn main() {
     sys::attach_console();
     let (conf, problem) = conf::load();
     lang::set_language(&conf.language());
-    let mut args = match cli::parse(std::env::args().skip(1)) {
+    let mut args = match cli::parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(error) => {
-            eprintln!("{error}\n\n{}", cli::HELP);
+            let silent =
+                |arg: std::ffi::OsString| ["/silent", "--silent"].iter().any(|name| arg.eq_ignore_ascii_case(name));
+            if !std::env::args_os().any(silent) {
+                cli::tell(&format!("{error}\n\npixel-panel --help"));
+            }
             std::process::exit(1);
         }
     };
