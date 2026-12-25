@@ -3483,6 +3483,7 @@ dependencies = [
  "windows-core",
  "windows-sys 0.101.0",
  "winresource",
+ "zbus",
  "zune-jpeg",
 ]
 

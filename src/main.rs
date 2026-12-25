@@ -4,6 +4,8 @@
 mod batch;
 mod cli;
 mod conf;
+#[cfg(not(windows))]
+mod desktop;
 mod dialogs;
 mod img;
 mod keys;
@@ -14,6 +16,8 @@ mod paint;
 mod pdf;
 mod plugin;
 mod scan;
+#[cfg(not(windows))]
+mod scanner;
 mod sys;
 mod thumbs;
 mod ui;
@@ -707,7 +711,9 @@ impl App {
     }
 
     pub fn close_dialog(&mut self) {
-        self.dialog = None;
+        if let Some(mut dialog) = self.dialog.take() {
+            dialog.closed(self);
+        }
         self.preview = None;
     }
 

@@ -317,6 +317,7 @@ impl App {
             let escape_pressed =
                 self.message.is_none() && ctx.input(|input| input.key_pressed(Key::Escape)) && !ctx.any_popup_open();
             if !stay || !open || escape_pressed {
+                dialog.closed(self);
                 // a dialog may have opened the next one
                 if self.dialog.is_none() {
                     self.preview = None;
