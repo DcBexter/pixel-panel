@@ -98,23 +98,24 @@ pub struct Thumbs {
 /// The folders inside one of the tree, read on a thread: a network folder takes long.
 #[derive(Default)]
 struct Subfolders {
-    list: Vec<PathBuf>,
+    /// true: the system hides it
+    list: Vec<(PathBuf, bool)>,
     /// to be read again; the list from before stays in sight meanwhile
     old: bool,
-    coming: Option<Receiver<Vec<PathBuf>>>,
+    coming: Option<Receiver<Vec<(PathBuf, bool)>>>,
 }
 
-fn subfolders(dir: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)
+/// The folders in this one, and whether the system hides them.
+fn subfolders(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut folders: Vec<(PathBuf, bool)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         // the listing knows the type already; only a link has to be looked at
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && entry.path().is_dir()))
-        .filter(|entry| !hidden(entry))
-        .map(|entry| entry.path())
+        .map(|entry| (entry.path(), hidden(&entry)))
         .collect();
-    folders.sort_by(|a, b| compare_natural(&ui::file_name(a), &ui::file_name(b)));
+    folders.sort_by(|(a, _), (b, _)| compare_natural(&ui::file_name(a), &ui::file_name(b)));
     folders
 }
 
@@ -147,6 +148,7 @@ impl Thumbs {
         self.subfolders.values_mut().for_each(|inside| inside.old = true);
     }
 
+    /// The folders to show in this one: a hidden one only on the way to the folder that is open.
     fn subfolders(&mut self, ctx: &egui::Context, dir: &Path) -> Vec<PathBuf> {
         let mut wait = Duration::ZERO;
         let inside = self.subfolders.entry(dir.to_path_buf()).or_insert_with(|| {
@@ -160,7 +162,8 @@ impl Thumbs {
         if let Some(list) = inside.coming.as_ref().and_then(|rx| rx.recv_timeout(wait).ok()) {
             (inside.list, inside.coming) = (list, None);
         }
-        inside.list.clone()
+        let shown = inside.list.iter().filter(|(folder, hidden)| !hidden || self.folder.starts_with(folder));
+        shown.map(|(folder, _)| folder.clone()).collect()
     }
 
     /// Files are gone or have another name: seen at once, before the folder is listed again.
@@ -718,7 +721,19 @@ mod tests {
         std::fs::create_dir(at("gone")).unwrap();
         link("f5", "gone");
         std::fs::remove_dir(at("gone")).unwrap();
-        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(at));
+        assert_eq!(subfolders(dir.path()), ["f2", "f4", "f10"].map(|name| (at(name), false)));
+    }
+
+    #[test]
+    fn a_hidden_folder_is_in_the_tree_while_it_is_open() {
+        let list = [("a", false), ("b", true), ("c", true)].map(|(name, hidden)| (Path::new("x").join(name), hidden));
+        let inside = Subfolders { list: list.into(), ..Default::default() };
+        let mut thumbs = Thumbs { subfolders: [("x".into(), inside)].into(), ..Default::default() };
+        for (open, shown) in [("x", &["a"][..]), ("x/a", &["a"]), ("x/b/deep", &["a", "b"]), ("x/c", &["a", "c"])] {
+            thumbs.folder = open.into();
+            let found = thumbs.subfolders(&egui::Context::default(), "x".as_ref());
+            assert_eq!(found, shown.iter().map(|name| Path::new("x").join(name)).collect::<Vec<_>>(), "{open}");
+        }
     }
 
     #[test]

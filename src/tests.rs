@@ -1165,6 +1165,9 @@ fn the_overview_is_read_aloud_and_its_keys_take_the_focus_along() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
     let mut rig = Rig::new(5);
+    // its name begins with a dot, which hides it in Linux; the folder shown has to be in the tree all the same
+    #[cfg(windows)]
+    assert!(std::process::Command::new("attrib").arg("+h").arg(rig.dir.path()).status().unwrap().success());
     rig.key(NONE, Key::T);
     rig.wait(|app| app.thumbs.files.len() == 5);
     let folder = ui::file_name(rig.dir.path());
