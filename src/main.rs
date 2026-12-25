@@ -915,10 +915,13 @@ impl App {
                 let path = self.files[(self.position + offset) % count].clone();
                 let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
                 let known = self.prefetched.contains(&path) || self.loaded.iter().any(|loaded| loaded.0 == path);
-                if !media::is_media(&path) && !known && small() {
+                if !media::is_media(&path) && !known {
+                    // also one that is too large, so that it is looked at once and not with every frame
                     self.prefetched.push(path.clone());
-                    self.start_load((path, 0));
-                    break;
+                    if small() {
+                        self.start_load((path, 0));
+                        break;
+                    }
                 }
             }
         }

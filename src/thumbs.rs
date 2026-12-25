@@ -5,6 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use rust_bausteine::look::{self, icon, slider, step};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -89,6 +90,8 @@ pub struct Thumbs {
     reload: bool,
     /// the folder listing on its way
     listing: Option<Receiver<Vec<PathBuf>>>,
+    /// the size of the one file the status bar tells about, looked up once and not with every frame
+    told_size: RefCell<Option<(PathBuf, u64)>>,
     scroll_to_cursor: bool,
     /// the folder shown comes into sight in the tree
     scroll_to_folder: bool,
@@ -190,6 +193,7 @@ impl Thumbs {
             self.picked.insert(self.cursor);
         }
         self.files = files;
+        self.told_size.take();
     }
 
     /// Takes in the folder listing once the background has read it, which may take a moment.
@@ -236,6 +240,7 @@ impl Thumbs {
 
     pub fn forget(&mut self, path: &Path) {
         self.textures.remove(path);
+        self.told_size.take();
     }
 
     pub fn picked(&self) -> Vec<PathBuf> {
@@ -262,7 +267,11 @@ impl Thumbs {
             if let Some(Thumb::Ready(_, (width, height))) = self.textures.get(path) {
                 lines.push(format!("{width} × {height}"));
             }
-            lines.push(crate::batch::file_size(std::fs::metadata(path).map_or(0, |metadata| metadata.len())));
+            let mut told = self.told_size.borrow_mut();
+            if told.as_ref().is_none_or(|told| told.0 != *path) {
+                *told = Some((path.clone(), std::fs::metadata(path).map_or(0, |metadata| metadata.len())));
+            }
+            lines.extend(told.as_ref().map(|told| crate::batch::file_size(told.1)));
         }
         lines
     }
@@ -698,6 +707,31 @@ mod tests {
         thumbs.pick(2, false, true);
         thumbs.files_changed(&paths(&["d"]), &[]);
         assert_eq!(thumbs.picked(), paths(&["x", "a"]));
+    }
+
+    #[test]
+    fn the_size_told_is_the_one_of_the_file_picked_and_looked_up_again_after_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["a.png", "b.png"].map(|name| dir.path().join(name));
+        std::fs::write(&files[0], "1").unwrap();
+        std::fs::write(&files[1], "22").unwrap();
+        let mut thumbs = Thumbs::default();
+        thumbs.set_files(files.to_vec());
+        let size = |thumbs: &Thumbs| thumbs.status().pop().unwrap();
+        let bytes = crate::batch::file_size;
+        assert_eq!(size(&thumbs), bytes(1));
+        thumbs.pick(1, false, false);
+        assert_eq!(size(&thumbs), bytes(2));
+        for (length, saved) in [(3, true), (4, false)] {
+            std::fs::write(&files[1], vec![0; length]).unwrap();
+            assert_eq!(size(&thumbs), bytes(length as u64 - 1), "not asked again");
+            if saved {
+                thumbs.forget(&files[1])
+            } else {
+                thumbs.set_files(files.to_vec())
+            }
+            assert_eq!(size(&thumbs), bytes(length as u64));
+        }
     }
 
     #[test]
