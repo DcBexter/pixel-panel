@@ -90,6 +90,21 @@ fn active() -> impl Iterator<Item = &'static Plugin> {
     all().iter().filter(|plugin| !plugin.disabled && plugin.problem.is_none())
 }
 
+/// Loads a library. Others that it needs can lie beside it.
+#[cfg(windows)]
+unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
+    use libloading::os::windows::{LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, Library as System};
+    let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    // these flags want the whole path
+    let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    unsafe { System::load_with_flags(file, flags) }.map(Library::from)
+}
+
+#[cfg(not(windows))]
+unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
+    unsafe { Library::new(file) }
+}
+
 fn open_library(file: PathBuf, off: &[String]) -> Plugin {
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut plugin = Plugin {
@@ -113,7 +128,7 @@ fn open_library(file: PathBuf, off: &[String]) -> Plugin {
     // SAFETY: the person put the library into the folder for plugins; the texts are read right away and the
     // functions are used only while the library stays loaded, which is until the program ends.
     unsafe {
-        let lib = match Library::new(&plugin.file) {
+        let lib = match load_library(&plugin.file) {
             Ok(library) => library,
             Err(error) => {
                 plugin.problem = Some(error.to_string());

@@ -281,9 +281,30 @@ mod os {
         if status as usize > 32 { Ok(()) } else { Err(format!("ShellExecute {}", status as usize)) }
     }
 
+    /// From here on libraries that are named without a folder come from Windows only. Otherwise one with the right name
+    /// in the folder of the pictures or of the downloads would run. What the program itself is linked with has been
+    /// loaded by now, see build.rs for that.
+    pub fn only_system_libraries() {
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+        // SAFETY: a plain setting of this process
+        unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
+
+    /// Usually `C:\Windows\System32`.
+    pub fn system_folder() -> PathBuf {
+        let mut buffer = [0u16; 260];
+        // SAFETY: the call is told how much room there is
+        let length = unsafe {
+            windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32)
+        };
+        String::from_utf16_lossy(&buffer[..(length as usize).min(buffer.len())]).into()
+    }
+
     pub fn show_in_folder(file: &Path) {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+        // with its folder, or one beside the program would be started
+        let explorer = system_folder().with_file_name("explorer.exe");
+        let _ = std::process::Command::new(explorer).raw_arg(format!("/select,\"{}\"", file.display())).spawn();
     }
 
     pub fn root_folders() -> Vec<PathBuf> {
@@ -386,6 +407,11 @@ mod os {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn windows_is_found() {
+            assert!(system_folder().with_file_name("explorer.exe").exists());
+        }
 
         #[test]
         fn registry_entries_belong_together() {
@@ -576,6 +602,13 @@ mod os {
     }
 
     pub fn attach_console() {}
+
+    /// Linux does not look for libraries in the folder the program is started in.
+    pub fn only_system_libraries() {}
+
+    pub fn system_folder() -> PathBuf {
+        "/usr/bin".into()
+    }
 
     /// Uses the program of the desktop; with Wayland no other way is allowed.
     pub fn capture_screen(what: u8) -> Result<RgbaImage, String> {

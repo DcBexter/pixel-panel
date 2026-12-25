@@ -374,7 +374,7 @@ mod system {
             unsafe {
                 // COM is there for tests too, where no window has started it
                 let _ = CoIncrementMTAUsage();
-                let library = libloading::Library::new(r"C:\Windows\System32\mfplat.dll").ok()?;
+                let library = libloading::Library::new(crate::sys::system_folder().join("mfplat.dll")).ok()?;
                 (library.get::<Startup>(b"MFStartup").ok()?(MF_VERSION, 0) == S_OK).then_some(library)
             }
         };
@@ -531,7 +531,7 @@ mod free {
         let archive = new.path().join("libmpv.zip");
         std::fs::write(&archive, data)?;
         // part of Windows since 10
-        let mut tar = std::process::Command::new(r"C:\Windows\System32\tar.exe");
+        let mut tar = std::process::Command::new(crate::sys::system_folder().join("tar.exe"));
         tar.arg("-xf").arg(&archive).arg("-C").arg(new.path()).args(["libmpv-2.dll", "LICENSE.LGPL"]);
         // no black window
         #[cfg(windows)]
