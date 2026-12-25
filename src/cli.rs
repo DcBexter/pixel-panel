@@ -155,11 +155,7 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             Ok(text) => text,
             // a file can have a name that is no proper text, an option cannot
             Err(name) => {
-                let text = name.to_string_lossy().into_owned();
-                if text.starts_with("--") || cfg!(windows) && text.starts_with('/') {
-                    return Err(format!("{text}: this is no text"));
-                }
-                parsed.files.push(name.into());
+                parsed.files.push(non_text_file(name)?.into());
                 continue;
             }
         };
@@ -179,13 +175,7 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             "fs" | "one_fs" => parsed.fullscreen = true,
             "thumbs" => parsed.thumbs = true,
             "title" => parsed.title = Some(value.text("a text")?.into()),
-            "pos" => {
-                let rect: [i32; 4] = value.numbers("(x,y,width,height)", FAR)?;
-                if rect[2] < 1 || rect[3] < 1 {
-                    return Err(value.bad("a width and a height"));
-                }
-                parsed.window_rect = Some(rect.map(|number| number as f32));
-            }
+            "pos" => parsed.window_rect = Some(window_rect(&value)?),
             "slideshow" => {
                 parsed.slideshow = true;
                 add_folder_or_list(&mut parsed, value.text("a folder or a list")?)?;
@@ -196,26 +186,12 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             "page" => (parsed.page, parsed.one_page) = (value.whole(1..=i32::MAX)? as usize - 1, true),
             "convert" => parsed.convert = Some(value.text("a file name such as *.png")?.into()),
             "info" => parsed.info = Some(value.text.unwrap_or_default()),
-            "extract" => {
-                let expected = "(folder,ending)";
-                parsed.extract = Some(match split_list(value.text(expected)?)[..] {
-                    [folder] => (folder.into(), "png".into()),
-                    [folder, ending] => (folder.into(), ending.into()),
-                    _ => return Err(value.bad(expected)),
-                });
-            }
+            "extract" => parsed.extract = Some(extract_option(&value)?),
             "multitif" => {
                 let to = first_and_files(&mut parsed.files, value.text(PAGES)?);
                 parsed.multitif = Some(file_for_pages(&value, &to)?);
             }
-            "panorama" => {
-                let expected = "(1,files) or (2,files)";
-                parsed.panorama = match first_and_files(&mut parsed.files, value.text(expected)?).as_str() {
-                    "1" => Some(false),
-                    "2" => Some(true),
-                    _ => return Err(value.bad(expected)),
-                };
-            }
+            "panorama" => parsed.panorama = panorama_option(&mut parsed.files, &value)?,
             "append" => parsed.append = Some(file_for_pages(&value, value.text(PAGES)?)?),
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
@@ -251,7 +227,7 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             "show" => parsed.show_command = value.text,
             name if add_change(&mut parsed.ops, name, &value)? => {}
             // a file from the root folder, e.g. "/picture.jpg"
-            _ if Path::new(&arg).exists() || cfg!(not(windows)) && arg.starts_with('/') => {
+            _ if is_root_file(&arg) => {
                 parsed.files.extend(expand_wildcards(Path::new(&arg)));
             }
             _ => return Err(format!("{arg}: this option is not known")),
@@ -260,14 +236,62 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
     if colors != Colors::NONE {
         parsed.ops.push(Op::Colors(colors));
     }
+    set_resize_options(&mut parsed.ops, aspect, nearest);
+    Ok(parsed)
+}
+
+/// A file name that is no proper text. An option cannot be like that, so one that looks like an option is an error.
+fn non_text_file(name: OsString) -> Result<OsString, String> {
+    let text = name.to_string_lossy().into_owned();
+    if text.starts_with("--") || cfg!(windows) && text.starts_with('/') {
+        return Err(format!("{text}: this is no text"));
+    }
+    Ok(name)
+}
+
+/// The window position and size: x, y, width and height, the size at least 1.
+fn window_rect(value: &Value) -> Result<[f32; 4], String> {
+    let rect: [i32; 4] = value.numbers("(x,y,width,height)", FAR)?;
+    if rect[2] < 1 || rect[3] < 1 {
+        return Err(value.bad("a width and a height"));
+    }
+    Ok(rect.map(|number| number as f32))
+}
+
+/// The folder and the file ending for the pictures, png when no ending is given.
+fn extract_option(value: &Value) -> Result<(PathBuf, String), String> {
+    let expected = "(folder,ending)";
+    Ok(match split_list(value.text(expected)?)[..] {
+        [folder] => (folder.into(), "png".into()),
+        [folder, ending] => (folder.into(), ending.into()),
+        _ => return Err(value.bad(expected)),
+    })
+}
+
+/// The arrangement of the pictures: "1" beside each other, "2" one below the other. The list comes first.
+fn panorama_option(files: &mut Vec<PathBuf>, value: &Value) -> Result<Option<bool>, String> {
+    let expected = "(1,files) or (2,files)";
+    match first_and_files(files, value.text(expected)?).as_str() {
+        "1" => Ok(Some(false)),
+        "2" => Ok(Some(true)),
+        _ => Err(value.bad(expected)),
+    }
+}
+
+/// Gives every resize the aspect ratio and the filter that the options chose.
+fn set_resize_options(ops: &mut [Op], aspect: bool, nearest: bool) {
     let filter = if nearest { Filter::Nearest } else { Filter::Lanczos };
-    for op in &mut parsed.ops {
+    for op in ops {
         if let Op::Resize(resize) = op {
             resize.keep_ratio |= aspect;
             resize.filter = filter;
         }
     }
-    Ok(parsed)
+}
+
+/// A file from the root folder, e.g. "/picture.jpg", that exists; or a path off Windows.
+fn is_root_file(arg: &str) -> bool {
+    Path::new(arg).exists() || cfg!(not(windows)) && arg.starts_with('/')
 }
 
 const PAGES: &str = "a file for several pages: .tif or .gif";
@@ -459,8 +483,8 @@ impl Args {
             || self.exit
     }
 
-    /// Does what needs no window. None: open the window.
-    pub fn run(&self, rotate: bool) -> Option<i32> {
+    /// The options that end at once: help, version, registration and defaults. None: none of them is given.
+    fn run_command(&self) -> Option<i32> {
         if self.help {
             print(HELP);
             return Some(0);
@@ -477,6 +501,14 @@ impl Args {
         }
         if self.defaults {
             return Some(exit_code(self.silent, crate::sys::choose_defaults()));
+        }
+        None
+    }
+
+    /// Does what needs no window. None: open the window.
+    pub fn run(&self, rotate: bool) -> Option<i32> {
+        if let Some(code) = self.run_command() {
+            return Some(code);
         }
         if !self.needs_no_window() {
             return None;
