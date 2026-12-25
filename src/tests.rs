@@ -971,3 +971,45 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
         rig.h.run_steps(2);
     }
 }
+#[test]
+fn a_file_that_is_not_there_gets_a_message() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    for name in ["gone.png", "gone.mp4"] {
+        let mut rig = Rig::new(0);
+        rig.h.step();
+        let missing = rig.file(name);
+        rig.app().open_args(&cli::Args { files: vec![missing], ..Default::default() });
+        rig.wait(|app| app.failed().is_some());
+        rig.h.run_steps(2);
+        assert!(rig.h.query_by_label_contains("The file was not found.").is_some(), "{name}");
+    }
+}
+
+#[test]
+fn every_file_that_could_not_be_moved_is_named() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(3);
+    let to = rig.file("to");
+    std::fs::create_dir(&to).unwrap();
+    for name in ["p1.png", "p2.png"] {
+        std::fs::write(to.join(name), "other").unwrap();
+    }
+    let files = rig.app().files.clone();
+    rig.app().open_dialog(dialogs::Transfer { files, copy: false, to: Some(to) });
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Move").click();
+    rig.wait(|app| app.message.is_some());
+    let text = rig.app().message.take().unwrap().1;
+    assert!(text.contains("Done: 1, not possible: 2") && text.contains("p1.png") && text.contains("p2.png"), "{text}");
+    assert_eq!(rig.app().files.len(), 2);
+}
+
+#[test]
+fn a_mistake_of_the_program_is_told_with_its_details() {
+    let _language = LANGUAGE.lock();
+    assert_eq!(caught(|| 1), Ok(1));
+    let text = caught(|| panic!("row {}", 7)).unwrap_err();
+    assert!(text.contains("Pixel Panel") && text.ends_with("row 7"), "{text}");
+}

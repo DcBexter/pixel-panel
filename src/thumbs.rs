@@ -310,8 +310,7 @@ fn next_job(wanted: &(Mutex<Wanted>, Condvar)) -> Option<(PathBuf, u32, bool)> {
 /// Makes thumbnails until the viewer is closed or nobody reads the results any more.
 fn run_worker(wanted: &(Mutex<Wanted>, Condvar), tx: &Sender<Finished>, ctx: &egui::Context) {
     while let Some((path, side, rotate)) = next_job(wanted) {
-        let result =
-            std::panic::catch_unwind(|| img::thumbnail(&path, side, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result = crate::caught(|| img::thumbnail(&path, side, rotate)).flatten();
         if tx.send((path, side, result)).is_err() {
             return;
         }

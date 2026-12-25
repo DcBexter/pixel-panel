@@ -318,13 +318,22 @@ fn loaded_bytes(loaded: &Loaded) -> usize {
 
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
-        let result =
-            std::panic::catch_unwind(|| img::load(&path, page, rotate)).unwrap_or_else(|_| Err("panic".into()));
+        let result = caught(|| img::load(&path, page, rotate)).flatten();
+        let result = result.map_err(|error| if path.exists() { error } else { tr(view::NO_FILE).into() });
         let _ = tx.send((path, page, result.map(Arc::new)));
         if let Some(context) = ctx {
             context.request_repaint();
         }
     });
+}
+
+/// Does it, and when the program itself fails at it, says so with what is known about it.
+pub fn caught<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|cause| {
+        let text = cause.downcast_ref::<String>().map(String::as_str);
+        let details = text.or(cause.downcast_ref::<&str>().copied()).unwrap_or("?");
+        tf("This is a mistake in Pixel Panel, not yours. Everything else goes on working. Details: {}", &[&details])
+    })
 }
 
 /// "img2" comes before "img10".
@@ -577,8 +586,8 @@ impl App {
                 }
             }
             [file] if !args.listed => {
-                // it is loading already
-                if !media::is_media(file) {
+                // it is loading already, see `main`
+                if file.is_file() && !media::is_media(file) {
                     self.loading.insert((file.clone(), args.page));
                 }
                 self.open_page(file, args.page);
@@ -626,6 +635,24 @@ impl App {
 
     pub fn error(&mut self, text: impl Into<String>) {
         self.message = Some((tr("That did not work").into(), text.into()));
+    }
+
+    /// What went wrong with single files, all of it; `done` is the number of those that went well.
+    pub fn report_failures(&mut self, done: usize, bad: &[String]) {
+        match bad {
+            [] => {}
+            [error] if done == 0 => self.error(error),
+            _ => {
+                let count = tf("Done: {}, not possible: {}", &[&done, &bad.len()]);
+                self.error(format!("{count}\n\n{}", bad.join("\n")));
+            }
+        }
+    }
+
+    pub fn store_settings(&mut self) {
+        if let Err(error) = self.conf.store() {
+            self.error(tf("The settings could not be saved: {}", &[&error]));
+        }
     }
 
     pub fn open_dialog(&mut self, dialog: impl Dialog + 'static) {
@@ -821,7 +848,8 @@ impl App {
 
     /// The wanted picture is shown when it is in the cache, otherwise it is loaded.
     fn show_or_load(&mut self, wanted: (PathBuf, usize)) {
-        if media::is_media(&wanted.0) {
+        // one that is not there goes the way of the pictures, which ends with a message that says so
+        if media::is_media(&wanted.0) && wanted.0.exists() {
             self.wanted = None;
             self.show_media(&wanted.0);
         } else if let Some(index) = self.loaded.iter().position(|loaded| (&loaded.0, loaded.1) == (&wanted.0, wanted.1))
@@ -936,8 +964,7 @@ impl App {
         let ((tx, rx), ctx) = (channel(), self.ctx.clone());
         self.job = Some(Job { title: title.into(), since: Instant::now(), progress, rx });
         std::thread::spawn(move || {
-            let then = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Box::new(|app: &mut App| app.error("panic")));
+            let then = caught(work).unwrap_or_else(|error| Box::new(|app: &mut App| app.error(error)));
             let _ = tx.send(then);
             ctx.request_repaint();
         });
@@ -1082,19 +1109,17 @@ impl App {
     pub fn delete(&mut self, files: Vec<PathBuf>) {
         self.release(&files);
         self.run_in_background(tr("Deleting …"), move || {
-            let (mut gone, mut bad) = (Vec::new(), None);
+            let (mut gone, mut bad) = (Vec::new(), Vec::new());
             for file in files {
                 match trash::delete(&file) {
                     Ok(()) => gone.push(file),
-                    Err(error) => bad = Some(format!("{}: {error}", file.display())),
+                    Err(error) => bad.push(format!("{}: {error}", file.display())),
                 }
             }
             Box::new(move |app| {
                 app.files_changed(&gone, &[]);
                 app.show_again();
-                if let Some(error) = bad {
-                    app.error(error);
-                }
+                app.report_failures(gone.len(), &bad);
             })
         });
     }
@@ -1396,8 +1421,12 @@ impl App {
         files.retain(|path| img::is_jpeg(path));
         let keep_date = self.conf.save_options.keep_date;
         self.run_in_background(tr("Working …"), move || {
-            let bad =
-                files.iter().filter_map(|file| img::turn_jpeg(file, turn, keep_date).err()).reduce(|_, error| error);
+            let bad: Vec<String> = files
+                .iter()
+                .filter_map(|file| {
+                    Some(format!("{}: {}", file.display(), img::turn_jpeg(file, turn, keep_date).err()?))
+                })
+                .collect();
             Box::new(move |app| {
                 for file in &files {
                     app.forget_loaded(file);
@@ -1406,9 +1435,7 @@ impl App {
                 if app.doc.as_ref().is_some_and(|doc| files.contains(&doc.path)) {
                     app.reopen_shown();
                 }
-                if let Some(error) = bad {
-                    app.error(error);
-                }
+                app.report_failures(files.len() - bad.len(), &bad);
             })
         });
     }
@@ -1825,7 +1852,16 @@ impl eframe::App for App {
         {
             progress.stop.store(true, Relaxed);
         }
-        self.conf.store();
+        // that a file which cannot be read is not replaced was said at the start
+        if let Err(error) = self.conf.store()
+            && error.kind() != std::io::ErrorKind::Other
+        {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title(sys::NAME)
+                .set_description(tf("The settings could not be saved: {}", &[&error]))
+                .show();
+        }
     }
 }
 

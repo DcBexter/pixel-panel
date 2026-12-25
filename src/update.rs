@@ -29,10 +29,10 @@ impl App {
     pub fn update_window(&mut self, ctx: &egui::Context) {
         let logo = self.logo();
         match self.update.show(ctx, logo, &mut self.conf.update) {
-            Some(Event::Save) => self.conf.store(),
+            Some(Event::Save) => self.store_settings(),
             // changes are saved or given up first, because the program starts again
             Some(Event::Install(version)) => self.save_changes_then(move |app| {
-                app.conf.store();
+                app.store_settings();
                 app.update.install(&app.ctx.clone(), version);
             }),
             None => {}

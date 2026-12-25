@@ -3,6 +3,7 @@
 //! Only what can be seen, with some space around it, goes to the graphics card, already in the size of the screen.
 //! So every picture size works, and moving it costs nothing until the space around is used up.
 use crate::conf::{Conf, Fit};
+use crate::lang::mark;
 use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
 use eframe::egui::text::LayoutJob;
@@ -299,7 +300,7 @@ impl App {
             ui.painter().image(self.logo(), place, whole, Color32::WHITE);
         }
         let below = text_center.y + galley.size().y / 2.0 + 16.0;
-        ui.painter().galley(text_center - galley.size() / 2.0, galley, gray);
+        ui.put(Rect::from_center_size(text_center, galley.size()), egui::Label::new(galley).selectable(false));
         self.media_offers(ui, pos2(area.center().x, below));
     }
 
@@ -693,16 +694,22 @@ fn text_format(size: f32, color: Color32) -> egui::TextFormat {
     egui::TextFormat::simple(egui::FontId::proportional(size), color)
 }
 
+/// The words about a file that is not there.
+pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
+
 /// What the window says about a file that cannot be shown.
 fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
-    let details = format!("{}\n{error}", path.display());
-    if crate::media::is_media(path) {
-        // these errors already say what to do
-        return LayoutJob::single_section(details, text_format(15.0, color));
+    let (mut text, mut details) = (error, path.display().to_string());
+    // these say already what is the matter
+    if error != crate::tr(NO_FILE) {
+        details = format!("{details}\n{error}");
+        if crate::media::is_media(path) {
+            return LayoutJob::single_section(details, text_format(15.0, color));
+        }
+        // what happened first; the words of the library about it stay small below
+        text =
+            crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
     }
-    // what happened first; the words of the library about it stay small below
-    let text =
-        crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
     let mut job = LayoutJob::single_section(format!("{text}\n"), text_format(15.0, color));
     job.append(&details, 0.0, text_format(12.0, color));
     job

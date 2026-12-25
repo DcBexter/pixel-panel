@@ -273,7 +273,7 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
         app.release(&files);
     }
     app.run_in_background(tr("Working …"), move || {
-        let (mut gone, mut bad) = (Vec::new(), None);
+        let (mut done, mut bad) = (Vec::new(), Vec::new());
         for file in files {
             let destination = to.join(file_name(&file));
             let result = if batch::name_exists(&destination) {
@@ -290,17 +290,16 @@ fn transfer(app: &mut App, files: Vec<PathBuf>, to: PathBuf, copy: bool) {
                 std::fs::rename(&file, &destination).or_else(|_| other())
             };
             match result {
-                Ok(()) if !copy => gone.push(file),
-                Ok(()) => {}
-                Err(error) => bad = Some(error),
+                Ok(()) => done.push(file),
+                Err(error) => bad.push(format!("{}: {error}", file_name(&file))),
             }
         }
         Box::new(move |app| {
-            app.files_changed(&gone, &[]);
-            app.show_again();
-            if let Some(error) = bad {
-                app.error(error);
+            if !copy {
+                app.files_changed(&done, &[]);
+                app.show_again();
             }
+            app.report_failures(done.len(), &bad);
         })
     });
 }
@@ -1395,7 +1394,7 @@ impl KeysAndMouse {
             None => own.push(shortcut),
         }
         app.conf.keys.set(command, &own);
-        app.conf.store();
+        app.store_settings();
     }
 
     /// The keys of one command as buttons.
@@ -1423,7 +1422,7 @@ impl KeysAndMouse {
                     own.remove(place);
                     self.waiting = None;
                     app.conf.keys.set(command, &own);
-                    app.conf.store();
+                    app.store_settings();
                 }
             }
             Some(_) => {}
@@ -1436,7 +1435,7 @@ impl KeysAndMouse {
         if app.conf.keys.is_changed(command) && sign(ui, icon::ARROW_COUNTER_CLOCKWISE, tr("Reset")) {
             *self = Self::default();
             app.conf.keys.reset(command);
-            app.conf.store();
+            app.store_settings();
         }
     }
 
@@ -1494,7 +1493,7 @@ impl Dialog for KeysAndMouse {
             if button(ui, tr("Reset all keys")) {
                 *self = Self::default();
                 app.conf.keys = Default::default();
-                app.conf.store();
+                app.store_settings();
             }
             !close
         })
@@ -2416,7 +2415,7 @@ impl Dialog for Settings {
                     config.update.off = !on;
                 }
                 if button(ui, tr("Keys and mouse")) {
-                    config.store();
+                    app.store_settings();
                     app.open_dialog(KeysAndMouse::default());
                     return false;
                 }
@@ -2430,7 +2429,7 @@ impl Dialog for Settings {
         ui.add_space(step::S);
         let close = main_button(ui, tr("Close"));
         if close {
-            app.conf.store();
+            app.store_settings();
         }
         !close
     }
