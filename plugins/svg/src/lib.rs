@@ -61,37 +61,48 @@ fn pictures() -> usvg::ImageHrefResolver<'static> {
     }
 }
 
+/// What a group takes to be drawn once.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    /// the pixels of the layers and filters, one after the other
+    work: f32,
+    /// the most of them that are kept at once
+    kept: f32,
+    /// everything that is drawn, each time it is; what a pattern, a clip or a mask shows needs a picture of its own
+    parts: f32,
+}
+
 /// How much smaller to draw so that layers and filters neither fill the memory nor take minutes: 1 for nearly every
 /// drawing. None: too much in any size.
 fn affordable(tree: &usvg::Tree, scale: f32) -> Option<f32> {
-    // about ten seconds, and two gigabytes
-    const MOST_WORK: f32 = 4e9;
-    const MOST_KEPT: f32 = 5e8;
+    // about ten seconds each, and two gigabytes
+    const MOST: Cost = Cost { work: 4e9, kept: 5e8, parts: 4e6 };
     let (width, height) = (tree.size().width(), tree.size().height());
-    let (work, kept) = cost(tree.root(), width * height, &mut HashMap::new());
-    let less = (MOST_WORK / (work * scale * scale)).min(MOST_KEPT / (kept * scale * scale)).min(1.0).sqrt();
-    (width.max(height) * scale * less >= 64.0).then_some(less)
+    let cost = cost_of(tree.root(), width * height, &mut HashMap::new());
+    let larger = scale * scale;
+    let less = (MOST.work / (cost.work * larger)).min(MOST.kept / (cost.kept * larger)).min(1.0).sqrt();
+    (cost.parts <= MOST.parts && width.max(height) * scale * less >= 64.0).then_some(less)
 }
 
-/// The pixels of the layers and filters in this group: all that are worked on one after the other, and the most that
-/// are kept at once. `known`: masks and patterns are shared, and a few that show each other would be a million.
-fn cost(group: &usvg::Group, area: f32, known: &mut HashMap<*const usvg::Group, (f32, f32)>) -> (f32, f32) {
+/// `known`: masks and patterns are shared, and a few that show each other are a million when each use counts.
+fn cost_of(group: &usvg::Group, area: f32, known: &mut HashMap<*const usvg::Group, Cost>) -> Cost {
+    use usvg::filtra_types::Primitive;
     if let Some(&cost) = known.get(&std::ptr::from_ref(group)) {
         return cost;
     }
-    use usvg::filtra_types::Primitive;
-    let (mut work, mut kept) = (0.0, 0.0_f32);
-    let mut add = |inner: &usvg::Group| {
-        let inside = cost(inner, area, known);
-        work += inside.0;
-        kept = kept.max(inside.1);
+    let mut cost = Cost { parts: group.children().len() as f32, ..Cost::default() };
+    let mut add = |inner: &usvg::Group, own_picture: f32| {
+        let inside = cost_of(inner, area, known);
+        cost.work += inside.work;
+        cost.kept = cost.kept.max(inside.kept);
+        cost.parts += inside.parts + own_picture;
     };
     for node in group.children() {
         if let usvg::Node::Group(inner) = node {
-            add(inner);
+            add(inner, 0.0);
         }
-        // what a mask, a pattern or a picture of a filter shows
-        node.subroots(&mut add);
+        // measured: one of them takes as long as fifty lines
+        node.subroots(|inner| add(inner, 50.0));
     }
     if group.should_isolate() {
         let size = group.abs_layer_bounding_box().map_or(0.0, |place| place.width() * place.height()).min(area);
@@ -100,11 +111,11 @@ fn cost(group: &usvg::Group, area: f32, known: &mut HashMap<*const usvg::Group, 
             Primitive::ConvolveMatrix(matrix) => 1.0 + matrix.kernel.len() as f32,
             _ => 4.0,
         });
-        work += size * (1.0 + steps.sum::<f32>());
-        kept += size;
+        cost.work += size * (1.0 + steps.sum::<f32>());
+        cost.kept += size;
     }
-    known.insert(group, (work, kept));
-    (work, kept)
+    known.insert(group, cost);
+    cost
 }
 
 fn draw(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
@@ -173,6 +184,22 @@ mod tests {
         let filtered = r#"<rect width="8000" height="8000" filter="url(#f)"/>"#;
         assert!(less(&[noise, filtered].concat()).is_some_and(|less| (0.4..0.6).contains(&less)));
         assert_eq!(less(&[noise, &filtered.repeat(20_000)].concat()), None);
+        // each pattern shows the next one twice, and so does each clip
+        let pattern = |inside: &str, name| {
+            format!(r#"<pattern id="{name}" width="9" height="9" patternUnits="userSpaceOnUse">{inside}</pattern>"#)
+        };
+        let clip = |inside: &str, name| format!(r#"<clipPath id="{name}">{inside}</clipPath>"#);
+        for (wrap, how) in [(&pattern as &dyn Fn(&str, String) -> String, "fill"), (&clip, "clip-path")] {
+            let used = |index: usize| format!(r#"<rect width="9" height="9" {how}="url(#n{index})"/>"#);
+            let shared = |count: usize| -> String {
+                let last = wrap(r#"<rect width="9" height="9"/>"#, format!("n{count}"));
+                (0..count)
+                    .map(|index| wrap(&used(index + 1).repeat(2), format!("n{index}")))
+                    .chain([last, used(0)])
+                    .collect()
+            };
+            assert_eq!([less(&shared(5)), less(&shared(20))], [Some(1.0), None], "{how}");
+        }
     }
 
     #[test]
