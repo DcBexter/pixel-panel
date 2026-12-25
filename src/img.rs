@@ -70,6 +70,15 @@ impl Doc {
         }
         Ok(())
     }
+
+    /// What to tell when a file made from this one has only so many of its pages or frames.
+    pub fn missing_in(&self, written: usize) -> Option<String> {
+        if self.pages > written {
+            return Some(tf("Page {}", &[&format!("{}/{}", self.page + 1, self.pages)]));
+        }
+        let whole = written >= self.frames.len() && !self.cut_off;
+        (!whole).then(|| tr("Only the first frame is saved; GIF keeps the animation.").into())
+    }
 }
 
 /// The formats that are written with all pages or frames.
