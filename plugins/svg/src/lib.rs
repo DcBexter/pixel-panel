@@ -1,5 +1,6 @@
 //! Opens SVG drawings. See ../README.md for the interface.
 use resvg::{tiny_skia, usvg};
+use std::collections::HashMap;
 use std::ffi::c_char;
 use std::io::Read;
 use std::sync::{Arc, LazyLock};
@@ -67,18 +68,21 @@ fn affordable(tree: &usvg::Tree, scale: f32) -> Option<f32> {
     const MOST_WORK: f32 = 4e9;
     const MOST_KEPT: f32 = 5e8;
     let (width, height) = (tree.size().width(), tree.size().height());
-    let (work, kept) = cost(tree.root(), width * height);
+    let (work, kept) = cost(tree.root(), width * height, &mut HashMap::new());
     let less = (MOST_WORK / (work * scale * scale)).min(MOST_KEPT / (kept * scale * scale)).min(1.0).sqrt();
     (width.max(height) * scale * less >= 64.0).then_some(less)
 }
 
 /// The pixels of the layers and filters in this group: all that are worked on one after the other, and the most that
-/// are kept at once.
-fn cost(group: &usvg::Group, area: f32) -> (f32, f32) {
+/// are kept at once. `known`: masks and patterns are shared, and a few that show each other would be a million.
+fn cost(group: &usvg::Group, area: f32, known: &mut HashMap<*const usvg::Group, (f32, f32)>) -> (f32, f32) {
+    if let Some(&cost) = known.get(&std::ptr::from_ref(group)) {
+        return cost;
+    }
     use usvg::filtra_types::Primitive;
     let (mut work, mut kept) = (0.0, 0.0_f32);
     let mut add = |inner: &usvg::Group| {
-        let inside = cost(inner, area);
+        let inside = cost(inner, area, known);
         work += inside.0;
         kept = kept.max(inside.1);
     };
@@ -99,6 +103,7 @@ fn cost(group: &usvg::Group, area: f32) -> (f32, f32) {
         work += size * (1.0 + steps.sum::<f32>());
         kept += size;
     }
+    known.insert(group, (work, kept));
     (work, kept)
 }
 
