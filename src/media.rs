@@ -899,7 +899,13 @@ mod tests {
         }
     }
 
-    /// Lists that call themselves a video must not reach the internet. Like above, only where the library is there.
+    /// A part of an MP4 file: length, name, content.
+    fn part(name: &str, content: &[&[u8]]) -> Vec<u8> {
+        let content = content.concat();
+        [&(content.len() as u32 + 8).to_be_bytes()[..], name.as_bytes(), &content].concat()
+    }
+
+    /// Lists that call themselves a video must not reach the internet, whatever plays them.
     #[test]
     fn a_video_that_names_an_address_opens_nothing() {
         let _one = crate::tests::one_player();
@@ -914,26 +920,49 @@ mod tests {
             profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\"><Period><AdaptationSet mimeType=\"video/mp4\">\
             <Representation id=\"1\" bandwidth=\"1\">";
         let manifest_end = "</Representation></AdaptationSet></Period></MPD>";
-        for (name, text) in [
-            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}")),
-            ("m3u.mp4", format!("#EXTM3U\n{address}\n")),
-            ("hls.mp4", format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n")),
-            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n")),
-            ("edl.mp4", format!("# mpv EDL v0\n{address}\n")),
-            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n")),
-        ] {
-            let path = dir.path().join(name);
-            std::fs::write(&path, text).unwrap();
-            let player = match Player::open(&path, 0.0, ENGINES.len() - 1) {
-                Ok(player) => player,
-                Err(error) => return skipped(error),
-            };
-            let start = Instant::now();
-            while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
-                std::thread::sleep(Duration::from_millis(5));
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{address}\n#EXT-X-ENDLIST\n");
+        let asx = format!("<asx version=\"3.0\"><entry><ref href=\"{address}\"/></entry></asx>");
+        let smil = format!("<?wpl version=\"1.0\"?><smil><body><seq><media src=\"{address}\"/></seq></body></smil>");
+        // a film of parts that lie elsewhere, as QuickTime has them
+        let place = [b"\0\0\0\0url ", &(address.len() as u32 + 1).to_be_bytes()[..], address.as_bytes(), b"\0"];
+        let elsewhere = part("rmra", &[&part("rmda", &[&part("rdrf", &place)])]);
+        let film = [part("ftyp", &[b"qt  \0\0\0\0qt  "]), part("moov", &[&elsewhere])].concat();
+        let cases: [(&str, Vec<u8>); 16] = [
+            ("dash.mp4", format!("{manifest}<BaseURL>{address}</BaseURL>{manifest_end}").into()),
+            ("m3u.mp4", format!("#EXTM3U\n{address}\n").into()),
+            ("hls.mp4", hls.clone().into()),
+            ("hls.ts", hls.clone().into()),
+            ("hls.mp3", hls.clone().into()),
+            ("hls.wmv", hls.into()),
+            ("pls.mp4", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n").into()),
+            ("pls.mp3", format!("[playlist]\nFile1={address}\nNumberOfEntries=1\n").into()),
+            ("asx.wmv", asx.clone().into()),
+            ("asx.asf", asx.clone().into()),
+            ("asx.wma", asx.into()),
+            ("ref.asf", format!("[Reference]\r\nRef1={address}\r\n").into()),
+            ("wpl.wma", smil.into()),
+            ("film.mov", film),
+            ("edl.mp4", format!("# mpv EDL v0\n{address}\n").into()),
+            ("sdp.mp4", format!("{broadcast}m=video {port} RTP/AVP 96\na=rtpmap:96 H264/90000\n").into()),
+        ];
+        for first in 0..ENGINES.len() {
+            for (name, content) in &cases {
+                let path = dir.path().join(name);
+                std::fs::write(&path, content).unwrap();
+                let player = match Player::open(&path, 0.0, first) {
+                    Ok(player) => player,
+                    Err(error) => {
+                        skipped(error);
+                        break;
+                    }
+                };
+                let start = Instant::now();
+                while player.engine.error().is_none() && start.elapsed() < Duration::from_secs(3) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(listener.accept().is_err(), "{name} opens the address");
+                assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
             }
-            assert!(listener.accept().is_err(), "{name} opens the address");
-            assert!(std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok(), "{name} listens to a broadcast");
         }
     }
 
