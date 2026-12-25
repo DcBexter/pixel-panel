@@ -1,3 +1,19 @@
+## Neu in 0.9.0
+
+- **Menüs:** Was eingeschaltet ist, hat jetzt ein farbig gefülltes Kästchen oder einen farbigen Punkt. Was ausgeschaltet ist, ist leer. Screenreader lesen den Zustand mit vor.
+- **Fenster „Über“:** In kleinen Programmfenstern stehen die Knöpfe zum Schließen und zum Suchen nach Updates immer unten im Blick. Nur der Text darüber wird gescrollt.
+- **Menüs:** Häkchen und Punkte sind deutlich zu erkennen. Was eingeschaltet ist, ist farbig gefüllt.
+
+## New in 0.9.0
+
+- **Menus:** What is on now has a box or a dot filled with colour, what is off an empty one. Screen readers say which it is.
+- **The window "About":** In small program windows the buttons to close it and to look for updates always stay in sight at the bottom. Only the text above them scrolls.
+- **Menus:** Check marks and dots are easy to see. What is on is filled with colour.
+
+## Für Entwickler
+
+- Release: Der PR mit den gesammelten Neuerungen wird wieder von selbst gemergt, und jede Datei bekommt einen signierten Nachweis, aus welchem Lauf sie stammt.
+
 ## Neu in 0.8.1
 
 - **Dialoge mit der Tastatur:** Ein Dialog öffnet im ersten Eingabefeld oder auf seinem Hauptknopf, und die Eingabetaste drückt ihn. Fragt er, ob etwas endgültig gelöscht werden soll, liegt sie auf „Abbrechen“. Danach ist man wieder bei dem Knopf, von dem man kam.
