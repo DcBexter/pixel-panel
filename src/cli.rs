@@ -28,15 +28,17 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /autocrop  /rotate_r  /rotate_l  /rotate=degrees  /hflip  /vflip
 /gray  /invert  /auto  /bright=-255..255  /contrast=-127..127  /gamma=0.01..6.99
 /saturation=-255..255  /sharpen=1..99  /blur=1..99  /bpp=1|4|8
-/effect=Name,N       N is the strength, 20 without it (Edges 5, Median 9); the names and what N can be:
-                     Sharpen 1..99, Blur 1..99, Emboss -60000..60000, OilPaint 0..255, Edges 0..5,
-                     Median 3..9, Explosion 1..60000, Pixelize 2..60000, Sepia without N,
+/effect=Name,N       N is the strength, 20 without it (Edges 5, Median 9);
+                     the names and what N can be: Sharpen 1..99, Blur 1..99,
+                     Emboss -60000..60000, OilPaint 0..255, Edges 0..5, Median 3..9,
+                     Explosion 1..60000, Pixelize 2..60000, Sepia without N,
                      RainDrops 1..60000, Button3d 1..60000, RedEye -60000..60000
 /jpgq=1..100  /dpi=1..65535  /keepdate
 /tifc=0..3           0 not compressed, 1 LZW, 2 Deflate, 3 PackBits
 /info=list.txt       size and format of all files; without a name to the screen
 /extract=(folder,ending)   all pages or frames as single files
-/multitif=(out.tif,files...)  /append=out.tif  /panorama=(1|2,files...)   1 side by side, 2 below each other
+/multitif=(out.tif,files...)  /append=out.tif
+/panorama=(1|2,files...)   1 side by side, 2 below each other
 /capture=0..3        screen, screen with the pointer, window in front, choose an area
 /clippaste  /clipcopy  /print
 /wall=0..4           as wallpaper: centred, tiled, stretched, whole picture, fill the screen
@@ -44,8 +46,9 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /silent              no messages
 /cmdexit             never opens the window
 
-Ends with 0 when everything worked, 1 when an option is wrong or a file cannot be read, 2 when one cannot be
-changed or saved. In PowerShell this waits for the program and shows its messages: pixel-panel [...] | Out-Host";
+Ends with 0 when everything worked, 1 when an option is wrong or a file cannot be read,
+2 when one cannot be changed or saved. In PowerShell this waits for the program and shows its
+messages: pixel-panel [...] | Out-Host";
 
 /// What the command line asks for.
 #[derive(Default, Debug, PartialEq)]
@@ -849,6 +852,12 @@ mod tests {
         assert_eq!(p(&["--multitif=(o.gif,C:/a (1),b)"]).files, [Path::new("C:/a (1)"), Path::new("b")]);
         assert!(matches!(&p(&["--resize=(0,600)"]).ops[0], Op::Resize(resize) if resize.height == 600.0));
         assert!(p(&["-h"]).help && p(&["--help"]).help && p(&["/?"]).help);
+    }
+
+    #[test]
+    fn the_help_fits_into_its_window() {
+        let long: Vec<_> = HELP.lines().filter(|line| line.chars().count() > 97).collect();
+        assert!(long.is_empty(), "{long:#?}");
     }
 
     #[test]

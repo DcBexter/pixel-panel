@@ -1089,6 +1089,30 @@ fn the_enter_that_leads_to_a_message_does_not_close_it() {
     assert!(rig.app().message.is_some());
 }
 
+/// In a small window the keys reach the end of the help for the command line, and its beginning again.
+#[test]
+fn the_help_can_be_read_with_the_keys() {
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    rig.h.set_size(vec2(480.0, 360.0));
+    rig.h.run_steps(2);
+    rig.app().run(Command::CommandLine);
+    rig.h.run_steps(5);
+    let text = |rig: &Rig| rig.h.get_by_label_contains("/help or -h").rect();
+    let start = text(&rig);
+    assert!(start.top() > 0.0 && start.bottom() > 360.0, "{start}");
+    for (forward, back, times) in [(Key::PageDown, Key::PageUp, 9), (Key::ArrowDown, Key::ArrowUp, 40)] {
+        for (key, end) in [(forward, start.translate(vec2(0.0, 306.0 - start.bottom()))), (back, start)] {
+            for _ in 0..times {
+                rig.h.key_press(key);
+                rig.h.run_steps(20);
+            }
+            assert!((text(&rig).top() - end.top()).abs() < 9.0, "{key:?}: {} and not {end}", text(&rig));
+        }
+    }
+}
+
 /// In every dialog and in small windows too: the buttons can be seen, and Tab goes round in the dialog.
 #[test]
 fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {

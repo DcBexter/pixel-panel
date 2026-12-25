@@ -1438,10 +1438,12 @@ impl Dialog for CommandLine {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
-        // its columns would break on narrower lines
-        ScrollArea::horizontal().show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true).extend());
-        });
+        ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
+        // nothing in the text takes the focus, which the view would follow in a small window
+        let pressed = |down, up| ui.input(|input| input.num_presses(down) as f32 - input.num_presses(up) as f32);
+        let page = ui.clip_rect().height() - 40.0;
+        let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
+        ui.scroll_with_delta(vec2(0.0, -down));
     }
 }
 
