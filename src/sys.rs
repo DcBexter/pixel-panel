@@ -344,8 +344,16 @@ mod os {
         use std::os::windows::io::AsHandle;
         use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
         let own = std::io::stdout().as_handle().try_clone_to_owned()?;
-        // SAFETY: the handles stay open until the process ends
-        unsafe { SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE)) };
+        // SAFETY: the handles stay open until the process ends, and `_dup2` is declared as Microsoft describes it
+        unsafe {
+            SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
+            // the C library that many plugins share has looked at the handles before
+            if let Ok(shared) = libloading::os::windows::Library::open_already_loaded("ucrtbase.dll")
+                && let Ok(dup2) = shared.get::<unsafe extern "C" fn(i32, i32) -> i32>(b"_dup2")
+            {
+                dup2(2, 1);
+            }
+        }
         Ok(own.into())
     }
 

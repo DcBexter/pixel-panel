@@ -48,7 +48,7 @@ pub struct Plugin {
     pub problem: Option<String>,
     pub disabled: bool,
     /// the processes that open files with it
-    workers: Pool,
+    pub workers: Pool,
     load: Option<LoadFn>,
     effect: Option<EffectFn>,
     free: Option<FreeFn>,

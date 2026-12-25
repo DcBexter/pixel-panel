@@ -90,13 +90,18 @@ impl Pool {
     }
 
     fn take_idle(&self) -> Option<Worker> {
-        let mut idle = lock(&self.idle);
-        // some have waited for too long and are gone
-        idle.retain_mut(|worker| matches!(worker.process.try_wait(), Ok(None)));
-        idle.pop()
+        self.forget_ended();
+        lock(&self.idle).pop()
+    }
+
+    /// Some have waited for too long and are gone.
+    fn forget_ended(&self) {
+        lock(&self.idle).retain_mut(|worker| matches!(worker.process.try_wait(), Ok(None)));
     }
 
     pub fn start(&self, memory: u64, time: Duration) -> Result<Worker, String> {
+        // they count as processes, and Linux keeps them in its list until somebody asks
+        crate::plugin::all().iter().for_each(|plugin| plugin.workers.forget_ended());
         Worker::start(command(self.work, &self.file).map_err(text)?, memory, time)
     }
 }
