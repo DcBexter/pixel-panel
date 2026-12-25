@@ -267,16 +267,17 @@ impl App {
     }
 
     fn item_on(&mut self, ui: &mut egui::Ui, text: &str, command: Command, on: Option<bool>) {
-        let text = match on {
-            Some(true) => format!("{}  {text}", icon::CHECK),
-            Some(false) => format!("      {text}"),
-            None => text.to_string(),
+        let shortcut = self.conf.keys.text(command);
+        let one_of_several = matches!(command, Command::Fit(_) | Command::Sort(_));
+        let entry = |ui: &mut egui::Ui| match on {
+            Some(on) if one_of_several => look::menu_radio(ui, on, text, &shortcut.unwrap_or_default()),
+            Some(mut on) => look::menu_check(ui, &mut on, text, &shortcut.unwrap_or_default()),
+            None => {
+                let button = egui::Button::new(text);
+                ui.add(if let Some(shortcut) = shortcut { button.shortcut_text(shortcut) } else { button })
+            }
         };
-        let mut item_button = egui::Button::new(text);
-        if let Some(shortcut) = self.conf.keys.text(command) {
-            item_button = item_button.shortcut_text(shortcut);
-        }
-        if ui.add_enabled(self.allowed(command), item_button).clicked() {
+        if ui.add_enabled_ui(self.allowed(command), entry).inner.clicked() {
             ui.close();
             self.run(command);
         }
@@ -469,7 +470,7 @@ impl App {
         look::menu_button(ui, format!("{}  {}", icon::TRANSLATE, tr("Language")), |ui| {
             let now = self.conf.language();
             for (code, name) in crate::lang::available() {
-                if ui.radio(now == code, name).clicked() {
+                if look::menu_radio(ui, now == code, &name, "").clicked() {
                     crate::lang::set_language(&code);
                     self.conf.language_code = code;
                     ui.close();
