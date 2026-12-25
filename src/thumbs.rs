@@ -490,9 +490,10 @@ impl App {
             ui.add_space(depth as f32 * 14.0);
             // look: the caret belongs to its folder
             ui.spacing_mut().item_spacing.x = 2.0;
-            Self::folder_caret(ui, id, open);
+            Self::folder_caret(ui, dir, id, open);
             let sign = if depth == 0 { icon::HARD_DRIVE } else { icon::FOLDER };
-            let label = ui.selectable_label(here, format!("{sign}  {}", ui::file_name(dir)));
+            let name = ui::file_name(dir);
+            let label = ui::with_spoken_name(ui.selectable_label(here, format!("{sign}  {name}")), &name);
             if label.clicked() {
                 *target_folder = Some(dir.to_path_buf());
             }
@@ -504,9 +505,12 @@ impl App {
     }
 
     /// The caret that opens or closes a folder; a click toggles it and remembers it under the id.
-    fn folder_caret(ui: &mut egui::Ui, id: egui::Id, open: &mut bool) {
+    fn folder_caret(ui: &mut egui::Ui, dir: &Path, id: egui::Id, open: &mut bool) {
         let sign = if *open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-        if ui.add(egui::Button::new(RichText::new(sign).size(11.0)).frame(false).min_size(vec2(16.0, 20.0))).clicked() {
+        let caret = egui::Button::new(RichText::new(sign).size(11.0)).frame(false).min_size(vec2(16.0, 20.0));
+        let caret = ui::with_spoken_name(ui.add(caret), &tf("Folders in {}", &[&ui::file_name(dir)]));
+        caret.ctx.accesskit_node_builder(caret.id, |node| node.set_expanded(*open));
+        if caret.clicked() {
             *open = !*open;
             ui.data_mut(|data| data.insert_temp(id, *open));
         }
@@ -575,6 +579,8 @@ impl App {
         let response = ui.interact(rect, cell_id(&path), sense);
         let visuals = ui.visuals();
         let picked = self.thumbs.picked.contains(&index);
+        response
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, picked, ui::file_name(&path)));
         let (back, text) = cell_colors(visuals, picked, response.hovered());
         ui.painter().rect_filled(rect, 6.0, back);
         let room = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.right() - 5.0, rect.bottom() - 23.0));

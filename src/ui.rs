@@ -366,16 +366,19 @@ impl App {
     }
 
     fn item_on(&mut self, ui: &mut egui::Ui, text: &str, command: Command, on: Option<bool>) {
-        let text = match on {
+        let mut item_button = egui::Button::new(match on {
             Some(true) => format!("{}  {text}", icon::CHECK),
             Some(false) => format!("      {text}"),
             None => text.to_string(),
-        };
-        let mut item_button = egui::Button::new(text);
+        });
         if let Some(shortcut) = self.conf.keys.text(command) {
             item_button = item_button.shortcut_text(shortcut);
         }
-        if ui.add_enabled(self.allowed(command), item_button).clicked() {
+        let response = with_spoken_name(ui.add_enabled(self.allowed(command), item_button), text);
+        if let Some(on) = on {
+            response.ctx.accesskit_node_builder(response.id, |node| node.set_toggled(on.into()));
+        }
+        if response.clicked() {
             ui.close();
             self.run(command);
         }

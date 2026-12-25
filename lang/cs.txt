@@ -473,6 +473,7 @@ More effects=Další efekty
 Vignette, film grain, posterize and solarize=Vinětace, filmové zrno, posterizace a solarizace
 Vignette=Vinětace
 Film grain=Filmové zrno
+Folders in {}=Složky v {}
 Posterize=Posterizace
 Solarize=Solarizace
 Opens SVG drawings (resvg)=Otevírá kresby SVG (resvg)

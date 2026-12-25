@@ -473,6 +473,7 @@ More effects=Weitere Effekte
 Vignette, film grain, posterize and solarize=Vignette, Filmkorn, Tontrennung und Solarisation
 Vignette=Vignette
 Film grain=Filmkorn
+Folders in {}=Ordner in {}
 Posterize=Tontrennung
 Solarize=Solarisation
 Opens SVG drawings (resvg)=Öffnet SVG-Zeichnungen (resvg)

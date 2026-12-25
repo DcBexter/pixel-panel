@@ -473,6 +473,7 @@ More effects=Daha fazla efekt
 Vignette, film grain, posterize and solarize=Vinyet, film greni, posterleştirme ve solarizasyon
 Vignette=Vinyet
 Film grain=Film greni
+Folders in {}={} içindeki klasörler
 Posterize=Posterleştirme
 Solarize=Solarizasyon
 Opens SVG drawings (resvg)=SVG çizimlerini açar (resvg)

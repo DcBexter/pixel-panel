@@ -1146,6 +1146,37 @@ fn a_file_that_is_not_there_gets_a_message() {
 }
 
 #[test]
+fn the_overview_is_read_aloud_and_its_keys_take_the_focus_along() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(5);
+    rig.key(NONE, Key::T);
+    rig.wait(|app| app.thumbs.files.len() == 5);
+    let folder = ui::file_name(rig.dir.path());
+    let begin = Instant::now();
+    // the tree is read in the background
+    while rig.h.query_by_label(&folder).is_none() {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+    assert!(rig.h.query_by_label("p4.png").is_some());
+    rig.key(NONE, Key::ArrowRight);
+    assert_eq!(focused(&rig).as_deref(), Some("p2.png"));
+    rig.key(Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!((rig.app().picked().len(), focused(&rig).as_deref()), (2, Some("p3.png")));
+    // Enter opens both, not only the one with the focus
+    press(&mut rig, NONE, Key::Enter);
+    rig.wait(|app| !app.in_thumbs && !app.loading());
+    assert_eq!(rig.app().files.len(), 2);
+    rig.key(NONE, Key::T);
+    rig.key(NONE, Key::ArrowRight);
+    // no focus that Esc had to give up first
+    rig.key(NONE, Key::Escape);
+    assert!(!rig.app().in_thumbs && !rig.app().closing);
+    assert!(rig.h.query_by_role_and_label(egui::accesskit::Role::Image, "p2.png").is_some());
+}
+
+#[test]
 fn the_picture_before_is_shown_with_the_space_bar_too() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;

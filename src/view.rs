@@ -229,6 +229,8 @@ impl App {
             }
             return;
         };
+        let name = self.doc.as_ref().map_or(String::new(), |doc| crate::ui::file_name(&doc.path));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         let pixels_per_point = self.ctx.pixels_per_point();
         let size = vec2(img.width() as f32, img.height() as f32);
         if self.view.zoom == 0.0 {
@@ -274,8 +276,7 @@ impl App {
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
-        // look: on the ground the person has chosen for pictures
-        let gray = if back.intensity() > 0.5 { Color32::from_gray(70) } else { Color32::from_gray(150) };
+        let gray = text_on(back);
         let mut job = match self.failed() {
             Some((path, error)) => failure_text(path, error, gray),
             None if self.loading() => {
@@ -691,6 +692,21 @@ impl App {
     }
 }
 
+/// The colour for text on the ground the person has chosen for pictures: as quiet as it can be read well (WCAG: 4.5).
+pub fn text_on(back: Color32) -> Color32 {
+    let light = |color: Color32| {
+        let [r, g, b, _] = egui::Rgba::from(color).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    };
+    let contrast = |color: &Color32| {
+        let (a, b) = (light(*color), light(back));
+        a.max(b) / a.min(b)
+    };
+    // look: black or white is always enough
+    let colors = [150, 70, 255, 0].map(Color32::from_gray);
+    colors.into_iter().find(|color| contrast(color) >= 4.5).unwrap_or(Color32::BLACK) // look: see above
+}
+
 fn text_format(size: f32, color: Color32) -> egui::TextFormat {
     egui::TextFormat::simple(egui::FontId::proportional(size), color)
 }
@@ -746,6 +762,16 @@ impl View {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_can_be_read_on_every_background() {
+        for gray in 0..=255 {
+            let back = Color32::from_gray(gray);
+            let light = |color: Color32| egui::Rgba::from(color).r() + 0.05;
+            let (a, b) = (light(text_on(back)), light(back));
+            assert!(a.max(b) / a.min(b) >= 4.5, "{gray}");
+        }
+    }
 
     #[test]
     fn only_a_picture_gets_the_words_about_a_picture() {
