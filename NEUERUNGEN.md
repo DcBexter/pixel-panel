@@ -1,3 +1,11 @@
+## Neu in 0.14.0
+
+- **Mausrad:** Das Mausrad kann jetzt auch ohne Strg zoomen. Einschalten lässt sich das in den Einstellungen unter „Blättern“, dann blättert es nicht mehr.
+
+## New in 0.14.0
+
+- **Mouse wheel:** The mouse wheel can now zoom without Ctrl too. It is switched on in the settings under “Browsing”; the wheel then no longer goes to the next picture.
+
 ## Neu in 0.13.0
 
 - **Scannen unter Linux:** Vor dem Scannen öffnet sich jetzt ein Fenster wie unter Windows. Dort wählst du Scanner, Quelle, Farben, Auflösung und Papiergröße. Nach **Vorschau** ziehst du im Bild eine Auswahl auf und scannst nur diesen Teil. Aus dem Einzug kommen alle Seiten auf einmal.
