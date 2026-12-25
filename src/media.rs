@@ -254,16 +254,17 @@ impl App {
         });
     }
 
-    /// The ways out when a file cannot be played, below the message.
-    pub fn media_offers(&mut self, ui: &mut egui::Ui, top: egui::Pos2) {
+    /// The ways out when a file cannot be played, below the message; `color` is that of the text.
+    pub fn media_offers(&mut self, ui: &mut egui::Ui, top: egui::Pos2, color: Color32) {
         if !self.unplayable {
             return;
         }
         let place = |row: f32| Rect::from_center_size(top + vec2(0.0, 40.0 + row * 36.0), vec2(280.0, 28.0));
         let text = tr("The free libmpv of the mpv project plays nearly every file.");
-        // look: on the ground the person has chosen for pictures
-        let gray = Color32::from_gray(150);
-        ui.painter().text(top + vec2(0.0, 6.0), egui::Align2::CENTER_CENTER, text, FontId::proportional(15.0), gray);
+        // a widget and not only painted, so that it is read out too
+        let galley = ui.painter().layout_no_wrap(text.into(), FontId::proportional(15.0), color);
+        let line = Rect::from_center_size(top + vec2(0.0, 6.0), galley.size());
+        ui.put(line, egui::Label::new(galley).selectable(false));
         let mut at = |row: f32, add: fn(&mut egui::Ui, &str) -> egui::Response, text: &str| {
             ui.scope_builder(
                 egui::UiBuilder::new().max_rect(place(row)).layout(Layout::top_down_justified(Align::Center)),
@@ -283,10 +284,13 @@ impl App {
         }
     }
 
-    /// The video, or the name of the sound file, in place of the picture.
-    pub fn media_canvas(&mut self, ui: &mut egui::Ui, area: Rect) {
-        let response = ui.allocate_rect(area, Sense::click());
+    /// The video, or the name of the sound file, in place of the picture; `color` is that of the text.
+    pub fn media_canvas(&mut self, ui: &mut egui::Ui, area: Rect, color: Color32) {
+        // no stop for Tab, like the picture
+        let response = ui.allocate_rect(area, Sense::CLICK);
         let Some(player) = &mut self.player else { return };
+        let name = crate::ui::file_name(&player.path);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &name));
         player.take_frame(&self.ctx, area.size() * ui.pixels_per_point());
         if let Some(texture) = &player.texture {
             let size = texture.resolution_vec2();
@@ -294,12 +298,9 @@ impl App {
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
             ui.painter().image(texture.id(), Rect::from_center_size(area.center(), size), whole, Color32::WHITE);
         } else {
-            // look: on the ground the person has chosen for pictures
-            let (center, gray) = (area.center(), Color32::from_gray(150));
-            let middle = egui::Align2::CENTER_CENTER;
-            ui.painter().text(center - vec2(0.0, 24.0), middle, sign(&player.path), FontId::proportional(72.0), gray);
-            let name = crate::ui::file_name(&player.path);
-            ui.painter().text(center + vec2(0.0, 44.0), middle, name, FontId::proportional(15.0), gray);
+            let (center, middle) = (area.center(), egui::Align2::CENTER_CENTER);
+            ui.painter().text(center - vec2(0.0, 24.0), middle, sign(&player.path), FontId::proportional(72.0), color);
+            ui.painter().text(center + vec2(0.0, 44.0), middle, name, FontId::proportional(15.0), color);
         }
         if response.clicked() {
             // the second click of two takes back what the first one did

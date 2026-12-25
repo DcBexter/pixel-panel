@@ -309,6 +309,7 @@ pub fn silence() -> Vec<u8> {
 /// A server plays nothing. There the message takes the place of the sound, and everything else is the same.
 #[test]
 fn a_sound_between_pictures() {
+    use egui_kittest::kittest::Queryable;
     let _one = one_player();
     let mut rig = Rig::new(2);
     let (sound, moved) = (rig.file("p1a.wav"), rig.file("p3.wav"));
@@ -320,6 +321,8 @@ fn a_sound_between_pictures() {
     if rig.app().player.is_some() {
         rig.h.run_steps(2);
         assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+        // the painted name is told to a screen reader too
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Image, "p1a.wav");
         assert_eq!(rig.app().path(), Some(&*sound));
         // closed for as long as another name takes
         rig.app().release(std::slice::from_ref(&sound));

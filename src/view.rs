@@ -216,7 +216,7 @@ impl App {
         let back = Color32::from_rgb(r, g, b);
         ui.painter().rect_filled(area, 0.0, back);
         if self.player.is_some() {
-            self.media_canvas(ui, area);
+            self.media_canvas(ui, area, text_on(back));
             return;
         }
         // no stop for Tab: its keys work wherever the focus is
@@ -304,7 +304,7 @@ impl App {
         }
         let below = text_center.y + galley.size().y / 2.0 + 16.0;
         ui.put(Rect::from_center_size(text_center, galley.size()), egui::Label::new(galley).selectable(false));
-        self.media_offers(ui, pos2(area.center().x, below));
+        self.media_offers(ui, pos2(area.center().x, below), gray);
     }
 
     pub fn loading(&self) -> bool {
