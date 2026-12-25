@@ -30,6 +30,55 @@ pub enum Look {
     Dark,
 }
 
+/// What the mouse wheel does.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Wheel {
+    /// a picture larger than the window moves instead
+    Browse,
+    Zoom,
+    Move,
+}
+
+/// What dragging with a mouse button does.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum MouseDrag {
+    Select,
+    Move,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum DoubleClick {
+    Fullscreen,
+    Original,
+    FitWindow,
+    Thumbs,
+    Nothing,
+}
+
+/// What the mouse does over a picture. What the wheel does without ctrl is in `Conf::wheel`.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mouse {
+    pub ctrl_wheel: Wheel,
+    pub left_drag: MouseDrag,
+    pub right_drag: MouseDrag,
+    /// a click into the selection makes it as large as the window
+    pub click_fits_selection: bool,
+    pub double_click: DoubleClick,
+}
+
+impl Default for Mouse {
+    fn default() -> Self {
+        Self {
+            ctrl_wheel: Wheel::Zoom,
+            left_drag: MouseDrag::Select,
+            right_drag: MouseDrag::Move,
+            click_fits_selection: true,
+            double_click: DoubleClick::Fullscreen,
+        }
+    }
+}
+
 /// How the slideshow goes on.
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Advance {
@@ -118,6 +167,7 @@ pub struct Conf {
     pub recent_folders: Vec<PathBuf>,
     pub plugins_off: Vec<String>,
     pub keys: crate::keys::Keys,
+    pub mouse: Mouse,
     #[serde(alias = "window")]
     pub window_rect: Option<[f32; 4]>,
     pub maximized: bool,
@@ -164,6 +214,7 @@ impl Default for Conf {
             recent_folders: Vec::new(),
             plugins_off: Vec::new(),
             keys: Default::default(),
+            mouse: Mouse::default(),
             window_rect: None,
             maximized: false,
             update: Default::default(),
@@ -213,6 +264,20 @@ pub fn load() -> (Conf, Option<Problem>) {
 impl Conf {
     pub fn language(&self) -> String {
         if self.language_code.is_empty() { crate::lang::system_language() } else { self.language_code.clone() }
+    }
+
+    /// What the wheel does without ctrl.
+    pub fn wheel(&self) -> Wheel {
+        match (self.wheel_zooms, self.wheel_browses) {
+            (true, _) => Wheel::Zoom,
+            (_, true) => Wheel::Browse,
+            _ => Wheel::Move,
+        }
+    }
+
+    pub fn set_wheel(&mut self, wheel: Wheel) {
+        self.wheel_zooms = wheel == Wheel::Zoom;
+        self.wheel_browses = wheel == Wheel::Browse;
     }
 
     pub fn store(&self) -> std::io::Result<()> {

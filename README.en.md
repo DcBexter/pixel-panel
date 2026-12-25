@@ -40,7 +40,7 @@ View pictures, PDFs, videos and music, draw on pictures, crop, improve and conve
 | B | Convert or rename many pictures |
 | W | Slideshow |
 | S | Save as |
-| F1 | All keys; one click on a key changes it |
+| F1 | All keys; one click on a key changes it; also under **Options → Settings → Key bindings** |
 
 **Formats:** JPG, PNG, GIF, WebP, BMP, TIFF (also multi-page), ICO, TGA, QOI and PNM. Open only: DDS, EXR, HDR, Farbfeld, PDF, SVG with the bundled plugin, plus videos (MP4, MOV, MKV, WebM, AVI …) and sound (MP3, M4A, FLAC, WAV …).
 
