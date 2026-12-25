@@ -537,12 +537,8 @@ fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     write(&at("c9.png"), 20, 1);
     let target = elsewhere.path().join("far.png");
     write(&target, 15, 9);
-    #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(&target, at("link.png"));
-    #[cfg(not(windows))]
-    let linked = std::os::unix::fs::symlink(&target, at("link.png"));
-    // Windows wants a right for it that not everybody has
-    let linked = if cfg!(windows) { linked.is_ok() } else { linked.map(|()| true).unwrap() };
+    let linked = link_file(&at("link.png"), &target);
+    assert!(linked || cfg!(windows));
     let sorted = |key, down| {
         let list = list_viewable(dir.path(), key, down);
         list.iter().map(|path| ui::file_name(path)).collect::<Vec<_>>()
