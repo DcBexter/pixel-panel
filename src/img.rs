@@ -1,6 +1,7 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{tf, tr};
 use crate::ops::Palette;
+use crate::pdf;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::{
     AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
@@ -15,11 +16,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
 
-#[path = "pdf.rs"]
-mod pdf;
-
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
-const LIMIT: u64 = 2 << 30;
+pub const LIMIT: u64 = 2 << 30;
 
 /// Fails when a picture of this size would not fit; a small file can claim to be a huge one.
 pub fn check_size(width: u32, height: u32) -> image::ImageResult<()> {

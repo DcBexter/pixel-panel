@@ -1,6 +1,6 @@
 //! Pages of PDF files. A small file can be made to fill the memory or to take years to draw, and the library knows no
 //! limits, so that a file is looked at first.
-use super::LIMIT;
+use crate::img::LIMIT;
 use crate::lang::tr;
 use flate2::bufread::DeflateDecoder;
 use hayro::hayro_interpret::font::{Glyph, GlyphRun};
@@ -196,8 +196,10 @@ impl<'a> Device<'a> for Steps {
 
 #[cfg(test)]
 mod tests {
-    use super::super::*;
     use super::{count_steps, open, unpacks_to_more_than};
+    use crate::img::{all_pages, decode};
+    use std::io::Write;
+    use std::path::Path;
 
     /// A file with these objects, the first of which is its catalogue.
     fn pdf(parts: &[Vec<u8>]) -> Vec<u8> {

@@ -11,6 +11,7 @@ mod lang;
 mod media;
 mod ops;
 mod paint;
+mod pdf;
 mod plugin;
 mod scan;
 mod sys;
