@@ -1,3 +1,15 @@
+## Neu in 0.8.0
+
+- Kleine Verbesserungen im Hintergrund
+
+## New in 0.8.0
+
+- Small improvements behind the scenes
+
+## Für Entwickler
+
+- Neuer Menüpunkt „Was ist neu?“ unter Hilfe. Er öffnet das Fenster aus `rust_bausteine::update` und lässt sich auch auf eine Taste legen.
+
 ## Neu in 0.7.2
 
 - **Kleine Fenster:** Passt ein Menü nicht ins Fenster, verdeckt es die Menüleiste nicht mehr. Mausrad und Pfeiltasten rollen bis zum letzten Eintrag.
