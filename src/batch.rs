@@ -738,6 +738,12 @@ mod tests {
     }
 
     #[test]
+    fn an_error_names_its_file_once() {
+        let told = |error| with_name(Path::new("a.jpg"), error);
+        assert_eq!([told("no"), told("a.jpg: no"), told("b.jpg: no")], ["a.jpg: no", "a.jpg: no", "a.jpg: b.jpg: no"]);
+    }
+
+    #[test]
     fn a_link_to_another_picture_of_the_run_is_not_written_to() {
         let dir = tempfile::tempdir().unwrap();
         let files = pictures(dir.path(), 2);
