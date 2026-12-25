@@ -60,6 +60,48 @@ fn pictures() -> usvg::ImageHrefResolver<'static> {
     }
 }
 
+/// How much smaller to draw so that layers and filters neither fill the memory nor take minutes: 1 for nearly every
+/// drawing. None: too much in any size.
+fn affordable(tree: &usvg::Tree, scale: f32) -> Option<f32> {
+    // about ten seconds, and two gigabytes
+    const MOST_WORK: f32 = 4e9;
+    const MOST_KEPT: f32 = 5e8;
+    let (width, height) = (tree.size().width(), tree.size().height());
+    let (work, kept) = cost(tree.root(), width * height);
+    let less = (MOST_WORK / (work * scale * scale)).min(MOST_KEPT / (kept * scale * scale)).min(1.0).sqrt();
+    (width.max(height) * scale * less >= 64.0).then_some(less)
+}
+
+/// The pixels of the layers and filters in this group: all that are worked on one after the other, and the most that
+/// are kept at once.
+fn cost(group: &usvg::Group, area: f32) -> (f32, f32) {
+    use usvg::filtra_types::Primitive;
+    let (mut work, mut kept) = (0.0, 0.0_f32);
+    let mut add = |inner: &usvg::Group| {
+        let inside = cost(inner, area);
+        work += inside.0;
+        kept = kept.max(inside.1);
+    };
+    for node in group.children() {
+        if let usvg::Node::Group(inner) = node {
+            add(inner);
+        }
+        // what a mask, a pattern or a picture of a filter shows
+        node.subroots(&mut add);
+    }
+    if group.should_isolate() {
+        let size = group.abs_layer_bounding_box().map_or(0.0, |place| place.width() * place.height()).min(area);
+        let steps = group.filters().iter().flat_map(|filter| filter.nodes()).map(|node| match &node.primitive {
+            Primitive::Turbulence(noise) => 10.0 * noise.num_octaves.clamp(1, 24) as f32,
+            Primitive::ConvolveMatrix(matrix) => 1.0 + matrix.kernel.len() as f32,
+            _ => 4.0,
+        });
+        work += size * (1.0 + steps.sum::<f32>());
+        kept += size;
+    }
+    (work, kept)
+}
+
 fn draw(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     // the fonts of the system are looked for once, and only when a drawing has text
     static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
@@ -68,6 +110,7 @@ fn draw(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let long = tree.size().width().max(tree.size().height());
     // small icons get larger, so that they can be looked at; huge ones do not fill the memory
     let scale = (1024.0 / long).max(1.0).min(8192.0 / long);
+    let scale = scale * affordable(&tree, scale)?;
     let size = tree.size().to_int_size().scale_by(scale)?;
     let mut pixmap = tiny_skia::Pixmap::new(size.width(), size.height())?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
@@ -106,6 +149,25 @@ mod tests {
         let (width, height, pixels) = super::draw(svg).unwrap();
         assert_eq!((width, height, &pixels[..4]), (1024, 512, &[255, 0, 0, 255][..]));
         assert!(super::draw(b"<svg").is_none());
+    }
+
+    #[test]
+    fn layers_and_filters_have_a_limit() {
+        let drawing = |inside: &str| {
+            let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="8000" height="8000">{inside}</svg>"#);
+            let from = super::usvg::Resolvers::default();
+            super::usvg::Tree::from_str(&svg, &super::usvg::Options::default(), &from).unwrap()
+        };
+        let all = r#"<rect width="8000" height="8000"/>"#;
+        let layers = |count| [&r#"<g opacity="0.5">"#.repeat(count), all, &"</g>".repeat(count)].concat();
+        let less = |inside: &str| super::affordable(&drawing(inside), 1.0);
+        assert_eq!([less(all), less(&layers(5))], [Some(1.0); 2]);
+        // 200 layers of 256 MB would be 51 GB
+        assert!(less(&layers(200)).is_some_and(|less| (0.1..0.3).contains(&less)));
+        let noise = r#"<filter id="f"><feTurbulence baseFrequency="0.1" numOctaves="99"/></filter>"#;
+        let filtered = r#"<rect width="8000" height="8000" filter="url(#f)"/>"#;
+        assert!(less(&[noise, filtered].concat()).is_some_and(|less| (0.4..0.6).contains(&less)));
+        assert_eq!(less(&[noise, &filtered.repeat(20_000)].concat()), None);
     }
 
     #[test]
