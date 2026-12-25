@@ -395,8 +395,25 @@ pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Everything in a folder that can be shown: pictures, video and sound.
-pub fn list_viewable(dir: &Path) -> Vec<PathBuf> {
-    list_files(dir, |path| img::is_picture(path) || media::is_media(path))
+fn list_viewable(dir: &Path, key: Sort, down: bool) -> Vec<PathBuf> {
+    let mut list = list_files(dir, |path| img::is_picture(path) || media::is_media(path));
+    // by name it is sorted already
+    if key == Sort::Name && down {
+        list.reverse();
+    } else if key != Sort::Name {
+        sort(&mut list, key, down);
+    }
+    list
+}
+
+/// Does what may take long on a thread, and wakes the window when the answer is there.
+pub fn in_back<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let ((tx, rx), ctx) = (channel(), ctx.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+        ctx.request_repaint();
+    });
+    rx
 }
 
 /// The viewable files of a folder, sorted, read on a thread: a network folder takes long. `shown` is in the list even
@@ -408,19 +425,16 @@ pub fn list_sorted_in_back(
     down: bool,
     ctx: egui::Context,
 ) -> Receiver<Vec<PathBuf>> {
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let mut list = list_viewable(&dir);
-        sort(&mut list, key, down);
+    in_back(&ctx, move || {
+        let mut list = list_viewable(&dir, key, down);
         if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
             list.insert(0, path);
         }
-        let _ = tx.send(list);
-        ctx.request_repaint();
-    });
-    rx
+        list
+    })
 }
 
+/// Sorted by name, which also puts files in order that have the same date or size.
 fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -576,8 +590,7 @@ impl App {
             }
             [folder] if folder.is_dir() => {
                 // a slideshow needs the list before it starts
-                self.files = list_viewable(folder);
-                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
+                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending);
                 if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
@@ -1076,6 +1089,7 @@ impl App {
             }
         }
         if !gone.is_empty() {
+            let gone: HashSet<&PathBuf> = gone.iter().collect();
             let playing = self.player.as_ref().map(|player| &player.path).or(self.released.as_ref());
             let failed = self.error.as_ref().map(|failed| &failed.0);
             let shown = self.doc.as_ref().map(|doc| &doc.path).or(playing).or(failed);
@@ -1084,7 +1098,7 @@ impl App {
             let (position, next) = (left(self.position), self.next_place.map(left));
             self.files.retain(|file| !gone.contains(file));
             (self.position, self.next_place) = (position.min(self.files.len().saturating_sub(1)), next);
-            gone.iter().for_each(|path| self.forget_loaded(path));
+            self.loaded.retain(|loaded| !gone.contains(&loaded.0));
             if shown_gone {
                 (self.dirty, self.error, self.next_place) = (false, None, None);
                 if self.files.is_empty() {
@@ -1547,12 +1561,8 @@ impl App {
 
     /// Prints the picture, or sets it as the wallpaper when the command is a wall one.
     fn print_or_wallpaper(&mut self, command: Command) {
-        let Some(picture) = self.image().cloned() else {
-            if let Err(error) = sys::set_wallpaper(&RgbaImage::new(1, 1), sys::WallpaperMode::Previous) {
-                self.error(error);
-            }
-            return;
-        };
+        // the wallpaper before needs none
+        let picture = self.image().cloned().unwrap_or_default();
         self.run_in_background(tr("Working …"), move || {
             let result = if let Command::Wall(mode) = command {
                 sys::set_wallpaper(&picture, mode)

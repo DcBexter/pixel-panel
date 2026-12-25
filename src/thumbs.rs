@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Key, Modifiers, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 use rust_bausteine::look::{self, icon, slider, step};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -41,7 +41,7 @@ struct Wanted {
     side: u32,
     rotate: bool,
     /// in the hands of a thread, or finished and not taken in yet
-    busy: std::collections::HashSet<PathBuf>,
+    busy: HashSet<PathBuf>,
     stop: bool,
 }
 
@@ -84,7 +84,7 @@ pub struct Thumbs {
     textures: HashMap<PathBuf, Thumb>,
     side: u32,
     workers: Option<Workers>,
-    subfolders: HashMap<PathBuf, Vec<PathBuf>>,
+    subfolders: HashMap<PathBuf, Subfolders>,
     columns: usize,
     reload: bool,
     /// the folder listing on its way
@@ -93,6 +93,15 @@ pub struct Thumbs {
     /// the folder shown comes into sight in the tree
     scroll_to_folder: bool,
     open_requested: bool,
+}
+
+/// The folders inside one of the tree, read on a thread: a network folder takes long.
+#[derive(Default)]
+struct Subfolders {
+    list: Vec<PathBuf>,
+    /// to be read again; the list from before stays in sight meanwhile
+    old: bool,
+    coming: Option<Receiver<Vec<PathBuf>>>,
 }
 
 fn subfolders(dir: &Path) -> Vec<PathBuf> {
@@ -135,7 +144,23 @@ impl Thumbs {
 
     pub fn refresh(&mut self) {
         self.reload = true;
-        self.subfolders.clear();
+        self.subfolders.values_mut().for_each(|inside| inside.old = true);
+    }
+
+    fn subfolders(&mut self, ctx: &egui::Context, dir: &Path) -> Vec<PathBuf> {
+        let mut wait = Duration::ZERO;
+        let inside = self.subfolders.entry(dir.to_path_buf()).or_insert_with(|| {
+            wait = SHORT_WAIT;
+            Subfolders { old: true, ..Default::default() }
+        });
+        if std::mem::take(&mut inside.old) {
+            let dir = dir.to_path_buf();
+            inside.coming = Some(crate::in_back(ctx, move || subfolders(&dir)));
+        }
+        if let Some(list) = inside.coming.as_ref().and_then(|rx| rx.recv_timeout(wait).ok()) {
+            (inside.list, inside.coming) = (list, None);
+        }
+        inside.list.clone()
     }
 
     /// Files are gone or have another name: seen at once, before the folder is listed again.
@@ -143,6 +168,7 @@ impl Thumbs {
         for (old_path, new_path) in renamed {
             self.files.iter_mut().filter(|file| *file == old_path).for_each(|file| *file = new_path.clone());
         }
+        let gone: HashSet<&PathBuf> = gone.iter().collect();
         let left = self.files.iter().filter(|file| !gone.contains(file)).cloned().collect();
         self.set_files(left);
         self.refresh();
@@ -194,7 +220,7 @@ impl Thumbs {
         let mut order: Vec<(usize, &PathBuf)> = places.map(|(index, file)| (distance(index), file)).collect();
         order.sort_by_key(|(distance, _)| *distance);
         let (mut kept, mut size) = (0, 0);
-        let mut near = std::collections::HashSet::new();
+        let mut near = HashSet::new();
         for (away, file) in order {
             let of = texture_bytes(&self.textures[file]);
             if away == 0 || (kept < MAX_TEXTURES / 4 * 3 && size + of <= MAX_TEXTURE_BYTES / 4 * 3) {
@@ -438,8 +464,7 @@ impl App {
             ui.scroll_to_rect(line, Some(egui::Align::Center));
         }
         if open && depth < 40 {
-            let inside = self.thumbs.subfolders.entry(dir.to_path_buf()).or_insert_with(|| subfolders(dir)).clone();
-            for child in inside {
+            for child in self.thumbs.subfolders(ui.ctx(), dir) {
                 self.folder_row(ui, &child, depth + 1, target_folder);
             }
         }
