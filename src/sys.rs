@@ -28,7 +28,7 @@ pub fn set_wallpaper(img: &RgbaImage, how: WallpaperMode) -> Result<(), String> 
     let folder = crate::conf::settings_dir();
     let before = folder.join("wallpaper-before.txt");
     // the name has to be new each time, or the system keeps showing the one before
-    let file = folder.join(format!("{OWN}{}.jpg", chrono::Utc::now().timestamp()));
+    let file = folder.join(format!("{OWN}{}.jpg", jiff::Timestamp::now().as_second()));
     if how == WallpaperMode::Previous {
         let old = std::fs::read_to_string(&before).map_err(|error| error.to_string())?;
         return apply_wallpaper(Path::new(old.trim()), WallpaperMode::Fill);

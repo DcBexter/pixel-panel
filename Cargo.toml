@@ -14,7 +14,6 @@ default-members = [".", "plugins/svg", "plugins/effects"]
 
 [dependencies]
 ab_glyph = "0.2"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 color_quant = "2"
 eframe = { version = "0.38.1", default-features = false }
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.15", features = ["look", "settings", "update", "window"] }
@@ -25,6 +24,7 @@ gif = "0.14"
 hayro = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 kamadak-exif = "0.6"
 libloading = "0.9"
 memmap2 = "0.9"
