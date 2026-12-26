@@ -1,3 +1,11 @@
+## Neu in 0.15.1
+
+- **Zoomen mit Strg und Mausrad:** Eine Raste zoomt jetzt genau eine Stufe, wie ohne Strg. Bisher zoomte das Bild danach noch ein Stück weiter.
+
+## New in 0.15.1
+
+- **Zoom with Ctrl and the wheel:** One notch now zooms exactly one step, as it does without Ctrl. So far the picture went on zooming a little.
+
 ## Neu in 0.15.0
 
 - **Tastenbelegung:** Die Einstellungen (P) haben jetzt einen eigenen Tab „Tastenbelegung“. Dort stehen alle Befehle mit ihren Tasten, und ein Klick auf eine Taste ändert sie. Bisher ging das nur unter **Hilfe → Tasten und Maus** (F1), dort geht es weiterhin.
