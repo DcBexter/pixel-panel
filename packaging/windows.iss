@@ -8,8 +8,9 @@
 #define StartFlags "unchecked"
 
 [Run]
-; das Programm kennt seine Dateitypen selbst und trägt sie ein
-Filename: "{app}\{#Exe}"; Parameters: "--register"; Flags: runhidden
+; das Programm kennt seine Dateitypen selbst und trägt sie im Konto der Person ein, auch wenn das Setup für alle mit einem
+; anderen Konto läuft. Wer sonst noch am Computer arbeitet, wählt sie im Programm
+Filename: "{app}\{#Exe}"; Parameters: "--register"; Flags: runhidden runasoriginaluser
 ; öffnet die Seite von Pixel Panel in den Windows-Einstellungen, dort wird jeder Dateityp einzeln gewählt
 Filename: "{app}\{#Exe}"; Parameters: "--defaults"; Description: "{cm:Default}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
