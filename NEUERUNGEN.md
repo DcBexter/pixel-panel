@@ -1,3 +1,11 @@
+## Neu in 0.16.0
+
+- **Symbolleiste:** Die Miniaturen haben jetzt einen eigenen Knopf. Ein zweiter Klick führt zurück zum Bild.
+
+## New in 0.16.0
+
+- **Toolbar:** The thumbnails now have a button of their own. A second click leads back to the picture.
+
 ## Neu in 0.15.1
 
 - **Zoomen mit Strg und Mausrad:** Eine Raste zoomt jetzt genau eine Stufe, wie ohne Strg. Bisher zoomte das Bild danach noch ein Stück weiter.
