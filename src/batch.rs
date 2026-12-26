@@ -2,7 +2,8 @@
 use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Op, Resize, Text};
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
+use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -33,11 +34,14 @@ impl<'a> FileFacts<'a> {
 
 fn format_date(time: Option<SystemTime>, format: &str) -> String {
     let Some(time) = time else { return String::new() };
-    let items: Vec<_> = chrono::format::StrftimeItems::new(format).collect();
-    if items.contains(&chrono::format::Item::Error) {
-        return format.to_string();
+    let Ok(time) = ZonedDateTime::try_from(time) else { return String::new() };
+    let mut out = String::new();
+    // without it %c and %x are no usual dates
+    let config = Config::new().custom(PosixCustom::new());
+    match BrokenDownTime::from(&time).format_with_config(&config, format, &mut out) {
+        Ok(()) => out,
+        Err(_) => format.to_string(),
     }
-    DateTime::<Local>::from(time).format_with_items(items.iter()).to_string()
 }
 
 pub fn file_size(bytes: u64) -> String {
@@ -638,7 +642,7 @@ mod tests {
         }
         // without the closing bracket the text stays as it is
         assert!(fill_pattern("$U(%Q", &about(&path)).ends_with("(%Q"));
-        assert_eq!(fill_pattern("$U(%Y)", &about(&path)), Local::now().format("%Y").to_string());
+        assert_eq!(fill_pattern("$U(%Y)", &about(&path)), ZonedDateTime::now().strftime("%Y").to_string());
         assert_eq!(fill_pattern("$U(%&)", &about(&path)), "%&");
         assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
     }
