@@ -688,6 +688,7 @@ impl App {
     fn tools(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 0.0; // look: the signs bring their own room
         self.tool(ui, icon::FOLDER_OPEN, tr("Open …"), Command::Open);
+        self.tool(ui, icon::SQUARES_FOUR, tr("Thumbnails"), Command::Thumbs);
         self.tool(ui, icon::PRESENTATION, tr("Slideshow …"), Command::Slideshow);
         self.tool(ui, icon::FLOPPY_DISK, tr("Save as …"), Command::SaveAs);
         self.tool(ui, icon::PRINTER, tr("Print …"), Command::Print);
