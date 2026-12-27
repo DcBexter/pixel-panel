@@ -25,7 +25,9 @@ View pictures, PDFs, videos and music, draw on pictures, crop, improve and conve
 
 | Key | Effect |
 |---|---|
-| Space / Backspace or mouse wheel | Next / previous picture in the folder |
+| Right / left arrow, Space / Backspace or mouse wheel | Next / previous picture in the folder |
+| Mouse wheel in PDF and TIFF with several pages | Scroll through the pages; if the wheel zooms, with Ctrl |
+| PgDn / PgUp | Next / previous page |
 | Enter | Full screen |
 | + / − / Ctrl+H | Larger / smaller / original size |
 | T | Thumbnails |

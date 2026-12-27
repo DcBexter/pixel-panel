@@ -129,6 +129,8 @@ pub struct Conf {
     /// without ctrl too
     pub wheel_zooms: bool,
     pub centered: bool,
+    /// not one below the other
+    pub pages_one_by_one: bool,
     pub loop_folder: bool,
     pub sort: Sort,
     #[serde(alias = "sort_down")]
@@ -138,6 +140,8 @@ pub struct Conf {
     pub undo_steps: usize,
     pub ask_delete: bool,
     pub toolbar: bool,
+    /// the small pages at the left of a file with several
+    pub page_bar: bool,
     #[serde(alias = "status")]
     pub status_bar: bool,
     #[serde(alias = "menu")]
@@ -188,6 +192,7 @@ impl Default for Conf {
             wheel_browses: true,
             wheel_zooms: false,
             centered: true,
+            pages_one_by_one: false,
             loop_folder: false,
             sort: Sort::Name,
             sort_descending: false,
@@ -195,6 +200,7 @@ impl Default for Conf {
             undo_steps: 5,
             ask_delete: true,
             toolbar: true,
+            page_bar: true,
             status_bar: true,
             menu_bar: true,
             icon_size: 24.0,

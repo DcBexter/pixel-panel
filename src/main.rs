@@ -12,6 +12,8 @@ mod keys;
 mod lang;
 mod media;
 mod ops;
+mod page_bar;
+mod pages;
 mod paint;
 mod pdf;
 mod plugin;
@@ -114,6 +116,7 @@ pub enum Command {
     Hex,
     Status,
     Toolbar,
+    PageBar,
     Menu,
     Fit(Fit),
     Fullscreen,
@@ -212,7 +215,7 @@ pub struct App {
     loading: HashSet<(PathBuf, usize)>,
     loaded: Vec<Loaded>,
     /// loaded ahead since the last picture was shown; once each, or two that do not fit together would take turns
-    prefetched: Vec<PathBuf>,
+    prefetched: Vec<(PathBuf, usize)>,
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     /// a folder, the file in it that was opened, and the listing on its way
@@ -818,13 +821,33 @@ impl App {
     }
 
     pub fn set_page(&mut self, page: usize) {
-        let Some(doc) = &self.doc else { return };
+        self.set_page_at(page, None);
+    }
+
+    /// Shows another page, from the height given or where a new picture begins. False when there is no such page.
+    pub fn set_page_at(&mut self, page: usize, height: Option<f32>) -> bool {
+        let Some(doc) = &self.doc else { return false };
         if self.frames.len() > 1 {
             self.playing = false;
             self.frame = page.min(self.frames.len() - 1);
-        } else if page < doc.pages && page != doc.page {
-            self.wanted = Some((doc.path.clone(), page));
+            return true;
         }
+        if page >= doc.pages || page == doc.page {
+            return false;
+        }
+        self.browsing_forward = page > doc.page;
+        // of this file, also when the changes are saved as another one
+        let target = (doc.path.clone(), page);
+        self.save_changes_then(move |app| {
+            app.wanted = Some(target);
+            app.view.next_page_at = height;
+        });
+        true
+    }
+
+    /// Whether the file has pages that are loaded one at a time, as a PDF does.
+    pub fn has_pages(&self) -> bool {
+        self.frames.len() == 1 && self.doc.as_ref().is_some_and(|doc| doc.pages > 1)
     }
 
     pub fn page_and_count(&self) -> (usize, usize) {
@@ -837,6 +860,9 @@ impl App {
 
     fn forget_loaded(&mut self, path: &Path) {
         self.loaded.retain(|loaded| loaded.0 != path);
+        if self.path() == Some(path) {
+            self.view.pages.small = Default::default();
+        }
     }
 
     /// Starts what has to be loaded and takes in what is ready.
@@ -872,12 +898,25 @@ impl App {
             self.loading.remove(&(path.clone(), page));
             self.loaded.retain(|loaded| (&loaded.0, loaded.1) != (&path, page));
             self.loaded.push((path, page, result));
-            // three at most and within the memory; the newest always stays
-            while self.loaded.len() > 1
-                && (self.loaded.len() > 3 || self.loaded.iter().map(loaded_bytes).sum::<usize>() > MAX_LOADED_BYTES)
-            {
-                self.loaded.drain(..1);
-            }
+            self.drop_loaded();
+        }
+    }
+
+    /// Keeps the pages near the one shown and three others at most, within the memory. The oldest go first.
+    fn drop_loaded(&mut self) {
+        let shown = self.doc.as_ref().map(|doc| doc.path.clone());
+        let near = if self.pages_flow() { self.view.pages.near.clone() } else { Vec::new() };
+        // how soon it is needed
+        let rank = |loaded: &Loaded| {
+            let place = near.iter().position(|page| *page == loaded.1);
+            place.filter(|_| Some(&loaded.0) == shown.as_ref()).unwrap_or(usize::MAX)
+        };
+        while self.loaded.len() > 1
+            && (self.loaded.iter().filter(|loaded| rank(loaded) == usize::MAX).count() > 3
+                || self.loaded.iter().map(loaded_bytes).sum::<usize>() > MAX_LOADED_BYTES)
+        {
+            let last = (0..self.loaded.len()).min_by_key(|&index| std::cmp::Reverse(rank(&self.loaded[index])));
+            drop(self.loaded.remove(last.unwrap_or(0)));
         }
     }
 
@@ -914,23 +953,37 @@ impl App {
         }
     }
 
-    /// The next picture of the list is loaded before it is asked for.
-    fn prefetch_next(&mut self) {
-        // the next one is ready before it is asked for
+    /// The two that may come next: the pages beside the one shown, then the files beside this one.
+    fn near(&self) -> Vec<(PathBuf, usize)> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let mut pages = Vec::new();
+        // those that are one below the other load as they are scrolled to
+        if self.has_pages() && !self.pages_flow() {
+            pages.extend((doc.page + 1 < doc.pages).then_some(doc.page + 1));
+            pages.extend(doc.page.checked_sub(1));
+        }
         let count = self.files.len();
-        let near = if self.browsing_forward { [1, count.wrapping_sub(1)] } else { [count.wrapping_sub(1), 1] };
-        if count > 1 && self.doc.is_some() {
-            for offset in near {
-                let path = self.files[(self.position + offset) % count].clone();
-                let small = || std::fs::metadata(&path).is_ok_and(|metadata| metadata.len() < 100 << 20);
-                let known = self.prefetched.contains(&path) || self.loaded.iter().any(|loaded| loaded.0 == path);
-                if !media::is_media(&path) && !known {
-                    // also one that is too large, so that it is looked at once and not with every frame
-                    self.prefetched.push(path.clone());
-                    if small() {
-                        self.start_load((path, 0));
-                        break;
-                    }
+        let mut offsets = if count > 1 { vec![1, count - 1] } else { Vec::new() };
+        if !self.browsing_forward {
+            pages.reverse();
+            offsets.reverse();
+        }
+        let pages = pages.into_iter().map(|page| (doc.path.clone(), page));
+        let files = offsets.into_iter().map(|offset| (self.files[(self.position + offset) % count].clone(), 0));
+        pages.chain(files).take(2).collect()
+    }
+
+    /// What may come next is loaded before it is asked for.
+    fn prefetch_next(&mut self) {
+        for target in self.near() {
+            let known = self.prefetched.contains(&target)
+                || self.loaded.iter().any(|loaded| (&loaded.0, loaded.1) == (&target.0, target.1));
+            if !media::is_media(&target.0) && !known {
+                // also one that is too large, so that it is looked at once and not with every frame
+                self.prefetched.push(target.clone());
+                if std::fs::metadata(&target.0).is_ok_and(|metadata| metadata.len() < 100 << 20) {
+                    self.start_load(target);
+                    break;
                 }
             }
         }
@@ -974,7 +1027,11 @@ impl App {
         self.frames = doc.frames.clone();
         self.doc = Some(doc);
         self.playing = true;
-        self.view.new_picture(self.conf.zoom_lock || same);
+        if !same {
+            self.view.pages.forget();
+        }
+        let height = self.view.next_page_at.take().filter(|_| same);
+        self.view.new_picture(self.conf.zoom_lock || same, height);
     }
 
     fn reset(&mut self) {
@@ -1110,6 +1167,11 @@ impl App {
             doc.bytes = metadata.as_ref().map_or(0, |metadata| metadata.len());
             doc.modified = metadata.and_then(|metadata| metadata.modified().ok());
             doc.path = to.clone();
+            if !img::is_tiff(&to) {
+                // only the page shown went into it
+                (doc.page, doc.pages) = (0, 1);
+            }
+            self.view.pages.forget();
         }
         self.conf.remember(&to);
         if !self.files.contains(&to) {
@@ -1262,8 +1324,8 @@ impl App {
         let (page, pages) = self.page_and_count();
         match command {
             Open | Thumbs | Slideshow | Batch | Search | Exit | Paste | New | Panorama | Settings | Types | Plugins
-            | Capture | Scan | Status | Toolbar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers | Minimize
-            | Sort(_) | SortDown | Help | CommandLine | Update | WhatsNew | About => true,
+            | Capture | Scan | Status | Toolbar | PageBar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers
+            | Minimize | Sort(_) | SortDown | Help | CommandLine | Update | WhatsNew | About => true,
             Wall(sys::WallpaperMode::Previous) => true,
             Rename => self.picked().len() == 1,
             MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
@@ -1399,10 +1461,12 @@ impl App {
             Hex => self.open_hex(),
             Status => self.conf.status_bar ^= true,
             Toolbar => self.conf.toolbar ^= true,
+            PageBar => self.conf.page_bar ^= true,
             Menu => self.conf.menu_bar ^= true,
             Fit(fit) => {
                 self.conf.fit = fit;
                 self.view.fit(fit);
+                self.fit_page(fit);
             }
             Fullscreen => self.toggle_fullscreen(),
             ZoomIn => self.zoom_step(true, None),

@@ -203,6 +203,9 @@ impl App {
         if self.in_thumbs {
             self.thumbs_ui(ui);
         } else {
+            if !self.fullscreen {
+                self.page_bar(ui);
+            }
             egui::CentralPanel::no_frame().show(ui, |ui| {
                 self.canvas(ui);
                 self.draw_fullscreen_text(ui);
@@ -593,6 +596,7 @@ impl App {
         self.switch(ui, Command::Status, self.conf.status_bar);
         self.switch(ui, Command::Toolbar, self.conf.toolbar);
         self.switch(ui, Command::Menu, self.conf.menu_bar);
+        self.switch(ui, Command::PageBar, self.conf.page_bar);
         ui.separator();
         for (fit, _) in FITS {
             self.switch(ui, Command::Fit(*fit), self.conf.fit == *fit);

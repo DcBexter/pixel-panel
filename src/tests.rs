@@ -116,6 +116,10 @@ fn browsing_with_keys() {
     assert_eq!(rig.size(), (100, 80));
     rig.key(NONE, Key::Space);
     assert_eq!((rig.size(), rig.app().position), ((110, 80), 1));
+    // these are for pages, and a picture has none
+    rig.key(NONE, Key::PageDown);
+    rig.key(NONE, Key::PageUp);
+    assert_eq!(rig.app().position, 1);
     rig.key(CTRL, Key::End);
     rig.key(NONE, Key::ArrowRight);
     assert_eq!(rig.app().position, 3, "it stops at the last one");
@@ -293,8 +297,14 @@ fn pages_and_animation() {
     img::save(&frames, &path, &Default::default(), None).unwrap();
     rig.app().open(&path);
     rig.wait(|app| !app.loading());
-    rig.key(CTRL, Key::PageDown);
+    rig.key(NONE, Key::PageDown);
     assert_eq!((rig.size(), rig.app().page_and_count()), ((21, 20), (1, 3)));
+    rig.key(NONE, Key::PageUp);
+    // there is none before the first page
+    rig.key(NONE, Key::PageUp);
+    assert_eq!(rig.app().page_and_count(), (0, 3));
+    rig.key(CTRL, Key::PageDown);
+    assert_eq!(rig.app().page_and_count(), (1, 3));
     rig.key(Modifiers::SHIFT, Key::End);
     assert_eq!(rig.size(), (22, 20));
     // saving one changed page keeps the others
@@ -571,6 +581,288 @@ fn a_notch_of_the_wheel_is_one_step() {
     }
     let (up, down) = (view::next_zoom(1.0, true, 0.0), view::next_zoom(1.0, false, 0.0));
     assert_eq!(zooms, [up, down, up, down]);
+}
+
+/// One at a time: the wheel goes through the pages, and never on to the next file.
+#[test]
+fn the_wheel_goes_through_pages() {
+    let mut rig = Rig::new(2);
+    rig.app().conf.pages_one_by_one = true;
+    let turn = |rig: &mut Rig, lines: f32, modifiers: Modifiers| {
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers,
+        });
+        // the smooth scrolling goes on for some frames
+        rig.h.run_steps(20);
+        rig.wait(|app| app.job.is_none() && !app.loading());
+    };
+    let page = |rig: &mut Rig| rig.app().page_and_count().0;
+    // the edges of what is seen, in pixels of the picture
+    let seen = |rig: &mut Rig| {
+        let points = rig.h.ctx.pixels_per_point();
+        let view = &rig.app().view;
+        let half = view.area.height() * points / view.zoom / 2.0;
+        (view.center.y - half, view.center.y + half)
+    };
+    // between the two pictures, so that both have a neighbour
+    let frames: Frames = (0..3).map(|index| (Arc::new(RgbaImage::new(100 + index, 2000)), 0)).collect();
+    let path = rig.file("p1a.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.key(NONE, Key::F5);
+    rig.wait(|app| app.files.len() == 3 && app.position == 1 && app.has_pages());
+    let point = rig.app().view.area.center();
+    mouse(&mut rig, point, None);
+
+    // the page fits: a notch is a page, and it stops at both ends
+    let mut pages = Vec::new();
+    for lines in [1.0, -1.0, -1.0, -1.0, 1.0, 1.0, 1.0] {
+        turn(&mut rig, lines, NONE);
+        pages.push(page(&mut rig));
+    }
+    assert_eq!((pages, rig.app().position), (vec![0, 1, 2, 2, 1, 0, 0], 1));
+    // small steps of a touchpad add up
+    for expected in [0, 0, 1] {
+        turn(&mut rig, -0.4, NONE);
+        assert_eq!(page(&mut rig), expected);
+    }
+    turn(&mut rig, 1.0, NONE);
+
+    // larger than the window it moves to the edge first
+    rig.app().zoom_to(1.0, None);
+    rig.app().view.center.y = 0.0;
+    rig.h.step();
+    turn(&mut rig, -1.0, NONE);
+    assert!(page(&mut rig) == 0 && seen(&mut rig).0 > 1.0);
+    turn(&mut rig, -100.0, NONE);
+    assert!(page(&mut rig) == 0 && seen(&mut rig).1 > 1999.0);
+    turn(&mut rig, -1.0, NONE);
+    assert!(page(&mut rig) == 1 && seen(&mut rig).0.abs() < 0.1, "on at the top, {:?}", seen(&mut rig));
+    turn(&mut rig, 1.0, NONE);
+    assert!(page(&mut rig) == 0 && seen(&mut rig).1 > 1999.9, "back at the bottom, {:?}", seen(&mut rig));
+    assert_eq!(rig.app().view.zoom, 1.0);
+
+    // when the wheel zooms, it goes on zooming, and ctrl goes through the pages
+    rig.app().conf.set_wheel(conf::Wheel::Zoom);
+    turn(&mut rig, -1.0, CTRL);
+    assert_eq!((page(&mut rig), rig.app().view.zoom), (1, 1.0));
+    turn(&mut rig, 1.0, NONE);
+    assert_eq!((page(&mut rig), rig.app().view.zoom), (1, view::next_zoom(1.0, true, 0.0)));
+}
+
+/// The pages are one below the other, and the wheel moves them without a jump.
+#[test]
+fn pages_scroll_one_below_the_other() {
+    let mut rig = Rig::new(1);
+    let notch = |rig: &mut Rig, lines: f32, modifiers: Modifiers| {
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, lines),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers,
+        });
+    };
+    let turn = |rig: &mut Rig, lines: f32| {
+        notch(rig, lines, NONE);
+        rig.h.run_steps(30);
+        rig.wait(|app| app.job.is_none() && !app.loading() && app.loading.is_empty());
+    };
+    let page = |rig: &mut Rig| rig.app().page_and_count().0;
+    // where the top of the first page is, in points; all pages have the same height
+    let top = |rig: &mut Rig| {
+        let zoom = rig.app().view.zoom;
+        let page = rig.app().page_and_count().0 as f32;
+        rig.app().to_screen(egui::Pos2::ZERO).y - page * (1000.0 * zoom + 10.0)
+    };
+    let frames: Frames = (0..5).map(|index| (Arc::new(RgbaImage::new(300 + index, 1000)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.pages_flow() && app.loading.is_empty());
+    let area = rig.app().view.area;
+    mouse(&mut rig, area.center(), None);
+    rig.app().zoom_to(0.5, None);
+    rig.h.run_steps(3);
+
+    // every frame goes on by a little, also where the next page becomes the picture
+    let begin = top(&mut rig);
+    let mut last = begin;
+    for _ in 0..8 {
+        notch(&mut rig, -1.0, NONE);
+        for _ in 0..12 {
+            rig.h.step();
+            let now = top(&mut rig);
+            assert!(now <= last + 0.01 && last - now < 100.0, "{last} {now}");
+            last = now;
+        }
+        rig.wait(|app| app.loading.is_empty());
+    }
+    rig.h.run_steps(30);
+    assert!((begin - top(&mut rig) - 800.0).abs() < 1.0, "{begin} {}", top(&mut rig));
+    assert_eq!((page(&mut rig), rig.app().view.zoom), (2, 0.5));
+    // more than one page is on the screen
+    let seen = rig.app().sheets().into_iter().filter(|(_, sheet)| {
+        let half = area.height() / rig.app().view.zoom / 2.0;
+        let y = rig.app().view.center.y;
+        sheet.top() < y + half && sheet.bottom() > y - half
+    });
+    assert!(seen.count() > 1);
+
+    // far beyond both ends it stays at the first and the last one, in the middle of the window
+    for (lines, expected) in [(-100.0, 4), (100.0, 0)] {
+        turn(&mut rig, lines);
+        rig.wait(|app| app.page_and_count().0 == expected);
+        assert_eq!(rig.app().view.center.y, 500.0);
+    }
+
+    // a selection stays while its page is seen
+    rig.app().selection = Some([10, 900, 50, 50]);
+    turn(&mut rig, -4.0);
+    assert!(page(&mut rig) == 0 && rig.app().selection.is_some());
+    turn(&mut rig, -3.0);
+    assert!(page(&mut rig) == 1 && rig.app().selection.is_none());
+
+    // a press on the page below is meant for that one
+    let below = rig.app().sheets().iter().find(|(page, _)| *page == 2).unwrap().1;
+    let point = rig.app().to_screen(below.center_top()) + vec2(0.0, 20.0);
+    assert!(area.contains(point));
+    mouse(&mut rig, point, Some(true));
+    mouse(&mut rig, point + vec2(20.0, 10.0), None);
+    mouse(&mut rig, point + vec2(30.0, 10.0), Some(false));
+    let selection = rig.app().selection.unwrap();
+    assert!(page(&mut rig) == 2 && selection[1].abs_diff(40) < 3, "{selection:?}");
+
+    // changes keep the page, and who goes on is asked
+    rig.key(NONE, Key::H);
+    assert!(rig.app().dirty);
+    turn(&mut rig, -50.0);
+    assert!(page(&mut rig) == 2 && rig.app().dialog.is_none());
+    turn(&mut rig, -1.0);
+    assert!(page(&mut rig) == 2 && rig.app().dialog.is_some() && rig.app().dirty);
+    rig.app().close_dialog();
+    rig.app().dirty = false;
+
+    // when the wheel zooms, ctrl scrolls
+    rig.app().conf.set_wheel(conf::Wheel::Zoom);
+    let before = top(&mut rig);
+    notch(&mut rig, 1.0, CTRL);
+    rig.h.run_steps(30);
+    assert!((top(&mut rig) - before - 100.0).abs() < 1.0 && rig.app().view.zoom == 0.5);
+
+    // the keys go to the top of a page
+    let now = page(&mut rig);
+    rig.app().zoom_to(1.0, None);
+    rig.key(CTRL, Key::PageDown);
+    assert_eq!(page(&mut rig), now + 1);
+    let edge = rig.app().to_screen(egui::Pos2::ZERO).y;
+    assert!((edge - area.top()).abs() < 0.1, "{edge}");
+}
+
+/// The small pages and the scroll bar lead to every page.
+#[test]
+fn small_pages_and_the_scroll_bar_lead_through_the_file() {
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let plain = rig.app().view.area;
+    let frames: Frames = (0..30).map(|index| (Arc::new(RgbaImage::new(300 + index, 400)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.pages_flow() && app.loading.is_empty() && app.view.pages.small.count() > 2);
+    rig.h.run_steps(3);
+    assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new());
+    rig.h.get_by_label("Page 1");
+    let area = rig.app().view.area;
+    assert!(area.left() > plain.left() + 80.0 && area.right() < plain.right() - 8.0, "{area} {plain}");
+
+    // to the top of the page that was clicked
+    rig.app().zoom_to(2.0, None);
+    rig.h.get_by_label("Page 3").click();
+    rig.wait(|app| app.page_and_count().0 == 2 && !app.loading());
+    rig.h.run_steps(3);
+    assert!((rig.app().to_screen(egui::Pos2::ZERO).y - area.top()).abs() < 0.1);
+
+    // the handle goes to the end and back, and the small page of the last one comes into sight
+    let x = plain.right() - 5.0;
+    assert!(rig.h.query_by_label("Page 30").is_none());
+    let (_, _, part) = rig.app().place_in_file();
+    assert!(part < 0.1);
+    rig.app().run(Command::FirstPage);
+    rig.wait(|app| app.page_and_count().0 == 0 && !app.loading());
+    rig.h.run_steps(3);
+    mouse(&mut rig, egui::pos2(x, area.top() + 5.0), Some(true));
+    let mut places = Vec::new();
+    for step in 1..=10 {
+        mouse(&mut rig, egui::pos2(x, area.top() + 5.0 + area.height() * step as f32 / 10.0), None);
+        rig.h.step();
+        let (now, last, _) = rig.app().place_in_file();
+        places.push(now / last);
+    }
+    assert!(places.is_sorted() && places[4] > 0.4 && places[4] < 0.6 && places[9] > 0.999, "{places:?}");
+    mouse(&mut rig, egui::pos2(x, area.bottom()), Some(false));
+    rig.wait(|app| app.page_and_count().0 == 29);
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Page 30");
+    // a press on the free part of the bar jumps there
+    mouse(&mut rig, egui::pos2(x, area.top() + 1.0), Some(true));
+    mouse(&mut rig, egui::pos2(x, area.top() + 1.0), Some(false));
+    rig.wait(|app| app.page_and_count().0 == 0);
+
+    // changes stay, and who goes on is asked
+    rig.key(NONE, Key::H);
+    mouse(&mut rig, egui::pos2(x, area.bottom() - 1.0), Some(true));
+    mouse(&mut rig, egui::pos2(x, area.bottom() - 1.0), Some(false));
+    assert!(rig.app().dialog.is_some() && rig.app().dirty && rig.app().page_and_count().0 == 0);
+    rig.app().close_dialog();
+    rig.app().dirty = false;
+
+    rig.key(Modifiers { alt: true, shift: true, ..NONE }, Key::P);
+    rig.h.run_steps(3);
+    assert!(!rig.app().conf.page_bar && rig.app().view.area.left() == plain.left());
+}
+
+#[test]
+fn a_page_saved_as_a_picture_has_no_other_pages() {
+    let mut rig = Rig::new(1);
+    let frames: Frames = (0..3).map(|index| (Arc::new(RgbaImage::new(20 + index, 30)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    let copy = rig.file("copy.png");
+    rig.app().save_to(copy, Default::default(), None);
+    rig.wait(|app| app.job.is_none());
+    assert_eq!(rig.app().page_and_count(), (0, 1));
+}
+
+#[test]
+fn another_page_does_not_lose_changes() {
+    use egui_kittest::kittest::Queryable;
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let frames: Frames = (0..3).map(|index| (Arc::new(RgbaImage::new(20 + index, 30)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    // the next page is there before it is asked for
+    rig.wait(|app| app.loaded.iter().any(|loaded| loaded.0 == path && loaded.1 == 1));
+    rig.key(NONE, Key::R);
+    rig.key(CTRL, Key::PageDown);
+    assert!(rig.app().dialog.is_some() && rig.app().dirty && rig.app().page_and_count() == (0, 3));
+    // saved as another file, it goes on in the one with the pages
+    let copy = rig.file("copy.png");
+    rig.app().saved(copy);
+    rig.h.run_steps(3);
+    rig.h.get_by_label("Do not save").click();
+    rig.wait(|app| app.dialog.is_none() && !app.loading() && app.page_and_count().0 == 1);
+    assert_eq!((rig.size(), rig.app().path() == Some(path.as_path())), ((21, 30), true));
 }
 
 /// Each thing the mouse does can be another one.

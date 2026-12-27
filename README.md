@@ -26,7 +26,9 @@ Bilder, PDF, Videos und Musik ansehen, in Bildern zeichnen, sie zuschneiden, ver
 
 | Taste | Wirkung |
 |---|---|
-| Leertaste / Rücktaste oder Mausrad | Nächstes / voriges Bild im Ordner |
+| Pfeil rechts / links, Leertaste / Rücktaste oder Mausrad | Nächstes / voriges Bild im Ordner |
+| Mausrad in PDF und mehrseitigem TIFF | Durch die Seiten scrollen; zoomt das Mausrad, dann mit Strg |
+| Bild ab / Bild auf | Nächste / vorige Seite |
 | Eingabe | Ganzer Bildschirm |
 | + / − / Strg+H | Größer / kleiner / Originalgröße |
 | T | Miniaturen |
