@@ -2568,6 +2568,7 @@ impl Dialog for Settings {
                 if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
                     config.wheel_browses = false;
                 }
+                ui.checkbox(&mut config.pages_one_by_one, tr("Show the pages of a PDF or TIFF one at a time"));
                 ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
                 ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
                 ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));

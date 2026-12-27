@@ -9,8 +9,9 @@ use crate::{App, Command, Then};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, CursorIcon, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rust_bausteine::look;
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 /// The steps of the zoom in percent.
@@ -29,14 +30,28 @@ pub struct View {
     pub fit: Option<Fit>,
     /// done once the picture is there
     pub after_shown: Option<Then>,
-    texture: Option<Texture>,
-    drag: Drag,
+    /// the picture on the card, and the pages beside it
+    pub textures: HashMap<usize, Texture>,
+    pub drag: Drag,
     pub area: Rect,
     /// the pixel under the pointer
     pub hover: Option<[u32; 2]>,
     /// when the zoom last changed by a step
     zoomed_at: Option<Instant>,
+    /// where the wheel begins on the page it turned to: `BEGIN` or `END`
+    pub next_page_at: Option<f32>,
+    /// how far the wheel went on at the edge of a page, in lines
+    past_edge: f32,
+    /// the wheel turned the page, and what is left of that scroll must not move the new one
+    page_turned: bool,
+    /// the page the zoom fits, while others of the file are scrolled to
+    pub fit_size: Option<Vec2>,
+    pub pages: crate::pages::Pages,
 }
+
+/// Heights beyond every picture, which `keep_in_range` brings to its edges.
+pub const BEGIN: f32 = f32::NEG_INFINITY;
+pub const END: f32 = f32::INFINITY;
 
 /// How long the zoom must be still before the picture is made sharp again.
 const ZOOM_SETTLE: Duration = Duration::from_millis(100);
@@ -48,26 +63,31 @@ impl Default for View {
             center: Pos2::ZERO,
             fit: Some(Fit::OnlyBig),
             after_shown: None,
-            texture: None,
+            textures: HashMap::new(),
             drag: Drag::None,
             area: Rect::ZERO,
             hover: None,
             zoomed_at: None,
+            next_page_at: None,
+            past_edge: 0.0,
+            page_turned: false,
+            fit_size: None,
+            pages: Default::default(),
         }
     }
 }
 
-struct Texture {
+pub struct Texture {
     handle: egui::TextureHandle,
     /// the part of the picture it shows
     part: Rect,
     zoom: f32,
-    image: *const image::RgbaImage,
+    image: Weak<image::RgbaImage>,
     preview: Option<Op>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Drag {
+pub enum Drag {
     None,
     New(Pos2),
     Move(Vec2),
@@ -79,20 +99,25 @@ enum Drag {
 impl View {
     /// The picture is another one than before.
     pub fn changed(&mut self) {
-        self.texture = None;
+        self.textures.clear();
     }
 
-    pub fn new_picture(&mut self, keep: bool) {
-        self.texture = None;
+    /// With a height the next page begins there, and stays where it is from side to side.
+    pub fn new_picture(&mut self, keep: bool, height: Option<f32>) {
+        self.textures.clear();
+        self.fit_size = None;
+        self.pages.stop();
         if !keep {
             // the next frame takes the setting
             self.zoom = 0.0;
         }
-        self.center = pos2(f32::MAX, f32::MAX);
+        self.center = height.map_or(pos2(f32::MAX, f32::MAX), |height| pos2(self.center.x, height));
+        self.past_edge = 0.0;
     }
 
     pub fn fit(&mut self, fit: Fit) {
         self.fit = Some(fit);
+        self.fit_size = None;
     }
 }
 
@@ -122,7 +147,7 @@ pub fn next_zoom(zoom: f32, up: bool, step: f32) -> f32 {
 }
 
 /// Where the middle may be: the picture never leaves an empty space it could fill.
-fn keep_in_range(center: f32, size: f32, seen: f32, middle: bool) -> f32 {
+pub fn keep_in_range(center: f32, size: f32, seen: f32, middle: bool) -> f32 {
     if size <= seen {
         if middle { size / 2.0 } else { seen / 2.0 }
     } else if center == f32::MAX {
@@ -211,7 +236,7 @@ impl App {
     }
 
     pub fn canvas(&mut self, ui: &mut egui::Ui) {
-        let area = ui.available_rect_before_wrap();
+        let mut area = ui.available_rect_before_wrap();
         let [r, g, b] = if self.fullscreen { [0; 3] } else { self.conf.background };
         let back = Color32::from_rgb(r, g, b);
         ui.painter().rect_filled(area, 0.0, back);
@@ -219,9 +244,19 @@ impl App {
             self.media_canvas(ui, area, text_on(back));
             return;
         }
+        // the bar at the right is no place for the picture
+        let track = (self.pages_flow() && !self.fullscreen).then(|| {
+            let left = area.right() - (ui.spacing().scroll.bar_width + 2.0).max(12.0);
+            let track = Rect::from_min_max(pos2(left, area.top()), area.max);
+            area.max.x = left;
+            track
+        });
         // no stop for Tab: its keys work wherever the focus is
         let response = ui.allocate_rect(area, Sense::CLICK | Sense::DRAG);
         self.view.area = area;
+        if self.pages_flow() {
+            self.press_page(&response);
+        }
         let Some(img) = self.image().cloned() else {
             self.empty(ui, area, back);
             if response.double_clicked() {
@@ -237,7 +272,23 @@ impl App {
             self.view.fit = Some(self.conf.fit);
         }
         if let Some(fit) = self.view.fit {
-            self.view.zoom = fit_zoom(fit, size, area.size() * pixels_per_point);
+            self.view.zoom = fit_zoom(fit, self.view.fit_size.unwrap_or(size), area.size() * pixels_per_point);
+        }
+        if self.pages_flow() {
+            self.hold_pages();
+            self.pointer(ui, &response, size);
+            // a command of the mouse may have closed the file
+            if self.pages_flow() {
+                self.move_pages();
+                let painter = ui.painter_at(area);
+                self.draw_pages(&painter);
+                self.draw_selection(&painter);
+                self.draw_paint(&painter);
+                if let Some(track) = track {
+                    self.scroll_bar(ui, track);
+                }
+            }
+            return;
         }
         let seen = area.size() * pixels_per_point / self.view.zoom;
         let hold_it = |view: &mut View, seen: Vec2, conf: &Conf| {
@@ -252,27 +303,34 @@ impl App {
         hold_it(&mut self.view, seen, &self.conf);
 
         let visible = Rect::from_center_size(self.view.center, seen).intersect(Rect::from_min_size(Pos2::ZERO, size));
-        self.make_texture(&img, visible, size);
+        let page = self.doc.as_ref().map_or(0, |doc| doc.page);
+        self.make_texture(page, &img, visible);
         let painter = ui.painter_at(area);
         if self.conf.checkers {
             let all = Rect::from_min_max(self.to_screen(Pos2::ZERO), self.to_screen(size.to_pos2())).intersect(area);
             checkers(&painter, all);
         }
-        if let Some(texture) = &self.view.texture {
-            let mut on_screen = Rect::from_min_max(self.to_screen(texture.part.min), self.to_screen(texture.part.max));
-            // whole pixels, or a picture at 100 % would be blurred
-            let whole = |point: Pos2| (point.to_vec2() * pixels_per_point).round() / pixels_per_point;
-            on_screen = Rect::from_min_size(whole(on_screen.min).to_pos2(), whole(on_screen.size().to_pos2()));
-            // look: white leaves the picture as it is
-            painter.image(
-                texture.handle.id(),
-                on_screen,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
+        self.draw_texture(&painter, page, Vec2::ZERO);
         self.draw_selection(&painter);
         self.draw_paint(&painter);
+    }
+
+    /// Draws what is on the card of a page that begins at this place of the picture.
+    pub fn draw_texture(&self, painter: &egui::Painter, page: usize, begin: Vec2) {
+        let Some(texture) = self.view.textures.get(&page) else { return };
+        let pixels_per_point = self.ctx.pixels_per_point();
+        let part = texture.part.translate(begin);
+        let mut on_screen = Rect::from_min_max(self.to_screen(part.min), self.to_screen(part.max));
+        // whole pixels, or a picture at 100 % would be blurred
+        let whole = |point: Pos2| (point.to_vec2() * pixels_per_point).round() / pixels_per_point;
+        on_screen = Rect::from_min_size(whole(on_screen.min).to_pos2(), whole(on_screen.size().to_pos2()));
+        // look: white leaves the picture as it is
+        painter.image(
+            texture.handle.id(),
+            on_screen,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, area: Rect, back: Color32) {
@@ -311,15 +369,19 @@ impl App {
         self.wanted.is_some()
     }
 
-    fn make_texture(&mut self, img: &Arc<image::RgbaImage>, visible: Rect, size: Vec2) {
+    /// Brings the part seen to the card, unless it is there. True when that was work.
+    pub fn make_texture(&mut self, page: usize, img: &Arc<image::RgbaImage>, visible: Rect) -> bool {
         let zoom = self.view.zoom;
-        if let Some(texture) = &self.view.texture
-            && texture.image == Arc::as_ptr(img)
-            && texture.preview == self.preview
+        // the preview is of the picture, not of the pages beside it
+        let is_picture = self.doc.as_ref().is_none_or(|doc| doc.page == page);
+        let preview = self.preview.clone().filter(|_| is_picture);
+        if let Some(texture) = self.view.textures.get(&page)
+            && texture.image.as_ptr() == Arc::as_ptr(img)
+            && texture.preview == preview
             && texture.part.expand(0.5).contains_rect(visible)
         {
             if texture.zoom == zoom {
-                return;
+                return false;
             }
             // still zooming: the card scales the old picture until the zoom rests, so no resize per step
             if let Some(since) = self.view.zoomed_at
@@ -327,30 +389,39 @@ impl App {
                 && since.elapsed() < ZOOM_SETTLE
             {
                 self.ctx.request_repaint_after(ZOOM_SETTLE - since.elapsed());
-                return;
+                return false;
             }
         }
-        let part = self.texture_part(visible, size);
-        let pixels = self.texture_pixels(img, part);
+        let part = self.texture_part(visible, vec2(img.width() as f32, img.height() as f32));
+        let pixels = self.texture_pixels(img, part, is_picture);
+        // it may have been given up
+        let preview = self.preview.clone().filter(|_| is_picture);
         let shown = [pixels.width() as usize, pixels.height() as usize];
         let picture = egui::ColorImage::from_rgba_unmultiplied(shown, &pixels);
         let options = if self.conf.smooth { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
-        let new = |handle| Texture { handle, part, zoom, image: Arc::as_ptr(img), preview: self.preview.clone() };
-        self.view.texture = Some(match self.view.texture.take() {
+        let handle = match self.view.textures.remove(&page) {
             Some(mut texture) => {
                 texture.handle.set(picture, options);
-                new(texture.handle)
+                texture.handle
             }
-            None => new(self.ctx.load_texture("picture", picture, options)),
-        });
+            None => self.ctx.load_texture("picture", picture, options),
+        };
+        self.view.textures.insert(page, Texture { handle, part, zoom, image: Arc::downgrade(img), preview });
+        true
     }
 
     /// The part of the picture to make: what is seen, with some space around it, within the size the card takes.
     fn texture_part(&self, visible: Rect, size: Vec2) -> Rect {
         let zoom = self.view.zoom;
         let limit = self.ctx.input(|input| input.max_texture_side) as f32;
+        let flows = self.pages_flow();
+        if flows && self.preview.is_none() && self.whole_page_fits(size) {
+            return Rect::from_min_size(Pos2::ZERO, size);
+        }
+        // a page that scrolls in shows only a strip at first
+        let around = if flows { self.view.area.size() * self.ctx.pixels_per_point() / zoom } else { visible.size() };
         // space for moving, but for a preview only what is seen, because it has to be fast
-        let space = if self.preview.is_some() || self.slideshow.is_some() { Vec2::ZERO } else { visible.size() * 0.5 };
+        let space = if self.preview.is_some() || self.slideshow.is_some() { Vec2::ZERO } else { around * 0.5 };
         let space = space
             .min((Vec2::splat(limit) / zoom.min(1.0) - visible.size()).max(Vec2::ZERO) / 2.0 - Vec2::splat(2.0))
             .max(Vec2::ZERO);
@@ -360,7 +431,7 @@ impl App {
     }
 
     /// The pixels of the part, in the size they are shown in, with the preview drawn on them.
-    fn texture_pixels(&mut self, img: &Arc<image::RgbaImage>, part: Rect) -> image::RgbaImage {
+    fn texture_pixels(&mut self, img: &Arc<image::RgbaImage>, part: Rect, with_preview: bool) -> image::RgbaImage {
         let zoom = self.view.zoom;
         let (x, y) = (part.min.x as f64, part.min.y as f64);
         let (part_width, part_height) = (part.width().max(1.0), part.height().max(1.0));
@@ -379,7 +450,8 @@ impl App {
         } else {
             image::imageops::crop_imm(&**img, x as u32, y as u32, part_width as u32, part_height as u32).to_image()
         };
-        if let Some(op) = &self.preview
+        if with_preview
+            && let Some(op) = &self.preview
             && preview_failed(op, self.selection, &mut pixels, part, zoom)
         {
             self.preview = None;
@@ -483,8 +555,14 @@ impl App {
         let (mut delta, mut pinch, events, scrolling) = ui.input(|input| {
             (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone(), input.is_scrolling())
         });
-        let (lines, ctrl) = wheel_lines(events);
-        let wheel = if ctrl { self.conf.mouse.ctrl_wheel } else { self.conf.wheel() };
+        let (lines, ctrl) = wheel_lines(events.clone());
+        let has_pages = self.has_pages();
+        let wheel = match (ctrl, self.conf.wheel(), self.conf.mouse.ctrl_wheel) {
+            // when both would zoom, ctrl is free to go through the pages
+            (true, Wheel::Zoom, Wheel::Zoom) if has_pages => Wheel::Browse,
+            (true, _, with_ctrl) => with_ctrl,
+            (false, without, _) => without,
+        };
         if scrolling {
             // egui makes a pinch of the wheel with ctrl, for some frames
             pinch = 1.0;
@@ -503,13 +581,60 @@ impl App {
             self.zoom_to(self.view.zoom * pinch, pos);
             return;
         }
+        if self.pages_flow() {
+            if wheel != Wheel::Zoom {
+                self.wheel_pages(&events, if ctrl { 0.0 } else { delta.x });
+            }
+            return;
+        }
         let area = self.view.area.size() * ui.pixels_per_point();
         let fits = size.y * self.view.zoom <= area.y + 1.0 && size.x * self.view.zoom <= area.x + 1.0;
-        if wheel == Wheel::Browse && fits {
+        if wheel == Wheel::Browse && has_pages {
+            // with shift it goes from side to side
+            let sideways = ui.input(|input| input.modifiers.shift) && size.x * self.view.zoom > area.x + 1.0;
+            let lines = if sideways { 0.0 } else { lines };
+            self.wheel_through_pages(lines, delta * ui.pixels_per_point() / self.view.zoom, scrolling, size.y, area.y);
+        } else if wheel == Wheel::Browse && fits {
             self.wheel_browse(lines);
         } else if delta != Vec2::ZERO && wheel != Wheel::Zoom {
             self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
         }
+    }
+
+    /// The wheel moves the page, and at its edge turns to the next one. It stops at the last page.
+    fn wheel_through_pages(&mut self, lines: f32, delta: Vec2, scrolling: bool, height: f32, area: f32) {
+        if self.view.page_turned {
+            if self.wanted.is_some() || (scrolling && lines == 0.0) {
+                return;
+            }
+            self.view.page_turned = false;
+        }
+        if lines != 0.0 && self.dialog.is_none() {
+            let half = area / self.view.zoom / 2.0;
+            let down = lines < 0.0;
+            let left = if down { height - self.view.center.y - half } else { self.view.center.y - half };
+            if left * self.view.zoom > 1.0 {
+                self.view.past_edge = 0.0;
+            } else {
+                // touchpads send many small steps, a page turns only after a whole one
+                let before = if self.view.past_edge * lines < 0.0 { 0.0 } else { self.view.past_edge };
+                self.view.past_edge = before + lines;
+            }
+            if self.view.past_edge.abs() > 0.99 {
+                self.view.past_edge = 0.0;
+                self.view.page_turned = self.turn_page(down);
+            }
+        }
+        if !self.view.page_turned {
+            self.view.center -= delta;
+        }
+    }
+
+    /// To the top of the next page or the bottom of the previous one, so that reading goes on. False at the last.
+    pub fn turn_page(&mut self, down: bool) -> bool {
+        let page = self.page_and_count().0;
+        let (target, height) = if down { (Some(page + 1), BEGIN) } else { (page.checked_sub(1), END) };
+        target.is_some_and(|target| self.set_page_at(target, Some(height)))
     }
 
     /// Over a video the wheel can only browse.
@@ -560,7 +685,7 @@ impl App {
     }
 
     /// What a press at this point of the screen grabs: an edge or the inside of the selection, or nothing.
-    fn drag_at(&self, point: Pos2) -> Drag {
+    pub fn drag_at(&self, point: Pos2) -> Drag {
         let Some([x, y, width, height]) = self.selection else { return Drag::None };
         let selection_rect = Rect::from_min_max(
             self.to_screen(pos2(x as f32, y as f32)),
@@ -755,7 +880,7 @@ fn text_format(size: f32, color: Color32) -> egui::TextFormat {
 pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
 
 /// What the window says about a file that cannot be shown.
-fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
+pub fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
     let (mut text, mut details) = (error, path.display().to_string());
     // these say already what is the matter
     if error != crate::tr(NO_FILE) {
@@ -772,7 +897,7 @@ fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
     job
 }
 
-fn checkers(painter: &egui::Painter, all: Rect) {
+pub fn checkers(painter: &egui::Painter, all: Rect) {
     let cell_size = 10.0;
     // look: the squares behind transparent parts
     painter.rect_filled(all, 0.0, Color32::from_gray(205));
@@ -795,7 +920,7 @@ fn checkers(painter: &egui::Painter, all: Rect) {
 impl View {
     /// The zoom the picture on the card was made for.
     pub fn texture_zoom(&self) -> Option<f32> {
-        self.texture.as_ref().map(|texture| texture.zoom)
+        self.textures.values().next().map(|texture| texture.zoom)
     }
 }
 

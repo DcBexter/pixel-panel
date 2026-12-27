@@ -627,7 +627,7 @@ impl App {
         ui.painter().rect_filled(rect, 6.0, back);
         let room = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.right() - 5.0, rect.bottom() - 23.0));
         match self.thumbs.textures.get(&path) {
-            Some(Thumb::Ready(texture, _)) => paint_picture(ui, room, texture),
+            Some(Thumb::Ready(texture, _)) => _ = paint_picture(ui, room, texture),
             _ if crate::media::is_media(&path) => paint_sign(ui, room, crate::media::sign(&path)),
             state => {
                 paint_sign(ui, room, if state.is_some() { icon::IMAGE_BROKEN } else { icon::IMAGE });
@@ -687,7 +687,7 @@ fn cell_id(path: &Path) -> egui::Id {
 }
 
 /// Background and text colour of a picture: picked, hovered, or plain.
-fn cell_colors(visuals: &egui::Visuals, picked: bool, hovered: bool) -> (Color32, Color32) {
+pub fn cell_colors(visuals: &egui::Visuals, picked: bool, hovered: bool) -> (Color32, Color32) {
     if picked {
         (visuals.selection.bg_fill.gamma_multiply(0.55), visuals.strong_text_color())
     } else if hovered {
@@ -697,16 +697,17 @@ fn cell_colors(visuals: &egui::Visuals, picked: bool, hovered: bool) -> (Color32
     }
 }
 
-/// Paints a loaded thumbnail into the room, smaller when it does not fit.
-fn paint_picture(ui: &egui::Ui, room: Rect, texture: &egui::TextureHandle) {
+/// Paints a loaded thumbnail into the room, smaller when it does not fit. Returns its place.
+pub fn paint_picture(ui: &egui::Ui, room: Rect, texture: &egui::TextureHandle) -> Rect {
     let size = texture.resolution_vec2() / ui.pixels_per_point();
     let size = size * (room.width() / size.x).min(room.height() / size.y).min(1.0);
     let shown = Rect::from_center_size(room.center(), size);
     ui.painter().image(texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    shown
 }
 
 /// The mark of a video, a sound, or a picture that is still loading or broken.
-fn paint_sign(ui: &egui::Ui, room: Rect, sign: &str) {
+pub fn paint_sign(ui: &egui::Ui, room: Rect, sign: &str) {
     let weak = ui.visuals().weak_text_color();
     ui.painter().text(room.center(), Align2::CENTER_CENTER, sign, FontId::proportional(28.0), weak);
 }

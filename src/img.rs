@@ -135,6 +135,29 @@ pub fn all_pages(doc: &Doc, rotate: bool) -> Result<crate::Frames, String> {
     map_pages(doc, rotate, |_, img, millis| Ok((img, millis)))
 }
 
+/// A file with pages, read once for all of them.
+pub struct PageReader {
+    path: PathBuf,
+    data: Vec<u8>,
+    pdf: Option<crate::pdf::Reader>,
+    rotate: bool,
+}
+
+impl PageReader {
+    pub fn new(path: &Path, rotate: bool) -> Result<Self, String> {
+        let data = std::fs::read(path).map_err(|error| error.to_string())?;
+        let pdf = is_pdf(&data, path).then(|| crate::pdf::Reader::new(path));
+        Ok(Self { path: path.into(), data, pdf, rotate })
+    }
+
+    pub fn page(&self, index: usize) -> Result<(Arc<RgbaImage>, u32), String> {
+        if let Some(pdf) = &self.pdf {
+            return Ok((Arc::new(pdf.page(index)?.picture), 0));
+        }
+        Ok(decode(&self.data, &self.path, index, self.rotate)?.frames.swap_remove(0))
+    }
+}
+
 /// Works on each page of a file with several, or on each frame of an animation. The results come in their order.
 pub fn map_pages<T: Send>(
     doc: &Doc,
@@ -144,15 +167,8 @@ pub fn map_pages<T: Send>(
     if doc.pages < 2 {
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
-    let data = std::fs::read(&doc.path).map_err(|error| error.to_string())?;
-    let file = is_pdf(&data, &doc.path).then(|| crate::pdf::Reader::new(&doc.path));
-    let page = |index| {
-        if let Some(file) = &file {
-            return work(index, Arc::new(file.page(index)?.picture), 0);
-        }
-        let (img, millis) = decode(&data, &doc.path, index, rotate)?.frames.swap_remove(0);
-        work(index, img, millis)
-    };
+    let reader = PageReader::new(&doc.path, rotate)?;
+    let page = |index| reader.page(index).and_then(|(img, millis)| work(index, img, millis));
     // several at once, but no more than half a gigabyte of them
     let at_once = ((512 << 20) / doc.frames[0].0.len().max(1)).clamp(1, rayon::current_num_threads());
     let mut results = Vec::new();
