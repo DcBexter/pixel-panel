@@ -13,7 +13,7 @@
 - **Schneller** sind das Sortieren nach Aufnahmedatum und der Effekt „Regentropfen“ bei großer Stärke. Eine eigene Liste, etwa aus der Suche, hält beim Sortieren das Fenster nicht mehr an.
 - **Speichern ohne Umweg:** Bilder mit den Endungen jpe, jfif, dib und pnm speicherst du jetzt direkt.
 - **Dateigrößen und Megapixel** haben das Dezimalzeichen der Sprache, auch im Vollbild.
-- **Kommandozeile:** `/noexif` speichert ohne Kameradaten, also auch ohne den Ort der Aufnahme. `/info` kommt auch mit vielen großen Dateien zurecht. Falsche Optionen werden in der Sprache des Programms gemeldet, und ein Ordner ohne Leserecht führt zu einem Fehlercode.
+- **Kommandozeile:** `/noexif` speichert ohne Kameradaten, also auch ohne den Ort der Aufnahme. `/info` kommt auch mit vielen großen Dateien zurecht. Animationen mit beschädigten Bilddaten zeigt es an und endet mit 0; war schon das erste Bild beschädigt, kamen bisher ein Fehler und 1. Falsche Optionen werden in der Sprache des Programms gemeldet, und ein Ordner ohne Leserecht führt zu einem Fehlercode.
 
 ## New
 
@@ -30,7 +30,7 @@
 - **Faster** are sorting by date taken and the effect “Rain drops” at high strength. Sorting a list of your own, such as one from the search, no longer freezes the window.
 - **Saving directly:** Pictures with the endings jpe, jfif, dib and pnm can now be saved without another name.
 - **File sizes and megapixels** use the decimal sign of the language, in full screen too.
-- **Command line:** `/noexif` saves without the camera information, so also without the place where a photo was taken. `/info` copes with many large files too. Wrong options are reported in the language of the program, and a folder that cannot be read leads to an error code.
+- **Command line:** `/noexif` saves without the camera information, so also without the place where a photo was taken. `/info` copes with many large files too. It lists animations with damaged picture data and ends with 0; until now, damage in the first picture led to an error and 1. Wrong options are reported in the language of the program, and a folder that cannot be read leads to an error code.
 
 ## Für Entwickler
 
