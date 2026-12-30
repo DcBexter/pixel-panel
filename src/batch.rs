@@ -719,7 +719,6 @@ pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> 
 /// The same for frames of one size, which become equally large.
 fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part: Option<Rect>) -> Result<(), String> {
     let mut left = frames.len() as u64;
-    let at_once = left.min(rayon::current_num_threads() as u64);
     for (frame, _) in frames {
         // whoever else has the frame keeps it, for example to undo the change
         let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
@@ -727,19 +726,13 @@ fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part:
         ops.iter().try_for_each(|op| op.run(picture, part))?;
         left -= 1;
         let more = left.saturating_mul(picture.len().saturating_sub(freed) as u64);
-        // one is shown or saved, and a GIF has a byte for each pixel of those that are packed at once
-        let beside = img::memory_to_change(picture.dimensions(), &[]) + at_once * (picture.len() / 4) as u64;
-        if more > 0 && !is_room_for(more.saturating_add(beside)) {
+        // one is shown or saved
+        let beside = img::memory_to_change(picture.dimensions(), &[]);
+        if more > 0 && !img::is_room_for(more.saturating_add(beside)) {
             return Err(tr(img::TOO_LARGE).into());
         }
     }
     Ok(())
-}
-
-fn is_room_for(bytes: u64) -> bool {
-    // Linux promises more than there is, and ends the program later
-    let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
-    free.is_none_or(|free| bytes <= free) && img::can_be_had(bytes)
 }
 
 /// A page that was read just now, with the changes.
@@ -1200,22 +1193,28 @@ mod tests {
         assert!(frames.iter().all(|(frame, _)| frame.dimensions() == (1500, 1500)));
     }
 
-    /// The memory of all tests would be limited, so another process does this one.
+    /// Does the test with this name with a gigabyte of memory. That of all tests would be limited, so another process
+    /// does it.
+    fn with_a_gigabyte(name: &str, test: impl FnOnce()) {
+        const INSIDE: &str = "PIXEL_PANEL_LITTLE_MEMORY";
+        if std::env::var_os(INSIDE).is_some() {
+            crate::sys::limit_memory(1 << 30).unwrap();
+            return test();
+        }
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", &format!("batch::tests::{name}"), "--nocapture"]);
+        let done = command.env(INSIDE, "").output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        // a name that is wrong would do nothing
+        assert!(String::from_utf8_lossy(&done.stdout).contains("1 passed"), "{name}");
+    }
+
     #[test]
     fn changes_and_animations_leave_room_to_undo_show_and_save() {
-        const INSIDE: &str = "PIXEL_PANEL_LITTLE_MEMORY";
-        if std::env::var_os(INSIDE).is_none() {
-            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-            command.args([
-                "--exact",
-                "batch::tests::changes_and_animations_leave_room_to_undo_show_and_save",
-                "--nocapture",
-            ]);
-            let done = command.env(INSIDE, "").output().unwrap();
-            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-            return;
-        }
-        crate::sys::limit_memory(1 << 30).unwrap();
+        with_a_gigabyte("changes_and_animations_leave_room_to_undo_show_and_save", leave_room);
+    }
+
+    fn leave_room() {
         let flip = |mut frames: crate::Frames| apply_ops(&mut frames, &[Op::FlipH], None);
         // 80 megabytes, which the frames share until they are changed
         let shared = |count| vec![(Arc::new(image::RgbaImage::new(5000, 4000)), 70); count];
@@ -1230,6 +1229,42 @@ mod tests {
         std::fs::write(film.path(), [&b"GIF89a\0\x10\0\x10\0\0\0"[..], &frame.repeat(200), b";"].concat()).unwrap();
         let film = img::load(film.path(), 0, true).unwrap();
         assert!(film.cut_off && film.frames.len() > 1 && img::can_be_had(256 << 20), "{}", film.frames.len());
+    }
+
+    #[test]
+    fn a_long_gif_needs_little_memory_to_be_saved() {
+        with_a_gigabyte("a_long_gif_needs_little_memory_to_be_saved", save_a_long_gif);
+    }
+
+    fn save_a_long_gif() {
+        let folder = tempfile::tempdir().unwrap();
+        let film = folder.path().join("film.gif");
+        let mut value = 1_u32;
+        let noise = image::RgbaImage::from_fn(1000, 1000, |_, _| {
+            value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            image::Rgba([(value >> 24) as u8, (value >> 16) as u8, 0, 255])
+        });
+        let frames = vec![(Arc::new(noise), 70); 60];
+        let large = (Arc::new(image::RgbaImage::new(7000, 6000)), 70);
+        // the rest of the memory is taken
+        let mut taken = Vec::new();
+        while img::can_be_had(72 << 20) {
+            taken.push(Vec::<u8>::with_capacity(8 << 20));
+        }
+        std::hint::black_box(&taken);
+        img::save(&frames, &film, &SaveOptions::default(), None).unwrap();
+        // more than there was, so not all of it can have been there at once
+        let bytes = std::fs::metadata(&film).unwrap().len();
+        assert!(bytes > 72 << 20, "{bytes}");
+        // what does not fit at all is told, even after other frames, and the old file stays
+        let some = [&frames[..3], &[large]].concat();
+        let error = img::save(&some, &film, &SaveOptions::default(), None).unwrap_err();
+        assert_eq!(error, format!("{}: {}", film.display(), img::TOO_LARGE));
+        assert_eq!(std::fs::metadata(&film).unwrap().len(), bytes);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        drop(taken);
+        let film = img::load(&film, 0, true).unwrap();
+        assert_eq!((film.frames.len(), film.cut_off), (60, false));
     }
 
     #[test]
