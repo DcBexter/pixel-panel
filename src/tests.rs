@@ -1639,11 +1639,20 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
     }
 }
 
+/// Where the menus are, and the button for a new version if there is one.
+fn menu_bar_places(rig: &Rig, new_version: bool) -> Vec<egui::Rect> {
+    use egui_kittest::kittest::Queryable;
+    let role = egui::accesskit::Role::MenuItem;
+    let menus = ["File", "Edit", "Image", "Options", "View", "Help"]
+        .map(|name| rig.h.get_by_role_and_label(role, &lang::tr_any(name)).rect());
+    let button = new_version.then(|| rig.h.get_by_label(&tf("Version {} is here", &[&"0.2.0"])).rect());
+    menus.into_iter().chain(button).collect()
+}
+
 /// In the smallest window and in every language, also beside the button for a new version.
 #[test]
 fn every_menu_is_in_reach_in_a_small_window() {
     let _language = LANGUAGE.lock();
-    use egui_kittest::kittest::Queryable;
     let mut rig = Rig::new(1);
     let mut bad = Vec::new();
     for new_version in [false, true] {
@@ -1658,14 +1667,7 @@ fn every_menu_is_in_reach_in_a_small_window() {
             for size in [vec2(360.0, 240.0), vec2(480.0, 360.0), vec2(620.0, 400.0)] {
                 rig.h.set_size(size);
                 rig.h.run_steps(4);
-                let role = egui::accesskit::Role::MenuItem;
-                let mut rects = ["File", "Edit", "Image", "Options", "View", "Help"]
-                    .map(|name| rig.h.get_by_role_and_label(role, &lang::tr_any(name)).rect())
-                    .to_vec();
-                if new_version {
-                    let name = tf("Version {} is here", &[&"0.2.0"]);
-                    rects.push(rig.h.get_by_label(&name).rect());
-                }
+                let rects = menu_bar_places(&rig, new_version);
                 let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
                 let covered = |at: usize| rects[..at].iter().any(|rect| rect.shrink(1.0).intersects(rects[at]));
                 if (0..rects.len()).any(|at| !window.contains_rect(rects[at]) || covered(at)) {
@@ -1973,6 +1975,25 @@ fn other_dialogs(rig: &Rig) -> Vec<Box<dyn dialogs::Dialog>> {
     ]
 }
 
+/// Whether the open dialog is in the window as a whole, with its last button in it; otherwise where they are.
+fn dialog_fits(rig: &mut Rig, size: egui::Vec2) -> Result<(), String> {
+    use egui_kittest::kittest::Queryable;
+    rig.h.run_steps(4);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let id = ui::dialog_id(&**rig.app().dialog.as_ref().unwrap());
+    let area = rig.h.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+    let role = egui::accesskit::Role::Button;
+    // the toolbar can have the same word, in French for example, but further up
+    let end = [tr("Close"), tr("Cancel")]
+        .iter()
+        .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
+        .map(|node| node.rect())
+        .max_by(|one, other| one.bottom().total_cmp(&other.bottom()));
+    // half a point is lost to rounding
+    let fits = window.expand(0.5).contains_rect(area) && end.is_some_and(|end| area.contains_rect(end));
+    if fits { Ok(()) } else { Err(format!("{area}, {end:?}")) }
+}
+
 /// In every language: no window is larger than the program, however small that is, and its buttons are all to be seen.
 #[test]
 fn every_dialog_fits_into_a_small_window() {
@@ -1982,25 +2003,9 @@ fn every_dialog_fits_into_a_small_window() {
     rig.app().conf.batch.changes =
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
     let mut bad = Vec::new();
-    let fits = |rig: &mut Rig, size: egui::Vec2| {
-        rig.h.run_steps(4);
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-        let id = ui::dialog_id(&**rig.app().dialog.as_ref().unwrap());
-        let area = rig.h.ctx.memory(|memory| memory.area_rect(id)).unwrap();
-        let role = egui::accesskit::Role::Button;
-        // the toolbar can have the same word, in French for example, but further up
-        let end = [tr("Close"), tr("Cancel")]
-            .iter()
-            .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
-            .map(|node| node.rect())
-            .max_by(|one, other| one.bottom().total_cmp(&other.bottom()));
-        // half a point is lost to rounding
-        let fits = window.expand(0.5).contains_rect(area) && end.is_some_and(|end| area.contains_rect(end));
-        if fits { Ok(()) } else { Err(format!("{area}, {end:?}")) }
-    };
     let mut check = |rig: &mut Rig, size: egui::Vec2, what: String| {
         // a list that has just come from a thread moves the window in the next frame
-        if let Err(place) = fits(rig, size).or_else(|_| fits(rig, size)) {
+        if let Err(place) = dialog_fits(rig, size).or_else(|_| dialog_fits(rig, size)) {
             bad.push(format!("{what} in {size}: {place}"));
         }
     };
@@ -2008,10 +2013,8 @@ fn every_dialog_fits_into_a_small_window() {
         rig.h.set_size(size);
         for (code, ..) in lang::BUILT_IN {
             lang::set_language(code);
-            for &command in ui::MENU_COMMANDS {
-                if matches!(command, Command::Thumbs | Command::About) {
-                    continue;
-                }
+            let no_dialog = [Command::Thumbs, Command::About];
+            for &command in ui::MENU_COMMANDS.iter().filter(|command| !no_dialog.contains(command)) {
                 rig.app().run(command);
                 check(&mut rig, size, format!("{code} {command:?}"));
             }
