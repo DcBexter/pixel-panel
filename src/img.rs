@@ -3,7 +3,7 @@ use crate::lang::{mark, tf, tr};
 use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
 use crate::worker::lock;
 use image::codecs::{bmp, gif, ico, png, webp};
-use image::error::{LimitError, LimitErrorKind};
+use image::error::{DecodingError, LimitError, LimitErrorKind};
 use image::metadata::Orientation;
 use image::{
     AnimationDecoder, ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
@@ -421,6 +421,9 @@ fn open_decoder<'a>(
         hide_icon_profiles(&mut data);
         return Ok(Box::new(ImageReader::with_format(Cursor::new(data), format).into_decoder()?));
     }
+    if format == ImageFormat::WebP {
+        return Ok(Box::new(WebP::new(source)?));
+    }
     // a PNG unpacks its profile at once; the others get their limit for the pixels here
     let most = if format == ImageFormat::Png { png_limits(&mut source)? } else { limits(LIMIT) };
     let mut reader = ImageReader::with_format(source, format);
@@ -459,38 +462,61 @@ fn hide_icon_profiles(data: &mut [u8]) {
     }
 }
 
-/// Whether a WebP names more side data than `SIDE_DATA`. The library makes room for it before it looks for it.
-fn claims_too_much(source: &mut (impl Read + Seek), format: ImageFormat) -> std::io::Result<bool> {
-    let (mut head, mut too_much) = ([0; 8], false);
-    if format == ImageFormat::WebP {
-        source.seek(SeekFrom::Start(12))?;
-        while !too_much && source.read_exact(&mut head).is_ok() {
-            let size = read_number(&head, 4, 4, true).unwrap_or(0);
-            too_much = matches!(&head[..4], b"ICCP" | b"EXIF") && size > SIDE_DATA;
-            source.seek_relative((size + size % 2) as i64)?;
-        }
+/// A WebP that stands still. The library makes room for as much side data as the file names before it looks for it, so
+/// here that may be no more than the file is long.
+struct WebP<R>(image_webp::WebPDecoder<R>);
+
+impl<R: BufRead + Seek> WebP<R> {
+    fn new(mut source: R) -> image::ImageResult<Self> {
+        let length = source.seek(SeekFrom::End(0))?;
         source.rewind()?;
+        let mut decoder = image_webp::WebPDecoder::new(source).map_err(webp_error)?;
+        decoder.set_memory_limit(length.min(SIDE_DATA) as usize);
+        Ok(Self(decoder))
     }
-    Ok(too_much)
+}
+
+fn webp_error(error: image_webp::DecodingError) -> ImageError {
+    match error {
+        image_webp::DecodingError::IoError(error) => ImageError::IoError(error),
+        error => ImageError::Decoding(DecodingError::new(ImageFormat::WebP.into(), error)),
+    }
+}
+
+impl<R: BufRead + Seek> ImageDecoder for WebP<R> {
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn color_type(&self) -> ColorType {
+        if self.0.has_alpha() { ColorType::Rgba8 } else { ColorType::Rgb8 }
+    }
+
+    fn icc_profile(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.0.icc_profile().map_err(webp_error)
+    }
+
+    fn exif_metadata(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.0.exif_metadata().map_err(webp_error)
+    }
+
+    fn read_image(mut self, pixels: &mut [u8]) -> image::ImageResult<()> {
+        self.0.read_image(pixels).map_err(webp_error)
+    }
+
+    fn read_image_boxed(self: Box<Self>, pixels: &mut [u8]) -> image::ImageResult<()> {
+        (*self).read_image(pixels)
+    }
 }
 
 /// Reads a picture that stands still into `doc`.
-fn decode_still(
-    mut source: impl BufRead + Seek,
-    format: ImageFormat,
-    doc: &mut Doc,
-    rotate: bool,
-) -> Result<(), String> {
-    let only_pixels = claims_too_much(&mut source, format).map_err(|error| error.to_string())?;
+fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc, rotate: bool) -> Result<(), String> {
     let mut decoder = open_decoder(source, format).map_err(text)?;
     check_decoder(&decoder).map_err(text)?;
     doc.bpp = decoder.original_color_type().bits_per_pixel() as u32;
-    let (mut icc, mut turn) = (None, None);
-    if !only_pixels {
-        doc.exif = decoder.exif_metadata().ok().flatten();
-        icc = decoder.icc_profile().ok().flatten();
-        turn = decoder.orientation().ok();
-    }
+    doc.exif = decoder.exif_metadata().ok().flatten();
+    let icc = decoder.icc_profile().ok().flatten();
+    let turn = decoder.orientation().ok();
     let mut img = match DynamicImage::from_decoder(decoder).map_err(text)? {
         DynamicImage::ImageRgb8(img) => with_alpha(&img),
         img => img.into_rgba8(),
@@ -585,11 +611,7 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
         let bpp = if decoder.input_colorspace()? == ColorSpace::Luma { 8 } else { 24 };
         (jpeg_size(&decoder)?, bpp, jpeg_orientation(&decoder))
     } else {
-        let mut source = from_start(&file)?;
-        if claims_too_much(&mut source, format).ok()? {
-            return None;
-        }
-        let mut decoder = open_decoder(source, format).ok()?;
+        let mut decoder = open_decoder(from_start(&file)?, format).ok()?;
         let bpp = decoder.original_color_type().bits_per_pixel() as u32;
         check_decoder(&decoder).ok()?;
         (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
@@ -1983,12 +2005,24 @@ pub mod tests {
             let head = [b"VP8X\x0a\0\0\0\x08\0\0\0\x08\0\0\x08\0\0", &still[12..], b"EXIF"].concat();
             [&b"RIFF\0\x01\0\0WEBP"[..], &head, &size.to_le_bytes(), b"II*\0"].concat()
         };
-        let too_much = |data: Vec<u8>, format| claims_too_much(&mut Cursor::new(data), format).unwrap();
-        assert!(too_much(with_exif(3 << 30), ImageFormat::WebP) && !too_much(with_exif(3 << 30), ImageFormat::Png));
-        assert!(!too_much(with_exif(4), ImageFormat::WebP) && !too_much(still.clone(), ImageFormat::WebP));
         for (size, exif) in [(4, Some(b"II*\0".to_vec())), (3 << 30, None)] {
             let doc = decode(&with_exif(size), Path::new("x.webp"), 0, true).unwrap();
             assert!(doc.exif == exif && *doc.frames[0].0 == sample(9, 9));
+        }
+        // nor when the first frame names it, which the library looks into even when the picture stands still
+        let part = |name: &[u8], size: usize, data: &[u8]| [name, &(size as u32).to_le_bytes(), data].concat();
+        for name in [b"EXIF", b"ICCP"] {
+            let side = part(name, 100 << 20, &[0; 40]);
+            let frame = part(b"ANMF", 16 + side.len(), &[&[0; 16][..], &side].concat());
+            for side in [side, frame] {
+                let head = part(b"VP8X", 10, &[0, 0, 0, 0, 8, 0, 0, 8, 0, 0]);
+                let data = [b"WEBP", &head[..], &still[12..], &side].concat();
+                let data = part(b"RIFF", data.len(), &data);
+                let mut decoder = open_decoder(Cursor::new(&data), ImageFormat::WebP).unwrap();
+                let read = if name == b"EXIF" { decoder.exif_metadata() } else { decoder.icc_profile() };
+                assert!(matches!(read, Err(ImageError::Decoding(_))), "refused, not looked for: {read:?}");
+                assert!(*decode(&data, Path::new("x.webp"), 0, true).unwrap().frames[0].0 == sample(9, 9));
+            }
         }
     }
 
