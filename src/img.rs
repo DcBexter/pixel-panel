@@ -276,7 +276,9 @@ fn pages_in_parts<T: Send>(
             let (img, millis) = reader.page(index).map_err(unreadable)?;
             work(index, img, millis)
         };
-        (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect()
+        // all of them come before the errors are looked at, or else any of them could be told instead of the first
+        let pages: Vec<_> = (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect();
+        pages.into_iter().collect()
     };
     Ok((0..doc.pages).step_by(at_once).map(part))
 }
@@ -2064,13 +2066,16 @@ pub mod tests {
             save_pages(&doc, true, &to, &SaveOptions::default(), true, work).unwrap_err()
         };
         assert_eq!([all_pages(&doc, true).unwrap_err(), save(&keep)], [told.clone(), told]);
-        // what goes wrong with a page that was read stays as it is, and nothing is left of the new file
-        assert_eq!(save(&|_, _, _| Err("work".into())), "work");
+        // the first page with an error is told, though the second one is damaged; nothing is left of the new file
+        assert_eq!(save(&|index, _, _| Err(format!("work {index}"))), "work 0");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         std::fs::remove_file(&doc.path).unwrap();
         assert!(all_pages(&doc, true).unwrap_err().starts_with(crate::view::NO_FILE));
-        // a new file that cannot be written has nothing to do with the pages
+        // what goes wrong with a page that was read stays as it is
         let (doc, _) = pages_with(dir.path(), &[], 0);
+        let fails = |_, _, _| Err::<(Arc<RgbaImage>, u32), _>("work".to_string());
+        assert_eq!(save_pages(&doc, true, &to, &SaveOptions::default(), true, fails).unwrap_err(), "work");
+        // a new file that cannot be written has nothing to do with the pages
         let nowhere = dir.path().join("gone/new.tif");
         let error = save_pages(&doc, true, &nowhere, &SaveOptions::default(), true, keep).unwrap_err();
         assert!(error.starts_with(&format!("{}: ", nowhere.display())), "{error}");
