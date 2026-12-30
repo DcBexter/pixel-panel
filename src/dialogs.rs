@@ -11,7 +11,7 @@ use rust_bausteine::look::{icon, slider, step};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 pub trait Dialog {
@@ -60,6 +60,15 @@ pub fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> 
 /// The height for a list that scrolls by itself: as much as it wants, but `rest` of the window is for everything else.
 fn list_height(ui: &Ui, most: f32, rest: f32) -> f32 {
     (ui.ctx().content_rect().height() - rest).min(most).max(80.0)
+}
+
+/// Page and arrow keys move a long text. Nothing in it takes the focus, which the view would follow in a small window.
+/// To be called inside of what scrolls.
+fn scroll_with_keys(ui: &Ui) {
+    let pressed = |more, less| ui.input(|input| input.num_presses(more) as f32 - input.num_presses(less) as f32);
+    let page = ui.clip_rect().height() - 40.0;
+    let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
+    ui.scroll_with_delta(-vec2(pressed(Key::ArrowRight, Key::ArrowLeft) * 40.0, down));
 }
 
 /// Held down, with the mouse or the space bar, it shows the picture as it was.
@@ -711,7 +720,8 @@ pub struct BatchDialog {
     files: Files,
     batch: Batch,
     changes: bool,
-    result: Option<Arc<Mutex<Vec<String>>>>,
+    /// what became of each file, once the work is done
+    result: Option<Vec<String>>,
 }
 
 impl BatchDialog {
@@ -750,11 +760,11 @@ impl BatchDialog {
             batch.run(&files, rotate, &progress);
             Box::new(move |app| {
                 app.run(Command::Refresh);
-                let mut lines = std::mem::take(&mut *progress.report.lock().unwrap());
+                let mut lines = progress.lines();
                 let failed = progress.failed.load(Relaxed);
                 lines.insert(0, tf("Done: {}, not possible: {}", &[&(progress.done.load(Relaxed) - failed), &failed]));
                 let mut dialog = BatchDialog::new(Vec::new(), batch);
-                dialog.result = Some(Arc::new(Mutex::new(lines)));
+                dialog.result = Some(lines);
                 app.open_dialog(dialog);
             })
         });
@@ -869,8 +879,8 @@ impl Dialog for BatchDialog {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
-        if let Some(report) = &self.result {
-            return report_ui(ui, report);
+        if let Some(lines) = &self.result {
+            return report_ui(ui, lines);
         }
         ui.horizontal_wrapped(|ui| {
             for (mode, label) in [
@@ -911,15 +921,16 @@ impl Dialog for BatchDialog {
 }
 
 /// The result of a run.
-fn report_ui(ui: &mut Ui, report: &Arc<Mutex<Vec<String>>>) {
-    let lines = report.lock().unwrap();
+fn report_ui(ui: &mut Ui, lines: &[String]) {
     ScrollArea::both().max_height(list_height(ui, 360.0, 150.0)).auto_shrink(false).show_rows(
         ui,
         18.0,
         lines.len(),
         |ui, rows| {
+            scroll_with_keys(ui);
             for line in &lines[rows] {
-                ui.label(line);
+                // on two lines it would push the last ones out of reach
+                ui.add(egui::Label::new(line).extend());
             }
         },
     );
@@ -1420,6 +1431,7 @@ impl Dialog for Hex {
             16.0,
             self.data.len().div_ceil(16),
             |ui, rows| {
+                scroll_with_keys(ui);
                 for row in rows {
                     let bytes = &self.data[row * 16..(row * 16 + 16).min(self.data.len())];
                     let hex: String = bytes.iter().map(|byte| format!("{byte:02X} ")).collect();
@@ -1472,11 +1484,7 @@ impl Dialog for CommandLine {
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
-        // nothing in the text takes the focus, which the view would follow in a small window
-        let pressed = |down, up| ui.input(|input| input.num_presses(down) as f32 - input.num_presses(up) as f32);
-        let page = ui.clip_rect().height() - 40.0;
-        let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
-        ui.scroll_with_delta(vec2(0.0, -down));
+        scroll_with_keys(ui);
     }
 }
 

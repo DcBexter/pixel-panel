@@ -1765,6 +1765,51 @@ fn the_help_can_be_read_with_the_keys() {
     }
 }
 
+/// The keys also move the bytes of a file and the report of a run, which scroll in a window that does not.
+#[test]
+fn bytes_and_reports_can_be_read_with_the_keys() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let bytes = rig.file("bytes.png");
+    std::fs::write(&bytes, [b'x'; 16 * 60]).unwrap();
+    // lines that are wider than the window
+    let long = "x".repeat(80);
+    let files: Vec<_> = (0..60).map(|number| rig.file(&format!("{long} gone{number:02}.png"))).collect();
+    rig.h.set_size(vec2(480.0, 360.0));
+    rig.app().open_dialog(dialogs::Hex::new(&bytes));
+    let read = |rig: &mut Rig, first: &str, last: &str| {
+        rig.h.run_steps(5);
+        for (keys, line) in [
+            ([(Key::PageDown, 9), (Key::ArrowDown, 0)], last),
+            ([(Key::PageUp, 9), (Key::ArrowUp, 0)], first),
+            ([(Key::PageDown, 0), (Key::ArrowDown, 40)], last),
+            ([(Key::PageUp, 0), (Key::ArrowUp, 40)], first),
+        ] {
+            for (key, times) in keys {
+                for _ in 0..times {
+                    rig.h.key_press(key);
+                    rig.h.run_steps(20);
+                }
+            }
+            assert!(rig.h.query_by_label_contains(line).is_some(), "{keys:?}: {line} is not there");
+        }
+        // to the side as well
+        let left = |rig: &Rig| rig.h.get_by_label_contains(first).rect().left();
+        let start = left(rig);
+        rig.h.key_press(Key::ArrowRight);
+        rig.h.run_steps(20);
+        assert!(left(rig) < start - 20.0, "{} and {start}", left(rig));
+    };
+    read(&mut rig, "00000000", "000003B0");
+    rig.app().open_dialog(dialogs::BatchDialog::new(files, batch::Batch::default()));
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Start").click();
+    rig.h.run_steps(2);
+    rig.wait(|app| app.job.is_none() && app.dialog.is_some());
+    read(&mut rig, "Done: 0, not possible: 60", "gone59.png: ");
+}
+
 /// In every dialog and in small windows too: Tab goes round in the dialog.
 #[test]
 fn tab_goes_round_in_every_dialog() {

@@ -310,7 +310,17 @@ pub struct Progress {
     pub done: AtomicUsize,
     pub stop: AtomicBool,
     pub failed: AtomicUsize,
-    pub report: Mutex<Vec<String>>,
+    /// the place of a file in the list and what became of it, as they get done
+    pub report: Mutex<Vec<(usize, String)>>,
+}
+
+impl Progress {
+    /// Takes the report, in the order of the files.
+    pub fn lines(&self) -> Vec<String> {
+        let mut report = std::mem::take(&mut *self.report.lock().unwrap());
+        report.sort_by_key(|line| line.0);
+        report.into_iter().map(|line| line.1).collect()
+    }
 }
 
 /// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
@@ -423,6 +433,7 @@ impl Batch {
             files.par_iter().flat_map_iter(|file| same_files(file)).collect()
         };
         let run = Run { ops: self.changes.ops(), rotate, count: files.len(), sources, used_names: Mutex::default() };
+        let places: HashMap<_, _> = files.iter().enumerate().map(|(place, file)| (file.as_path(), place)).collect();
         let tell = |file: &Path, result: Result<String, String>| {
             let line = match result {
                 Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to),
@@ -431,7 +442,7 @@ impl Batch {
                     format!("{} {}", tr("Error:"), with_name(file, &error))
                 }
             };
-            lock(&progress.report).push(line);
+            lock(&progress.report).push((places[file], line));
             progress.done.fetch_add(1, Relaxed);
         };
         if self.mode == Mode::Rename {
@@ -680,6 +691,19 @@ mod tests {
     }
 
     #[test]
+    fn the_report_is_in_the_order_of_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = (0..200).map(|number| dir.path().join(format!("gone{number}.png"))).collect();
+        let progress = Progress::default();
+        Batch::default().run(&files, false, &progress);
+        let lines = progress.lines();
+        assert_eq!(lines.len(), files.len());
+        for (line, file) in lines.iter().zip(&files) {
+            assert!(line.contains(&*file.display().to_string()), "{line} and not {}", file.display());
+        }
+    }
+
+    #[test]
     fn patterns() {
         let path = Path::new("album").join("sea side.jpg");
         let sep = std::path::MAIN_SEPARATOR;
@@ -816,7 +840,7 @@ mod tests {
         let progress = Progress::default();
         batch.run(&files, true, &progress);
         assert!(files.iter().all(|file| file.exists()) && at("pages.jpg").exists() && at("film.jpg").exists());
-        let report = progress.report.lock().unwrap().join("\n");
+        let report = progress.lines().join("\n");
         assert!(
             progress.failed.load(Relaxed) == 2
                 && report.contains("Only page 1 of 3 is saved")
@@ -827,7 +851,7 @@ mod tests {
         batch.delete_originals = false;
         let progress = Progress::default();
         batch.run(&files[..1], true, &progress);
-        let report = progress.report.lock().unwrap().join("\n");
+        let report = progress.lines().join("\n");
         assert!(progress.failed.load(Relaxed) == 0 && report.contains("Only page 1 of 3 is saved"), "{report}");
         // an animation under the name of a format without one here would be replaced by its first frame
         std::fs::rename(at("film.gif"), at("film.webp")).unwrap();
