@@ -2001,7 +2001,7 @@ pub mod tests {
             // the same proportion as a picture with 536 megapixels has to the real limit
             let doc = read(canvas);
             assert_eq!((doc.frames.len(), doc.cut_off), (1, true), "{name}");
-            // five would fit, but not with what the decoder needs for the next one
+            // for the next one the decoder may need no more than there is beside those that are kept
             let doc = read(canvas * 5 / 2);
             assert_eq!((doc.frames.len(), doc.cut_off), (2, true), "{name}");
         }
@@ -2009,7 +2009,8 @@ pub mod tests {
         assert_eq!(error, Some(format!("{TOO_LARGE} (Memory limit exceeded)")));
         // what people have still opens: 20 seconds in 4K, of which half has been read
         assert!(check_next_frame(LIMIT / 2, 3840 * 2160 * 4 * 4, LIMIT).is_ok());
-        assert!(check_next_frame(LIMIT, 4 * LIMIT, LIMIT).is_err());
+        // each of them would fit without the other
+        assert!(check_next_frame(LIMIT, LIMIT / 2 * 3, LIMIT).is_err());
     }
 
     #[test]
@@ -2156,6 +2157,60 @@ pub mod tests {
         assert!((1..100).contains(&exif_entries(&raw).len()));
     }
 
+    /// Makes a JPEG claim to be a square of this size.
+    fn claim_side(data: &mut [u8], side: u16) {
+        let frame = data.windows(2).position(|mark| matches!(mark, [0xff, 0xc0 | 0xc2])).unwrap();
+        data[frame + 5..frame + 9].copy_from_slice(&[side.to_be_bytes(); 2].concat());
+    }
+
+    #[test]
+    fn a_small_jpg_for_the_overview_has_the_same_limits() {
+        let small = |several_scans, claimed| {
+            let mut data = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut data, 80);
+            encoder.set_optimized_huffman_tables(several_scans);
+            encoder.encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
+            claim_side(&mut data, claimed);
+            small_jpeg(&data, Path::new("x.jpg"), 64, true).map(|small| small.1)
+        };
+        assert_eq!([small(false, 1000), small(true, 1000)], [Some((1000, 1000)); 2]);
+        assert_eq!(small(false, 30_000), None, "too many pixels");
+        assert_eq!(small(true, 20_000), None, "too much that the library keeps until the last scan");
+    }
+
+    #[test]
+    fn a_preview_inside_a_photo_cannot_ask_for_much_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.jpg");
+        let picture = |side| [(Arc::new(sample(side, side)), 0)];
+        let look = |claimed| {
+            let mut preview = encode(&picture(64), "jpg", &SaveOptions::default(), None).unwrap();
+            claim_side(&mut preview, claimed);
+            // no entries in the first table, place and length of the preview in the second
+            let mut exif = b"II*\0\x08\0\0\0\0\0\x0e\0\0\0\x02\0".to_vec();
+            for (tag, value) in [(0x201_u16, 44), (0x202, preview.len() as u32)] {
+                exif.extend([&tag.to_le_bytes()[..], &[4, 0, 1, 0, 0, 0], &value.to_le_bytes()].concat());
+            }
+            exif.extend([&[0; 4][..], &preview].concat());
+            let mut photo = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut photo, 80);
+            encoder.add_exif_metadata(&exif).unwrap();
+            encoder.encode(&[90; 80 * 80 * 3], 80, 80, jpeg_encoder::ColorType::Rgb).unwrap();
+            std::fs::write(&path, photo).unwrap();
+            exif_thumbnail(&path, 64, true).map(|small| (small.0.dimensions(), small.1))
+        };
+        assert_eq!(look(64), Some(((64, 64), (80, 80))));
+        // 75 megabytes
+        assert_eq!(look(5000), None);
+    }
+
+    #[test]
+    fn a_png_may_take_more_when_the_file_is_longer() {
+        // its texts are kept packed, so a long file with many of them still opens
+        let most = |length| png_limits(&mut Cursor::new(vec![0; length])).unwrap().max_alloc;
+        assert_eq!((most(0), most(1000)), (Some(SIDE_DATA), Some(SIDE_DATA + 3000)));
+    }
+
     #[test]
     fn a_progressive_jpeg_counts_what_it_keeps() {
         let _language = crate::tests::LANGUAGE.lock();
@@ -2164,8 +2219,7 @@ pub mod tests {
             let mut encoder = jpeg_encoder::Encoder::new(&mut data, 80);
             encoder.set_progressive(progressive);
             encoder.encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
-            let frame = data.windows(2).position(|mark| matches!(mark, [0xff, 0xc0 | 0xc2])).unwrap();
-            data[frame + 5..frame + 9].copy_from_slice(&[side.to_be_bytes(); 2].concat());
+            claim_side(&mut data, side);
             data
         };
         let error = decode(&with_size(true, 23_168), Path::new("x.jpg"), 0, true).err();
@@ -2276,8 +2330,10 @@ pub mod tests {
         });
         let soon = std::time::Duration::from_millis(100);
         assert!(rx.recv_timeout(soon).is_err());
-        // small ones go on meanwhile
-        drop(Turn::wait(b"nothing", Path::new("x")));
+        // small ones go on meanwhile, unless there is only one at a time
+        if rayon::current_num_threads() > 1 {
+            drop(Turn::wait(b"nothing", Path::new("x")));
+        }
         drop(other);
         rx.recv_timeout(100 * soon).unwrap();
     }
