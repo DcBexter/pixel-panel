@@ -1,3 +1,76 @@
+## Neu in 0.19.0
+
+- **Lange Animationen als GIF speichern** braucht viel weniger Speicher. Reicht er trotzdem nicht, kommt eine verständliche Meldung, statt dass das Programm abstürzt.
+- **Plugins umziehen:** Das Programm lädt Plugins nur noch aus dem Ordner `Plugins`. Liegt bei dir eine Plugin-Datei direkt neben `Pixel-Panel.exe`, verschiebe sie in den Ordner `Plugins` daneben, sonst fehlt das Plugin nach dem Update. Die Plugins aus dem Setup liegen schon richtig.
+- **Alle als einzelne Dateien speichern** ersetzt keine Dateien mehr, die es schon gibt.
+- **Große PDF-Dateien** öffnen und blättern schneller und brauchen weniger Speicher.
+- **TIFF:** Dateien mit vielen Seiten sind mehrfach so schnell gespeichert. Auch sehr viele Seiten füllen dabei nicht mehr den Speicher, egal ob du sie umwandelst oder nur eine Seite änderst.
+- **Riesige Bilder und Animationen:** Reicht der Speicher nicht, kommt jetzt in den meisten Fällen eine verständliche Meldung. Von einer zu langen Animation siehst du den Anfang, ein übergroßes Farbprofil lässt das Programm weg.
+- **Klare Meldungen:** Beim Umwandeln, beim Verbinden zu einer TIFF-Datei und auf der Kommandozeile steht da, was mit welcher Datei nicht stimmt.
+- **Ordner ohne Leserecht** sehen nicht mehr leer aus: Übersicht, Suche und Kommandozeile nennen den Grund, ebenso die Dateilisten in den Dialogen.
+- **Kleine Fenster:** Die Dialoge passen in jeder Sprache auch in ein sehr kleines Programmfenster, und in einem schmalen bleiben alle Menüs erreichbar.
+- **Verständlichere Dialoge:** Auf den Knöpfen steht, was sie tun, zum Beispiel „Erstellen“ statt „OK“. Die Suche sagt „Nichts gefunden“, und unter „Plugins“ steht, in welchen Ordner sie gehören. „Alle Tasten zurücksetzen“ fragt vorher nach, und die Eingabetaste bricht es ab.
+- **Lesen mit der Tastatur:** Durch die Hex-Ansicht und den Bericht nach dem Umwandeln kommst du mit Bild auf, Bild ab und den Pfeiltasten. Der Bericht steht in der Reihenfolge der Dateien.
+- **Schneller** sind das Sortieren nach Aufnahmedatum und der Effekt „Regentropfen“ bei großer Stärke. Eine eigene Liste, etwa aus der Suche, hält beim Sortieren das Fenster nicht mehr an.
+- **Speichern ohne Umweg:** Bilder mit den Endungen jpe, jfif, dib und pnm speicherst du jetzt direkt.
+- **Eingefügte Dateiadressen** mit Leerzeichen oder Umlauten öffnen die Datei.
+- **Dateigrößen und Megapixel** haben das Dezimalzeichen der Sprache, auch im Vollbild.
+- **Kommandozeile:** `/noexif` speichert ohne Kameradaten, also auch ohne den Ort der Aufnahme. `/info` kommt auch mit vielen großen Dateien zurecht. Animationen mit beschädigten Bilddaten zeigt es an und endet mit 0; war schon das erste Bild beschädigt, kamen bisher ein Fehler und 1. Falsche Optionen werden in der Sprache des Programms gemeldet, und ein Ordner ohne Leserecht führt zu einem Fehlercode. Eine unbekannte Option mit einem Strich, etwa `-x`, gilt nicht mehr als Dateiname, sondern als Fehler. Lässt sich die Liste von `/info` nicht schreiben, endet das Programm mit 2.
+- **Setup für alle Benutzer (Windows):** Es fragt nicht mehr nach dem Ordner, das Programm kommt immer in den Programmordner von Windows. Bestehende Installationen bleiben, wo sie sind. Wer nur für das eigene Konto installiert, wählt den Ordner weiter selbst.
+- **Updates:** Suchen und Laden enden sofort mit „Abbrechen“ oder Esc. In kleinen Fenstern bleiben alle Knöpfe sichtbar, nur der Text rollt.
+- **Alles sortieren:** Bei Ordnern, Dateien, Dateitypen und Duplikaten sortiert jetzt jede Spalte. Im Terminal wechselt die Taste t die Spalte, und ein großes T dreht die Reihenfolge um.
+- **Esc bricht ab:** Einlesen, Vergleichen und Löschen enden damit wie mit dem Knopf „Abbrechen“.
+- **Duplikate sicherer löschen:** Kurz vor dem Löschen sieht das Programm nach, ob die Datei, die bleiben soll, noch da und unverändert ist. Sonst bleiben auch die anderen.
+- **Duplikate suchen:** Das braucht weniger Speicher, und das Fenster stockt nicht mehr, wenn ein Ordner neu eingelesen wurde.
+- **Bildschirmleser und Tastatur:** Fenster, Fortschritt und Spaltenköpfe haben einen Namen, Ergebnisse werden angesagt. Ein Rahmen oder eine farbige Linie zeigt, welcher Spaltenkopf oder welche Trennlinie gerade gewählt ist. Auf farbigen Knöpfen ist der Rahmen deutlicher.
+- **Schmale Terminals:** Namen von Laufwerken und Ordnern bleiben lesbar, Meldungen enden nicht mehr mitten im Wort.
+- **Cloud-Dateien und Verknüpfungen (Windows):** Das Programm erkennt sie jetzt auch dann immer, wenn es mit Administratorrechten ein ganzes Laufwerk einliest.
+- **Kein endloses Warten:** Geht im Hintergrund etwas schief, sagt die Ansicht das und bleibt bedienbar.
+- **Ungewöhnliche Namen:** Zeilenumbrüche und unsichtbare Zeichen für die Schreibrichtung erscheinen im Fenster als Ersatzzeichen.
+- **Pakete installieren (Linux):** Wer die Frage nach dem Passwort schließt, bekommt keine Fehlermeldung mehr.
+- **Einstellungen:** Sind sie ein Link auf eine Datei, die gerade fehlt, bleibt der Link beim Speichern erhalten.
+- **Bildschirmleser:** Bei Kästchen, Knöpfen und Auswahlpunkten neben einer Beschriftung wird jetzt beides vorgelesen, die Beschriftung und der eigene Text. Ein Knopf, der ein Tastenkürzel zeigt, nennt also auch das Kürzel.
+
+## New in 0.19.0
+
+- **Saving long animations as GIF** needs much less memory. If there still is not enough, you get a clear message instead of a crash.
+- **Move your plugins:** The program now loads plugins only from the `Plugins` folder. If you have a plugin file right beside `Pixel-Panel.exe`, move it into the `Plugins` folder next to it, or the plugin will be missing after the update. The plugins from the setup are in the right place already.
+- **Save all as single files** no longer replaces files that are already there.
+- **Large PDF files** open and turn pages faster and need less memory.
+- **TIFF:** Files with many pages are saved several times as fast. Even very many pages no longer fill the memory, whether you convert them or change just one page.
+- **Huge pictures and animations:** When there is not enough memory, you now get a clear message in most cases. Of an animation that is too long you see the beginning, and an oversized colour profile is left out.
+- **Clear messages:** When converting, when joining into a TIFF file and on the command line you see what is wrong with which file.
+- **Folders you may not read** no longer look empty: The overview, the search and the command line say why, and so do the lists of files in the dialogs.
+- **Small windows:** The dialogs fit into a very small program window in every language, and in a narrow one every menu stays in reach.
+- **Clearer dialogs:** Buttons say what they do, for example “Create” instead of “OK”. The search says “Nothing found”, and “Plugins” shows which folder they belong in. “Reset all keys” asks first, and Enter cancels it.
+- **Reading with the keyboard:** Page Up, Page Down and the arrow keys lead through the hex view and the report after converting. The report follows the order of the files.
+- **Faster** are sorting by date taken and the effect “Rain drops” at high strength. Sorting a list of your own, such as one from the search, no longer freezes the window.
+- **Saving directly:** Pictures with the endings jpe, jfif, dib and pnm can now be saved without another name.
+- **Pasted file addresses** with spaces or accented letters open the file.
+- **File sizes and megapixels** use the decimal sign of the language, in full screen too.
+- **Command line:** `/noexif` saves without the camera information, so also without the place where a photo was taken. `/info` copes with many large files too. It lists animations with damaged picture data and ends with 0; until now, damage in the first picture led to an error and 1. Wrong options are reported in the language of the program, and a folder that cannot be read leads to an error code. An unknown option with one dash, such as `-x`, is no longer taken for a file name but is an error. If the list of `/info` cannot be written, the program ends with 2.
+- **Setup for all users (Windows):** It no longer asks for the folder, the program always goes into the program folder of Windows. Existing installations stay where they are. If you install only for your own account, you still choose the folder.
+- **Updates:** Searching and downloading stop at once with “Cancel” or Esc. In small windows all buttons stay visible, only the text scrolls.
+- **Sort everything:** For folders, files, file types and duplicates every column can now be sorted. In the terminal the key t changes the column, and a capital T reverses the order.
+- **Esc cancels:** It stops reading, comparing and deleting, just like the “Cancel” button.
+- **Delete duplicates more safely:** Right before deleting, the program checks that the file you keep is still there and unchanged. If not, the others stay as well.
+- **Look for duplicates:** This needs less memory, and the window no longer stalls after a folder was read again.
+- **Screen readers and keyboard:** Windows, progress and column titles have a name, results are announced. A frame or a coloured line shows which column title or dividing line is chosen at the moment. On coloured buttons the frame is easier to see.
+- **Narrow terminals:** Names of drives and folders stay readable, messages no longer end in the middle of a word.
+- **Cloud files and links (Windows):** The program now always recognises them, also when it reads a whole drive with administrator rights.
+- **No endless waiting:** If something goes wrong in the background, the view says so and still reacts.
+- **Unusual names:** Line breaks and invisible characters for the writing direction appear as a substitute character in the window.
+- **Installing packages (Linux):** Closing the question for the password no longer leads to an error message.
+- **Settings:** If they are a link to a file that is missing at the moment, the link is kept when saving.
+- **Screen readers:** For checkboxes, buttons and options beside a label, both are now read aloud: the label and their own text. So a button that shows a shortcut also says which one it is.
+
+## Für Entwickler
+
+- `cargo run --release` lädt Plugins nur aus `target/release/Plugins`, siehe `plugins/README.md`. Entwicklungs-Builds finden sie weiter neben dem Programm.
+- Jeder `unsafe`-Block braucht einen Kommentar `SAFETY`, Clippy prüft das (`undocumented_unsafe_blocks`).
+- `SECURITY.md` beschreibt, wie man eine Datei eines Release mit der GitHub CLI prüft.
+- rust-bausteine v0.5.0.
+
 ## Neu in 0.18.2
 
 - **Vorlesen unter Linux:** Fehlerhafte Nachrichten anderer Programme trennen nicht mehr die Verbindung zum Bildschirmvorleser und belegen nicht mehr übermäßig viel Speicher.
