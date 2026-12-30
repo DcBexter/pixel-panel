@@ -1,6 +1,7 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{mark, tf, tr};
 use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
+use crate::worker::lock;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::error::{LimitError, LimitErrorKind};
 use image::metadata::Orientation;
@@ -1294,7 +1295,7 @@ impl Turn {
         let pixels = size.map_or(0, |size| u64::from(size.0) * u64::from(size.1));
         let most = |free| crate::batch::pictures_at_once(free, pixels, rayon::current_num_threads());
         let too_many = |others: &mut usize| crate::sys::free_memory().is_some_and(|free| *others >= most(free));
-        let others = TURNS.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let others = lock(&TURNS.0);
         *TURNS.1.wait_while(others, too_many).unwrap_or_else(PoisonError::into_inner) += 1;
         Self
     }
@@ -1302,7 +1303,7 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *TURNS.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        *lock(&TURNS.0) -= 1;
         TURNS.1.notify_all();
     }
 }
