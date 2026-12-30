@@ -713,17 +713,8 @@ impl Args {
 
     fn extract_to(&self, dir: &Path, end: &str, doc: &img::Doc, job: &Job) -> Result<(), String> {
         create_folder(dir)?;
-        let stem = doc.path.file_stem().unwrap_or_default().to_string_lossy();
-        // the changes are made already to what is in `doc`, but not to pages that are still to be read
-        let ops = if doc.pages > 1 { &self.ops[..] } else { &[] };
-        let write = |page, img, millis| {
-            let to = dir.join(format!("{stem}_{:03}.{end}", page + 1));
-            job.claim(&to, &doc.path)?;
-            let mut frames = vec![(img, millis)];
-            batch::apply_ops(&mut frames, ops)?;
-            img::save_and_wait(&frames, &to, &self.save_options, None, false)
-        };
-        img::map_pages(doc, job.rotate, write).map(|_| ())
+        let place = |to: PathBuf| job.claim(&to, &doc.path).map(|()| to);
+        batch::extract_pages(doc, dir, end, &self.save_options, &self.ops, job.rotate, place)
     }
 }
 

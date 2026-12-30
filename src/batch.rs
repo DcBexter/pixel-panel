@@ -544,6 +544,11 @@ fn numbered(plain: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(plain.to_path_buf()).chain((2..).map(with_number))
 }
 
+/// The name itself, or the first with a number behind it that nothing has yet.
+pub fn free_place(plain: &Path) -> Option<PathBuf> {
+    numbered(plain).find(|name| !name_exists(name))
+}
+
 /// What a pattern can tell about the picture itself, from the beginning of the file when that is enough.
 fn size_and_bpp(file: &Path, rotate: bool) -> Result<((u32, u32), u32), String> {
     if let Some(header) = img::read_header(file, rotate) {
@@ -585,7 +590,7 @@ fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
         return Err(error);
     }
     // back from where it stepped aside, or beside its old name when another file has that by now
-    let back = numbered(file).find(|name| !name_exists(name)).filter(|name| std::fs::rename(now, name).is_ok());
+    let back = free_place(file).filter(|name| std::fs::rename(now, name).is_ok());
     match back.as_deref().unwrap_or(now) {
         place if place == file => Err(error),
         place => Err(format!("{error} ({})", place.display())),
@@ -606,6 +611,29 @@ pub fn save_from(
         return Err(format!("{} ({missing})", tf("There is already a file with the name {}.", &[&to.display()])));
     }
     img::save_and_wait(frames, to, options, doc.exif.as_deref(), only).map(|()| missing)
+}
+
+/// Saves each page or frame of `doc` as a picture of its own: name_001.png, name_002.png … `place` makes the place of
+/// one into the one it really gets. Only a few pages are in the memory at a time.
+pub fn extract_pages(
+    doc: &Doc,
+    folder: &Path,
+    ending: &str,
+    options: &SaveOptions,
+    ops: &[Op],
+    rotate: bool,
+    place: impl Fn(PathBuf) -> Result<PathBuf, String> + Sync,
+) -> Result<(), String> {
+    let stem = file_stem(&doc.path);
+    // the changes are made already to what is in `doc`, but not to pages that are still to be read
+    let ops = if doc.pages > 1 { ops } else { &[] };
+    let write = |page, img, millis| {
+        let to = place(folder.join(format!("{stem}_{:03}.{ending}", page + 1)))?;
+        let mut frames = vec![(img, millis)];
+        apply_ops(&mut frames, ops)?;
+        img::save_and_wait(&frames, &to, options, None, false)
+    };
+    img::map_pages(doc, rotate, write).map(|_| ())
 }
 
 /// Makes the changes to every frame.

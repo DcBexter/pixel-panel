@@ -1234,6 +1234,27 @@ fn an_animation_is_not_saved_over_as_one_picture() {
 }
 
 #[test]
+fn pages_saved_as_single_files_replace_nothing() {
+    let mut rig = Rig::new(0);
+    let pages: Vec<_> = (1..4).map(|side| (Arc::new(RgbaImage::new(side * 10, 20)), 100)).collect();
+    let folder = rig.dir.path().to_path_buf();
+    for (name, stem) in [("scan.tif", "scan"), ("film.gif", "film")] {
+        let path = rig.file(name);
+        img::save(&pages, &path, &Default::default(), None).unwrap();
+        std::fs::write(rig.file(&format!("{stem}_002.png")), "mine").unwrap();
+        rig.h.step();
+        rig.app().open(&path);
+        rig.wait(|app| app.path() == Some(&path));
+        rig.app().extract_pages_to(folder.clone());
+        rig.wait(|app| app.job.is_none());
+        assert!(rig.app().message.is_none());
+        assert_eq!(std::fs::read(rig.file(&format!("{stem}_002.png"))).unwrap(), b"mine");
+        let width = |end: &str| image::image_dimensions(rig.file(&format!("{stem}_{end}.png"))).unwrap().0;
+        assert_eq!(["001", "002 (2)", "003"].map(width), if stem == "scan" { [10, 20, 30] } else { [30; 3] });
+    }
+}
+
+#[test]
 fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();

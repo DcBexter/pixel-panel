@@ -1717,24 +1717,22 @@ impl App {
 
     /// Saves every page of the file, one PNG each, into a folder asked for.
     fn extract_pages(&mut self) {
-        if let (Some(doc), Some(dir)) = (self.doc.clone(), rfd::FileDialog::new().pick_folder()) {
-            let (frames, rotate) = (self.frames.clone(), self.conf.rotate_exif);
-            self.run_in_background(tr("Saving …"), move || {
-                let name = doc.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let all = if frames.len() > 1 { Ok(frames) } else { img::all_pages(&doc, rotate) };
-                let result = all.and_then(|all| {
-                    all.into_iter().enumerate().try_for_each(|(index, frame)| {
-                        img::save(
-                            &[frame],
-                            &dir.join(format!("{name}_{:03}.png", index + 1)),
-                            &Default::default(),
-                            None,
-                        )
-                    })
-                });
-                Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
-            });
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            self.extract_pages_to(folder);
         }
+    }
+
+    fn extract_pages_to(&mut self, folder: PathBuf) {
+        let Some(doc) = &self.doc else { return };
+        // the frames of an animation as they are now; pages are read from the file
+        let doc = img::Doc { frames: self.frames.clone(), ..(**doc).clone() };
+        let rotate = self.conf.rotate_exif;
+        self.run_in_background(tr("Saving …"), move || {
+            // what is there already stays, as in the batch
+            let place = |to: PathBuf| Ok(batch::free_place(&to).unwrap_or(to));
+            let result = batch::extract_pages(&doc, &folder, "png", &Default::default(), &[], rotate, place);
+            Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
+        });
     }
 
     fn open_hex(&mut self) {
