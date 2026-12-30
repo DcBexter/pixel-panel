@@ -424,12 +424,15 @@ fn list_viewable(dir: &Path, key: Sort, down: bool) -> Listing {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
 }
 
+/// The name of the threads for that.
+const BESIDE_THE_WINDOW: &str = "beside the window";
+
 /// Long work split for several threads gets some of its own here: loading and drawing wait for those of rayon, and this
 /// would keep them.
 fn beside_the_window<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     static THREADS: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
         let count = (rayon::current_num_threads() / 4).max(1);
-        rayon::ThreadPoolBuilder::new().num_threads(count).build().ok()
+        rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|_| BESIDE_THE_WINDOW.into()).build().ok()
     });
     match &*THREADS {
         Some(threads) => threads.install(work),
@@ -493,17 +496,23 @@ fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool)
     // by name first, which also puts files in order that have the same date or size
     sort(&mut list, Sort::Name, key == Sort::Name && down);
     if key != Sort::Name {
-        sort_with(&mut list, key, down, |path| known.remove(path));
+        sort_with(&mut list, key, down, |path| known.remove(path), img::date_taken);
     }
     Ok(list)
 }
 
 fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
-    sort_with(list, key, down, |path| std::fs::metadata(path).ok());
+    sort_with(list, key, down, |path| std::fs::metadata(path).ok(), img::date_taken);
 }
 
-/// `meta` is asked once for each file.
-fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>) {
+/// `meta` and `taken` are asked once for each file.
+fn sort_with(
+    list: &mut [PathBuf],
+    key: Sort,
+    down: bool,
+    mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>,
+    taken: impl Fn(&Path) -> Option<String> + Sync,
+) {
     let name = |path: &Path| NaturalName(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     match key {
         Sort::Off => return,
@@ -511,7 +520,7 @@ fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&
         Sort::Date => list.sort_by_cached_key(|path| meta(path).and_then(|metadata| metadata.modified().ok())),
         Sort::Size => list.sort_by_cached_key(|path| meta(path).map(|metadata| metadata.len())),
         // each file has to be opened
-        Sort::Taken => beside_the_window(|| list.par_sort_by_cached_key(|path| img::date_taken(path))),
+        Sort::Taken => beside_the_window(|| list.par_sort_by_cached_key(|path| taken(path))),
         Sort::Ending => list.sort_by_cached_key(|path| (img::ending(path), name(path))),
     }
     if down {
