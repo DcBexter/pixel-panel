@@ -12,6 +12,12 @@ default-run = "pixel-panel"
 members = ["plugins/svg", "plugins/effects"]
 default-members = [".", "plugins/svg", "plugins/effects"]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 ab_glyph = "0.2"
 color_quant = "2"
@@ -23,6 +29,7 @@ flate2 = { version = "1", features = ["zlib-rs"] }
 gif = "0.14"
 hayro = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["rayon", "bmp", "dds", "exr", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
+image-webp = "0.2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 kamadak-exif = "0.6"
@@ -37,6 +44,8 @@ serde_json = "1"
 tempfile = "3"
 tiff = "0.11"
 trash = "5"
+# comes with tiff anyway, which gives it 16 MB for each strip of a picture
+weezl = "0.1"
 zune-jpeg = "0.5.19"
 
 [target.'cfg(windows)'.dependencies]

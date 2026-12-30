@@ -1,12 +1,16 @@
 //! Many files at once: converting and renaming, and the patterns for names and texts.
+use crate::caught;
 use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
-use crate::ops::{Colors, Effect, Op, Resize, Text};
+use crate::ops::{Colors, Effect, Op, Rect, Resize, Text};
+use crate::worker::lock;
 use jiff::ZonedDateTime;
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -44,7 +48,18 @@ fn format_date(time: Option<SystemTime>, format: &str) -> String {
     }
 }
 
+/// The size of a file for people.
 pub fn file_size(bytes: u64) -> String {
+    in_language(&plain_size(bytes))
+}
+
+/// A text with the decimal sign of the language in its numbers.
+pub fn in_language(numbers: &str) -> String {
+    numbers.replace('.', tr("."))
+}
+
+/// The same in every language, because it can be part of a file name.
+fn plain_size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
@@ -53,7 +68,17 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 /// Fills in `*`, `###`, `$N`, `$F`, `$D`, `$W`, `$H`, `$B`, `$S`, `$X`, `$T(format)`, `$U(format)` and `$E36867`.
+/// What comes out can be a file name.
 pub fn fill_pattern(pattern: &str, facts: &FileFacts) -> String {
+    fill(pattern, facts, plain_size)
+}
+
+/// The same as a text for people.
+pub fn fill_text(pattern: &str, facts: &FileFacts) -> String {
+    fill(pattern, facts, file_size)
+}
+
+fn fill(pattern: &str, facts: &FileFacts, size_text: fn(u64) -> String) -> String {
     let mut out = String::new();
     let mut rest = pattern;
     while let Some(character) = rest.chars().next() {
@@ -71,7 +96,7 @@ pub fn fill_pattern(pattern: &str, facts: &FileFacts) -> String {
                     break;
                 };
                 rest = &rest[letter.len_utf8()..];
-                out += &pattern_field(letter, &mut rest, facts);
+                out += &pattern_field(letter, &mut rest, facts, size_text);
             }
             character => out.push(character),
         }
@@ -84,7 +109,7 @@ fn file_stem(path: &Path) -> String {
 }
 
 /// What `$` and this letter stand for. Takes from `rest` what belongs to it.
-fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
+fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts, size_text: fn(u64) -> String) -> String {
     const USUAL: &str = "%Y-%m-%d %H:%M:%S";
     match letter {
         'N' => file_stem(facts.path),
@@ -101,7 +126,7 @@ fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
         'B' => facts.bpp.to_string(),
         'S' => {
             let bytes = facts.doc.map(|doc| doc.bytes).or_else(|| Some(std::fs::metadata(facts.path).ok()?.len()));
-            file_size(bytes.unwrap_or(0))
+            size_text(bytes.unwrap_or(0))
         }
         'X' => format!("{}/{}", facts.index + 1, facts.count),
         'T' => {
@@ -297,23 +322,59 @@ pub struct Progress {
     pub done: AtomicUsize,
     pub stop: AtomicBool,
     pub failed: AtomicUsize,
-    pub report: Mutex<Vec<String>>,
+    /// the place of a file in the list and what became of it, as they get done
+    pub report: Mutex<Vec<(usize, String)>>,
 }
 
-/// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
-/// the memory nobody uses, of which half may be taken.
-fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
-    (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
+impl Progress {
+    /// Takes the report, in the order of the files.
+    pub fn lines(&self) -> Vec<String> {
+        let mut report = std::mem::take(&mut *lock(&self.report));
+        report.sort_by_key(|line| line.0);
+        report.into_iter().map(|line| line.1).collect()
+    }
 }
 
-/// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
-/// are cores would not fit into the memory.
-pub fn group_size(files: &[PathBuf]) -> usize {
-    let pixels = |file: &PathBuf| img::size_in_file(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
-    let largest = files.par_iter().map(pixels).max().unwrap_or(0);
+/// The files in groups, each of which is worked on at once before the next one follows. All are in a single one, unless
+/// as many as there are cores would not fit into the memory. Without `ops` they are only read.
+pub fn groups(files: &[PathBuf], ops: Option<&[Op]>) -> Vec<Range<usize>> {
+    // a file at which the program fails is told when its turn comes
+    let need = |file: &PathBuf| caught(|| img::memory_to_work(file, ops)).ok().flatten().unwrap_or(0);
+    // one alone waits for no others
+    let needs: Vec<_> = if files.len() < 2 { vec![0; files.len()] } else { files.par_iter().map(need).collect() };
     let threads = rayon::current_num_threads();
-    let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));
-    if at_once < threads { at_once } else { files.len().max(1) }
+    let mut largest = needs.clone();
+    largest.sort_unstable_by(|a, b| b.cmp(a));
+    let all = largest.iter().take(threads).fold(0, |sum: u64, need| sum.saturating_add(*need));
+    let mut room = crate::sys::free_memory().map_or(all, |free| all.min(free / 2));
+    // the system may give this process less than is free
+    while !img::can_be_had(room) {
+        room /= 2;
+    }
+    groups_within(room, &needs, threads)
+}
+
+/// `room`: what may be taken by those that are worked on at the same time, no more than there are threads.
+fn groups_within(room: u64, needs: &[u64], threads: usize) -> Vec<Range<usize>> {
+    let (mut groups, mut start) = (Vec::new(), 0);
+    // the largest of the group, the smallest of them on top
+    let (mut largest, mut sum) = (BinaryHeap::new(), 0_u64);
+    for (place, &need) in needs.iter().enumerate() {
+        let beside =
+            if largest.len() < threads { 0 } else { largest.peek().map_or(0, |smallest: &Reverse<u64>| smallest.0) };
+        if place > start && sum.saturating_add(need.saturating_sub(beside)) > room {
+            groups.push(start..place);
+            (start, sum) = (place, 0);
+            largest.clear();
+        }
+        largest.push(Reverse(need));
+        sum = sum.saturating_add(need);
+        if largest.len() > threads {
+            sum -= largest.pop().map_or(0, |smallest| smallest.0);
+        }
+    }
+    groups.push(start..needs.len());
+    groups
 }
 
 /// What stays the same for all files of one run.
@@ -335,6 +396,16 @@ fn same_file(path: &Path) -> PathBuf {
 /// The file under its name and, where a link leads to another one, that one too: writing to the link changes both.
 pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(same_file(path)).chain(std::fs::canonicalize(path).ok().map(|real| same_file(&real)))
+}
+
+/// Reads a picture. What goes wrong is told in the words of the window, with those of the library behind them.
+pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
+    caught(|| img::load(path, page, rotate))?.map_err(|error| img::in_plain_words(path, &error))
+}
+
+/// The same for the first frame of an animation only.
+pub fn load_first(path: &Path, rotate: bool) -> Result<Doc, String> {
+    caught(|| img::load_first(path, rotate))?.map_err(|error| img::in_plain_words(path, &error))
 }
 
 /// The error with the file it is about, which some name themselves.
@@ -399,6 +470,7 @@ impl Batch {
             files.par_iter().flat_map_iter(|file| same_files(file)).collect()
         };
         let run = Run { ops: self.changes.ops(), rotate, count: files.len(), sources, used_names: Mutex::default() };
+        let places: HashMap<_, _> = files.iter().enumerate().map(|(place, file)| (file.as_path(), place)).collect();
         let tell = |file: &Path, result: Result<String, String>| {
             let line = match result {
                 Ok(to) => format!("{} {} {}", file.display(), rust_bausteine::look::icon::ARROW_RIGHT, to),
@@ -407,17 +479,18 @@ impl Batch {
                     format!("{} {}", tr("Error:"), with_name(file, &error))
                 }
             };
-            progress.report.lock().unwrap().push(line);
+            lock(&progress.report).push((places[file], line));
             progress.done.fetch_add(1, Relaxed);
         };
         if self.mode == Mode::Rename {
             return self.rename_all(files, &run, progress, tell);
         }
-        let size = group_size(files);
-        for (group, some) in files.chunks(size).enumerate() {
-            some.par_iter().enumerate().with_max_len(1).for_each(|(place, file)| {
+        for group in groups(files, Some(&run.ops)) {
+            group.into_par_iter().with_max_len(1).for_each(|place| {
                 if !progress.stop.load(Relaxed) {
-                    tell(file, self.convert_file(file, group * size + place, &run));
+                    let file = &files[place];
+                    // a mistake of the program at one file does not keep the others from their turn
+                    tell(file, caught(|| self.convert_file(file, place, &run)).flatten());
                 }
             });
         }
@@ -470,7 +543,7 @@ impl Batch {
         // one after the other, or numbers could be given out in the wrong order
         let one = |(index, file): (usize, &PathBuf)| {
             progress.done.store(index, Relaxed);
-            (!progress.stop.load(Relaxed)).then(|| new_name(index, file))
+            (!progress.stop.load(Relaxed)).then(|| caught(|| new_name(index, file)).flatten())
         };
         files.iter().enumerate().map(one).collect()
     }
@@ -478,7 +551,7 @@ impl Batch {
     /// The name itself, or with a number behind it when a file or another picture of this run has it.
     fn free_name(&self, file: &Path, plain: PathBuf, run: &Run) -> PathBuf {
         let own: Vec<_> = same_files(file).collect();
-        let mut taken = run.used_names.lock().unwrap();
+        let mut taken = lock(&run.used_names);
         let mut is_free = |to: &PathBuf| {
             let (exists, ids): (_, Vec<_>) = (name_exists(to), same_files(to).collect());
             let free = if self.mode == Mode::Rename {
@@ -500,15 +573,14 @@ impl Batch {
 
     /// Returns where the picture is now, and what is missing in it.
     fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<String, String> {
-        let mut picture = img::load(file, 0, run.rotate)?;
-        apply_ops(&mut picture.frames, &run.ops)?;
+        let mut picture = load(file, 0, run.rotate)?;
+        apply_ops(&mut picture.frames, &run.ops, None)?;
         let size = picture.frames[0].0.dimensions();
         let to = self.free_name(file, self.target(file, Some(&picture), size, index, run.count), run);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let frames = frames_for(&to, &picture, &run.ops, run.rotate)?;
-        let missing = save_from(&picture, &frames, &to, &self.save, self.delete_originals)?;
+        let missing = save_from(&picture, Some((&run.ops, run.rotate)), &to, &self.save, self.delete_originals)?;
         if let Some(time) = picture.modified.filter(|_| self.keep_date) {
             img::set_date(&to, time);
         }
@@ -531,12 +603,17 @@ fn numbered(plain: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(plain.to_path_buf()).chain((2..).map(with_number))
 }
 
+/// The name itself, or the first with a number behind it that nothing has yet.
+pub fn free_place(plain: &Path) -> Option<PathBuf> {
+    numbered(plain).find(|name| !name_exists(name))
+}
+
 /// What a pattern can tell about the picture itself, from the beginning of the file when that is enough.
 fn size_and_bpp(file: &Path, rotate: bool) -> Result<((u32, u32), u32), String> {
     if let Some(header) = img::read_header(file, rotate) {
         return Ok((header.size, header.bpp));
     }
-    let picture = img::load(file, 0, rotate)?;
+    let picture = load(file, 0, rotate)?;
     Ok((picture.frames[0].0.dimensions(), picture.bpp))
 }
 
@@ -572,49 +649,114 @@ fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
         return Err(error);
     }
     // back from where it stepped aside, or beside its old name when another file has that by now
-    let back = numbered(file).find(|name| !name_exists(name)).filter(|name| std::fs::rename(now, name).is_ok());
+    let back = free_place(file).filter(|name| std::fs::rename(now, name).is_ok());
     match back.as_deref().unwrap_or(now) {
         place if place == file => Err(error),
         place => Err(format!("{error} ({})", place.display())),
     }
 }
 
-/// Saves what was made from the file of `doc`. Returns what of it is missing in the new file, which then must not take
-/// the place of the old one. `only`: the file of `doc` will be gone.
+/// Saves what was made from the file of `doc`: what is in it, where the changes are made already. `all`: a TIFF gets the
+/// other pages of the file too, with these changes and turned upright or not. Returns what of the file is missing in the
+/// new one, which then must not take the place of the old one. `only`: the file of `doc` will be gone.
 pub fn save_from(
     doc: &Doc,
-    frames: &crate::Frames,
+    all: Option<(&[Op], bool)>,
     to: &Path,
     options: &SaveOptions,
     only: bool,
 ) -> Result<Option<String>, String> {
-    let missing = doc.missing_in(if img::can_hold_several(to) { frames.len() } else { 1 });
+    doc.check_whole(to)?;
+    let all = all.filter(|_| doc.pages > 1 && img::is_tiff(to));
+    let written = match all {
+        Some(_) => doc.pages,
+        None if img::can_hold_several(to) => doc.frames.len(),
+        None => 1,
+    };
+    let missing = doc.missing_in(written);
     if let Some(missing) = missing.as_ref().filter(|_| is_same(to, &doc.path)) {
         return Err(format!("{} ({missing})", tf("There is already a file with the name {}.", &[&to.display()])));
     }
-    img::save_and_wait(frames, to, options, doc.exif.as_deref(), only).map(|()| missing)
+    let saved = if let Some((ops, rotate)) = all {
+        img::save_pages(doc, rotate, to, options, only, |_, img, millis| changed((img, millis), ops))
+    } else {
+        img::save_and_wait(&doc.frames, to, options, doc.exif.as_deref(), only)
+    };
+    saved.map(|()| missing)
 }
 
-/// Makes the changes to every frame.
-pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op]) -> Result<(), String> {
-    if !ops.is_empty() {
-        for (frame, _) in frames {
-            let picture = Arc::make_mut(frame);
-            ops.iter().try_for_each(|op| op.run(picture, None))?;
+/// Saves each page or frame of `doc` as a picture of its own: name_001.png, name_002.png … `place` makes the place of
+/// one into the one it really gets. Only a few pages are in the memory at a time.
+pub fn extract_pages(
+    doc: &Doc,
+    folder: &Path,
+    ending: &str,
+    options: &SaveOptions,
+    ops: &[Op],
+    rotate: bool,
+    place: impl Fn(PathBuf) -> Result<PathBuf, String> + Sync,
+) -> Result<(), String> {
+    let stem = file_stem(&doc.path);
+    // the changes are made already to what is in `doc`, but not to pages that are still to be read
+    let ops = if doc.pages > 1 { ops } else { &[] };
+    let write = |page, img, millis| {
+        let to = place(folder.join(format!("{stem}_{:03}.{ending}", page + 1)))?;
+        img::save_and_wait(&[changed((img, millis), ops)?], &to, options, None, false)
+    };
+    img::map_pages(doc, rotate, write).map(|_| ())
+}
+
+/// Makes the changes to every frame, or to a part of each. All of them stay in the memory, so this fails as soon as
+/// there is no room for those that follow and to show or save them.
+pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> Result<(), String> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    let mut alike = frames.chunk_by_mut(|a, b| a.0.dimensions() == b.0.dimensions());
+    alike.try_for_each(|frames| apply_to_alike(frames, ops, part))
+}
+
+/// The same for frames of one size, which become equally large.
+fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part: Option<Rect>) -> Result<(), String> {
+    let mut left = frames.len() as u64;
+    let at_once = left.min(rayon::current_num_threads() as u64);
+    for (frame, _) in frames {
+        // whoever else has the frame keeps it, for example to undo the change
+        let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
+        let picture = Arc::make_mut(frame);
+        ops.iter().try_for_each(|op| op.run(picture, part))?;
+        left -= 1;
+        let more = left.saturating_mul(picture.len().saturating_sub(freed) as u64);
+        // one is shown or saved, and a GIF has a byte for each pixel of those that are packed at once
+        let beside = img::memory_to_change(picture.dimensions(), &[]) + at_once * (picture.len() / 4) as u64;
+        if more > 0 && !is_room_for(more.saturating_add(beside)) {
+            return Err(tr(img::TOO_LARGE).into());
         }
     }
     Ok(())
 }
 
-/// What a file with this name gets: a TIFF all pages with the changes, any other one what is in `doc`, where the changes
-/// are made already.
-pub fn frames_for(to: &Path, doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, String> {
-    doc.check_whole(to)?;
-    if doc.pages < 2 || !img::is_tiff(to) {
-        return Ok(doc.frames.clone());
-    }
+fn is_room_for(bytes: u64) -> bool {
+    // Linux promises more than there is, and ends the program later
+    let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
+    free.is_none_or(|free| bytes <= free) && img::can_be_had(bytes)
+}
+
+/// A page that was read just now, with the changes.
+fn changed(page: (Arc<image::RgbaImage>, u32), ops: &[Op]) -> Result<(Arc<image::RgbaImage>, u32), String> {
+    let mut frames = vec![page];
+    apply_ops(&mut frames, ops, None)?;
+    Ok(frames.swap_remove(0))
+}
+
+/// All pages of the file with the changes, or what is in `doc`, where the changes are made already.
+pub fn all_frames(doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, String> {
+    // whatever the name of the file they go into
+    doc.check_whole("all.tif".as_ref())?;
     let mut pages = img::all_pages(doc, rotate)?;
-    apply_ops(&mut pages, ops)?;
+    if doc.pages > 1 {
+        apply_ops(&mut pages, ops, None)?;
+    }
     Ok(pages)
 }
 
@@ -624,6 +766,19 @@ mod tests {
 
     fn about(path: &Path) -> FileFacts<'_> {
         FileFacts { path, doc: None, size: (640, 480), bpp: 24, index: 4, count: 12, number: 7 }
+    }
+
+    #[test]
+    fn the_report_is_in_the_order_of_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let files: Vec<_> = (0..200).map(|number| dir.path().join(format!("gone{number}.png"))).collect();
+        let progress = Progress::default();
+        Batch::default().run(&files, false, &progress);
+        let lines = progress.lines();
+        assert_eq!(lines.len(), files.len());
+        for (line, file) in lines.iter().zip(&files) {
+            assert!(line.contains(&*file.display().to_string()), "{line} and not {}", file.display());
+        }
     }
 
     #[test]
@@ -644,7 +799,18 @@ mod tests {
         assert!(fill_pattern("$U(%Q", &about(&path)).ends_with("(%Q"));
         assert_eq!(fill_pattern("$U(%Y)", &about(&path)), ZonedDateTime::now().strftime("%Y").to_string());
         assert_eq!(fill_pattern("$U(%&)", &about(&path)), "%&");
-        assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
+        assert_eq!([500, 2048, 3 << 20].map(plain_size), ["500 B", "2.0 KB", "3.00 MB"]);
+    }
+
+    #[test]
+    fn sizes_have_the_decimal_sign_of_the_language_but_names_do_not() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), [0; 1536]).unwrap();
+        crate::lang::set_language("de");
+        let (told, name) = (file_size(1536), fill_pattern("$S", &about(file.path())));
+        crate::lang::set_language("en");
+        assert_eq!([told, name, file_size(1536)], ["1,5 KB", "1.5 KB", "1.5 KB"]);
     }
 
     fn pictures(dir: &Path, count: u32) -> Vec<PathBuf> {
@@ -686,6 +852,88 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "too large a number is a mistake only where it is checked")]
+    fn a_mistake_of_the_program_at_one_file_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = pictures(dir.path(), 2);
+        for mode in [Mode::ConvertRename, Mode::Rename] {
+            // there is no number for the second file
+            let batch = Batch { mode, pattern: format!("{mode:?} #"), first_number: i64::MAX, ..Default::default() };
+            let progress = Progress::default();
+            batch.run(&files, true, &progress);
+            assert_eq!((progress.done.load(Relaxed), progress.failed.load(Relaxed)), (2, 1), "{mode:?}");
+            let report = progress.lines().join("\n");
+            assert!(report.contains(&format!("{}: ", files[1].display())) && report.contains("overflow"), "{report}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_told_in_plain_words_with_the_details_behind() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let [damaged, cut, gone] = ["damaged.png", "cut.jpg", "gone.png"].map(|name| dir.path().join(name));
+        std::fs::write(&damaged, "damaged").unwrap();
+        std::fs::write(&cut, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        for (file, words) in [(&damaged, img::NO_PICTURE), (&cut, img::NO_PICTURE), (&gone, img::NO_FILE)] {
+            let error = img::load(file, 0, true).err().unwrap();
+            let details = error.trim_end();
+            let progress = Progress::default();
+            Batch::default().run(std::slice::from_ref(file), true, &progress);
+            let line = format!("Error: {}: {words} ({details})", file.display());
+            assert_eq!(progress.lines(), [line]);
+        }
+    }
+
+    /// Its frames are 20 x 10, 20 x 10 …
+    fn read_film(folder: &Path) -> Doc {
+        let film = folder.join("film.gif");
+        let frames: Vec<_> = [1, 2]
+            .map(|gray| (Arc::new(image::RgbaImage::from_pixel(20, 10, image::Rgba([gray * 90, 0, 0, 255]))), 100))
+            .into();
+        img::save(&frames, &film, &SaveOptions::default(), None).unwrap();
+        img::load(&film, 0, true).unwrap()
+    }
+
+    #[test]
+    fn an_animation_without_its_end_takes_no_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let mut doc = Doc { cut_off: true, ..read_film(dir.path()) };
+        let save = |doc: &Doc, name: &str| save_from(doc, None, &at(name), &SaveOptions::default(), false);
+        std::fs::write(at("mine.gif"), "mine").unwrap();
+        for name in ["mine.gif", "new.gif", "new.tif"] {
+            assert!(save(&doc, name).is_err(), "{name}");
+        }
+        assert_eq!(std::fs::read(at("mine.gif")).unwrap(), b"mine");
+        assert!(!at("new.gif").exists() && !at("new.tif").exists());
+        assert!(all_frames(&doc, &[], true).is_err());
+        // one picture of it is no less than usual, and a whole one is saved
+        assert!(save(&doc, "one.png").is_ok_and(|missing| missing.is_some()));
+        doc.cut_off = false;
+        assert_eq!(save(&doc, "mine.gif"), Ok(None));
+        assert_eq!(img::load(&at("mine.gif"), 0, true).unwrap().frames.len(), 2);
+    }
+
+    /// Those to an animation are made in the memory, those to the pages of a file when each is read.
+    #[test]
+    fn changes_are_made_once_to_frames_and_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let ops = [Op::Right];
+        let mut film = read_film(dir.path());
+        let pages = dir.path().join("pages.tif");
+        img::save(&film.frames, &pages, &SaveOptions::default(), None).unwrap();
+        apply_ops(&mut film.frames, &ops, None).unwrap();
+        for (doc, stem) in [(film, "film"), (img::load(&pages, 0, true).unwrap(), "pages")] {
+            let sizes: Vec<_> =
+                all_frames(&doc, &ops, true).unwrap().iter().map(|(frame, _)| frame.dimensions()).collect();
+            assert_eq!(sizes, [(10, 20); 2], "{stem}");
+            extract_pages(&doc, dir.path(), "png", &SaveOptions::default(), &ops, true, Ok).unwrap();
+            let size = |page| image::image_dimensions(dir.path().join(format!("{stem}_00{page}.png"))).unwrap();
+            assert_eq!([1, 2].map(size), [(10, 20); 2], "{stem}");
+        }
+    }
+
+    #[test]
     fn overwriting_spares_the_other_pictures() {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
@@ -719,7 +967,7 @@ mod tests {
         let progress = Progress::default();
         batch.run(&files, true, &progress);
         assert!(files.iter().all(|file| file.exists()) && at("pages.jpg").exists() && at("film.jpg").exists());
-        let report = progress.report.lock().unwrap().join("\n");
+        let report = progress.lines().join("\n");
         assert!(
             progress.failed.load(Relaxed) == 2
                 && report.contains("Only page 1 of 3 is saved")
@@ -730,7 +978,7 @@ mod tests {
         batch.delete_originals = false;
         let progress = Progress::default();
         batch.run(&files[..1], true, &progress);
-        let report = progress.report.lock().unwrap().join("\n");
+        let report = progress.lines().join("\n");
         assert!(progress.failed.load(Relaxed) == 0 && report.contains("Only page 1 of 3 is saved"), "{report}");
         // an animation under the name of a format without one here would be replaced by its first frame
         std::fs::rename(at("film.gif"), at("film.webp")).unwrap();
@@ -937,13 +1185,70 @@ mod tests {
     }
 
     #[test]
-    fn large_pictures_take_turns() {
-        const GB: u64 = 1 << 30;
-        assert_eq!(pictures_at_once(16 * GB, 12_000_000, 16), 16);
-        assert_eq!(pictures_at_once(4 * GB, 50_000_000, 16), 2);
-        assert_eq!([pictures_at_once(0, 50_000_000, 16), pictures_at_once(GB, 0, 8)], [1, 8]);
-        // a header can claim 2^31 by 2^31 pixels: 2^62 times 16 bytes is more than a u64 holds
-        assert_eq!(pictures_at_once(GB, 1 << 62, 8), 1);
-        assert!(crate::sys::free_memory().is_some_and(|bytes| bytes > 1 << 20));
+    fn frames_that_become_too_large_together_are_told() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let resize = [Op::Resize(Resize { width: 1500.0, height: 1500.0, ..Default::default() })];
+        let small = Arc::new(image::RgbaImage::new(1, 1));
+        // three terabytes, which no computer has: the first of them is enough to know that
+        let mut frames = vec![(small.clone(), 70); 350_000];
+        assert_eq!(apply_ops(&mut frames, &resize, None), Err(img::TOO_LARGE.into()));
+        assert_eq!((frames[0].0.width(), frames[1].0.width()), (1500, 1));
+        // those of another size are not known to grow
+        let mut frames = vec![(small, 70); 3];
+        frames.push((Arc::new(image::RgbaImage::new(1500, 1500)), 70));
+        apply_ops(&mut frames, &resize, None).unwrap();
+        assert!(frames.iter().all(|(frame, _)| frame.dimensions() == (1500, 1500)));
+    }
+
+    /// The memory of all tests would be limited, so another process does this one.
+    #[test]
+    fn changes_and_animations_leave_room_to_undo_show_and_save() {
+        const INSIDE: &str = "PIXEL_PANEL_LITTLE_MEMORY";
+        if std::env::var_os(INSIDE).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args([
+                "--exact",
+                "batch::tests::changes_and_animations_leave_room_to_undo_show_and_save",
+                "--nocapture",
+            ]);
+            let done = command.env(INSIDE, "").output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            return;
+        }
+        crate::sys::limit_memory(1 << 30).unwrap();
+        let flip = |mut frames: crate::Frames| apply_ops(&mut frames, &[Op::FlipH], None);
+        // 80 megabytes, which the frames share until they are changed
+        let shared = |count| vec![(Arc::new(image::RgbaImage::new(5000, 4000)), 70); count];
+        assert_eq!(flip(shared(3)), Ok(()));
+        // the frames alone would fit
+        assert_eq!(flip(shared(9)), Err(img::TOO_LARGE.into()));
+        // what stays as large as it is needs nothing more
+        assert_eq!(flip(vec![(Arc::new(image::RgbaImage::new(10_000, 6000)), 0)]), Ok(()));
+        // 200 frames of 64 megabytes in a few kilobytes
+        let film = tempfile::Builder::new().suffix(".gif").tempfile().unwrap();
+        let frame = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02D\x01\0";
+        std::fs::write(film.path(), [&b"GIF89a\0\x10\0\x10\0\0\0"[..], &frame.repeat(200), b";"].concat()).unwrap();
+        let film = img::load(film.path(), 0, true).unwrap();
+        assert!(film.cut_off && film.frames.len() > 1 && img::can_be_had(256 << 20), "{}", film.frames.len());
+    }
+
+    #[test]
+    fn files_wait_when_those_before_them_fill_the_memory() {
+        let sizes = |groups: Vec<Range<usize>>| groups.iter().map(ExactSizeIterator::len).collect::<Vec<_>>();
+        let within = |room, needs: &[u64]| {
+            let groups = groups_within(room, needs, 3);
+            assert!(groups.iter().cloned().flatten().eq(0..needs.len()), "each one once, in their order");
+            sizes(groups)
+        };
+        assert_eq!(within(10, &[1; 50]), [50]);
+        assert_eq!(within(10, &[4; 5]), [2, 2, 1]);
+        // only as many as there are threads are worked on at once
+        assert_eq!(within(12, &[4; 50]), [50]);
+        // a large one does not hold up small ones, unless it leaves them no room
+        assert_eq!(within(10, &[1, 1, 1, 8, 1, 1, 1]), [7]);
+        assert_eq!(within(10, &[1, 1, 9, 1, 1, 1, 99, 1, 1]), [2, 2, 2, 1, 2]);
+        assert_eq!(within(0, &[0, 0, 1, 0]), [2, 1, 1]);
+        assert_eq!((within(u64::MAX, &[u64::MAX; 4]), within(5, &[])), (vec![4], vec![0]));
+        assert_eq!(sizes(groups(&["gone.png".into(), "gone.gif".into()], Some(&[]))), [2]);
     }
 }

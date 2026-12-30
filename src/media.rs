@@ -188,8 +188,7 @@ impl App {
             }
             Err(Some(error)) => self.error = Some((path.to_path_buf(), error)),
             Err(None) => {
-                let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
-                self.error = Some((path.to_path_buf(), error));
+                self.error = Some((path.to_path_buf(), crate::scan::missing(NEEDED)));
                 self.extension = cfg!(windows).then_some(FEATURES);
                 self.unplayable = cfg!(windows);
             }
@@ -436,13 +435,16 @@ mod system {
 
     impl super::Engine for Engine {
         fn error(&self) -> Option<String> {
+            // SAFETY: the engine lives as long as `self`; what it gives counts its own references
             let error = unsafe { self.engine.GetError() }.ok()?;
+            // SAFETY: `error` was just given to us and stays until the end of this function
             let why = unsafe { error.GetExtendedErrorCode() }.err().map_or(String::new(), |error| error.message());
             Some(format!("{}\n{why}", tr("Windows cannot play this file.")).trim().to_string())
         }
 
         fn size(&self) -> Option<(u32, u32)> {
             let (mut width, mut height) = (0, 0);
+            // SAFETY: both numbers are there during the call
             unsafe { self.engine.GetNativeVideoSize(Some(&mut width), Some(&mut height)) }.ok()?;
             Some((width, height))
         }
@@ -471,37 +473,45 @@ mod system {
         }
 
         fn position(&self) -> f64 {
+            // SAFETY: the engine lives as long as `self` and answers with a plain number
             unsafe { self.engine.GetCurrentTime() }
         }
 
         /// 0 as long as it is not known.
         fn duration(&self) -> f64 {
+            // SAFETY: as for the position; before the length is known it is not a number, which is sorted out here
             Some(unsafe { self.engine.GetDuration() }).filter(|length| length.is_finite()).unwrap_or(0.0)
         }
 
         fn seek(&self, seconds: f64) {
+            // SAFETY: a plain number, and a place outside the file is an error and nothing worse
             let _ = unsafe { self.engine.SetCurrentTime(seconds) };
         }
 
         fn paused(&self) -> bool {
+            // SAFETY: the engine lives as long as `self` and answers with a plain value
             unsafe { self.engine.IsPaused() }.as_bool()
         }
 
         fn pause(&self, on: bool) {
+            // SAFETY: the engine lives as long as `self`; both calls take nothing
             let _ = unsafe { if on { self.engine.Pause() } else { self.engine.Play() } };
         }
 
         fn ended(&self) -> bool {
+            // SAFETY: the engine lives as long as `self` and answers with a plain value
             unsafe { self.engine.IsEnded() }.as_bool()
         }
 
         fn set_volume(&self, volume: f32) {
+            // SAFETY: a plain number, and in the range from 0 to 1 that the engine takes
             let _ = unsafe { self.engine.SetVolume(volume.clamp(0.0, 1.0) as f64) };
         }
     }
 
     impl Drop for Engine {
         fn drop(&mut self) {
+            // SAFETY: the last call; what is still on its way finds the engine shut down, and COM frees it after that
             let _ = unsafe { self.engine.Shutdown() };
         }
     }
@@ -744,6 +754,7 @@ mod mpv {
                 match event.id {
                     NOTHING => break,
                     END_FILE if !event.data.is_null() => {
+                        // SAFETY: not null, with this event it is an `EndFile`, and it is read before the next call
                         let end = unsafe { &*event.data };
                         if end.reason == BECAUSE_OF_ERROR {
                             *self.error.borrow_mut() = Some(format!("mpv: {}", self.text(end.error)));
@@ -828,7 +839,7 @@ mod mpv {
 
     impl Drop for Engine {
         fn drop(&mut self) {
-            // SAFETY: made in `open`, and the renderer goes first as the documentation says
+            // SAFETY: made in `new`, and the renderer goes first as the documentation says
             unsafe {
                 if !self.renderer.is_null() {
                     (self.mpv.render_free)(self.renderer);
@@ -840,7 +851,7 @@ mod mpv {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::time::Instant;
 
@@ -851,12 +862,17 @@ mod tests {
         assert!(!crate::img::is_picture(Path::new("a.mp4")));
     }
 
-    /// Only missing parts may end a test early. Past the capture of the tests, or a green one would hide it.
+    /// Only missing parts may end a test early.
     fn skipped(error: Option<String>) {
-        use std::io::Write;
         assert_eq!(error, None);
+        nothing_checked(&format!("{NEEDED} or libmpv"));
+    }
+
+    /// Past the capture of the tests, or a green one would hide it.
+    pub fn nothing_checked(missing: &str) {
+        use std::io::Write;
         let name = std::thread::current().name().unwrap_or_default().to_string();
-        let _ = writeln!(std::io::stderr(), "{name}: nothing checked, {NEEDED} or libmpv is missing");
+        let _ = writeln!(std::io::stderr(), "{name}: nothing checked, {missing} is missing");
     }
 
     /// Plays a sound that is made here, up to its end. Servers have no parts for it, and that has to be told.

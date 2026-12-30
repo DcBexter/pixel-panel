@@ -7,3 +7,6 @@ license = "MIT"
 
 [lib]
 crate-type = ["cdylib"]
+
+[lints]
+workspace = true

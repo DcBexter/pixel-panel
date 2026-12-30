@@ -11,3 +11,6 @@ crate-type = ["cdylib"]
 [dependencies]
 flate2 = "1"
 resvg = "0.51"
+
+[lints]
+workspace = true

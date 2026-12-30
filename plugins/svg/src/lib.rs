@@ -13,7 +13,7 @@ pub struct Info {
     endings: *const c_char,
     effects: *const c_char,
 }
-// the texts never change
+// SAFETY: the texts are part of the library and never change
 unsafe impl Sync for Info {}
 
 #[repr(C)]
@@ -128,9 +128,11 @@ fn draw(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 /// `data` has `len` bytes and `out` has room for a picture.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pp_load(data: *const u8, len: usize, out: *mut Picture) -> i32 {
+    // SAFETY: as promised above, and nobody changes the file while it is drawn
     let data = unsafe { std::slice::from_raw_parts(data, len) };
     let Ok(Some((width, height, pixels))) = std::panic::catch_unwind(|| draw(data)) else { return 1 };
     let leaked_pixels = Box::leak(pixels.into_boxed_slice());
+    // SAFETY: as promised above; what was in there needs no freeing
     unsafe { *out = Picture { width, height, pixels: leaked_pixels.as_mut_ptr(), len: leaked_pixels.len() } };
     0
 }
@@ -139,6 +141,7 @@ pub unsafe extern "C" fn pp_load(data: *const u8, len: usize, out: *mut Picture)
 /// `picture` was filled in by this plugin.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pp_free(picture: *mut Picture) {
+    // SAFETY: as promised above it is the slice that `pp_load` leaked, and nobody uses it after this
     unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut((*picture).pixels, (*picture).len))) }
 }
 

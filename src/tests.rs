@@ -55,7 +55,6 @@ impl Rig {
         }
     }
 
-    #[cfg(not(windows))]
     fn wait_for_label(&mut self, label: &str) {
         use egui_kittest::kittest::Queryable;
         let begin = Instant::now();
@@ -98,6 +97,26 @@ pub fn link_file(from: &Path, to: &Path) -> bool {
         eprintln!("nothing checked, no link: {error}");
     }
     made.is_ok()
+}
+
+/// Takes away the right to read what is in a folder, or gives it back. False: the person can read it all the same.
+pub fn lock_folder(folder: &Path, lock: bool) -> bool {
+    #[cfg(windows)]
+    {
+        // everybody, whatever that is called in the language of the system
+        let right: &[&str] = if lock { &["/deny", "*S-1-1-0:(RD)"] } else { &["/remove:d", "*S-1-1-0"] };
+        assert!(std::process::Command::new("icacls").arg(folder).args(right).output().unwrap().status.success());
+    }
+    #[cfg(not(windows))]
+    {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(if lock { 0o000 } else { 0o700 });
+        std::fs::set_permissions(folder, mode).unwrap();
+    }
+    let locked = std::fs::read_dir(folder).is_err();
+    if lock && !locked {
+        eprintln!("nothing checked, the folder can be read");
+    }
+    locked
 }
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -143,6 +162,24 @@ fn a_file_that_is_no_picture_does_not_stop_browsing() {
 }
 
 #[test]
+fn a_pasted_address_of_a_file_opens_it() {
+    let mut rig = Rig::new(2);
+    for (name, sign) in [("a größer.png", "a%20gr%C3%B6%C3%9Fer.png"), ("p2.png", "p2.png"), ("9% x.png", "9% x.png")]
+    {
+        let path = rig.file(name);
+        if name != "p2.png" {
+            std::fs::copy(rig.file("p1.png"), &path).unwrap();
+        }
+        let folder = rig.dir.path().to_str().unwrap().replace('\\', "/");
+        // a sign that is not written as one is only understood where the address is the path itself
+        let slash = if cfg!(windows) && !sign.contains("% ") { "/" } else { "" };
+        rig.h.event(egui::Event::Paste(format!("file://{slash}{folder}/{sign}\n")));
+        rig.h.step();
+        rig.wait(|app| app.path() == Some(&path));
+    }
+}
+
+#[test]
 fn editing_undo_and_saving() {
     let mut rig = Rig::new(1);
     rig.key(NONE, Key::R);
@@ -165,6 +202,19 @@ fn editing_undo_and_saving() {
         rig.key(NONE, Key::H);
     }
     assert_eq!(rig.app().undo.len(), 5);
+}
+
+#[test]
+fn a_change_keeps_to_the_selection() {
+    let mut rig = Rig::new(1);
+    let before = rig.app().image().unwrap().clone();
+    rig.app().selection = Some([10, 20, 30, 40]);
+    rig.app().apply(ops::Op::Negative(None));
+    rig.wait(|app| app.job.is_none());
+    let after = rig.app().image().unwrap().clone();
+    let changed = before.enumerate_pixels().filter(|&(x, y, pixel)| after[(x, y)] != *pixel).map(|(x, y, _)| (x, y));
+    let selected = (20..60).flat_map(|y| (10..40).map(move |x| (x, y)));
+    assert!(changed.eq(selected));
 }
 
 #[test]
@@ -450,6 +500,7 @@ pub static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Opens every window in every language. The test library stops at letters the font does not have.
 #[test]
 fn every_dialog_in_every_language() {
+    use egui_kittest::kittest::Queryable;
     let _language = LANGUAGE.lock();
     let mut rig = Rig::new(2);
     rig.app().conf.batch.changes =
@@ -466,6 +517,9 @@ fn every_dialog_in_every_language() {
             rig.h.run_steps(2);
             // every field has a name for programs that read the screen aloud
             assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new(), "{command:?}");
+            // its buttons say what they do
+            let ok = rig.h.query_all_by_role_and_label(egui::accesskit::Role::Button, tr("OK"));
+            assert_eq!(ok.count(), 0, "{command:?}");
             rig.app().close_dialog();
             if rig.app().update.is_open() {
                 rig.h.key_press(Key::Escape);
@@ -553,6 +607,9 @@ fn a_key_is_changed_by_clicks() {
     assert!(rig.app().in_thumbs && !rig.app().fullscreen);
     rig.key(NONE, Key::F1);
     click(&mut rig, "Reset all keys");
+    rig.h.run_steps(3);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset all keys").click();
+    rig.h.run_steps(3);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
@@ -652,6 +709,43 @@ fn the_wheel_goes_through_pages() {
     assert_eq!((page(&mut rig), rig.app().view.zoom), (1, 1.0));
     turn(&mut rig, 1.0, NONE);
     assert_eq!((page(&mut rig), rig.app().view.zoom), (1, view::next_zoom(1.0, true, 0.0)));
+}
+
+#[test]
+fn with_shift_the_wheel_goes_from_side_to_side() {
+    let mut rig = Rig::new(1);
+    rig.app().conf.pages_one_by_one = true;
+    let frames: Frames = (0..2).map(|index| (Arc::new(RgbaImage::new(3000 + index, 100)), 0)).collect();
+    let path = rig.file("wide.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    let point = rig.app().view.area.center();
+    mouse(&mut rig, point, None);
+    let turn = |rig: &mut Rig| {
+        let event = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::SHIFT,
+        };
+        rig.h.event_modifiers(event, Modifiers::SHIFT);
+        // the smooth scrolling goes on for some frames
+        rig.h.run_steps(20);
+        rig.wait(|app| app.job.is_none() && !app.loading());
+        (rig.app().page_and_count().0, rig.app().view.center.x)
+    };
+    // wider than the window, and its lower edge is in sight
+    rig.app().zoom_to(1.0, None);
+    rig.h.step();
+    let before = rig.app().view.center.x;
+    let (page, after) = turn(&mut rig);
+    assert!(page == 0 && after > before + 10.0, "{page} {before} {after}");
+    // there is no side to go to
+    rig.app().zoom_to(0.1, None);
+    rig.h.step();
+    assert_eq!(turn(&mut rig).0, 1);
 }
 
 /// The pages are one below the other, and the wheel moves them without a jump.
@@ -763,6 +857,27 @@ fn pages_scroll_one_below_the_other() {
     assert!((edge - area.top()).abs() < 0.1, "{edge}");
 }
 
+/// Each is work that the window waits for.
+#[test]
+fn no_frame_makes_more_than_one_page_ready() {
+    let mut rig = Rig::new(1);
+    let frames: Frames = (0..9).map(|index| (Arc::new(RgbaImage::new(300 + index, 200)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.pages_flow() && app.loading.is_empty());
+    // the first ones are seen, and one more is made ready below the window
+    rig.app().zoom_to(0.5, None);
+    rig.wait(|app| app.loading.is_empty() && app.view.textures.len() > 3);
+    rig.h.run_steps(20);
+    let all = rig.app().view.textures.len();
+    rig.app().view.textures.clear();
+    for made in 1..=all {
+        rig.h.step();
+        assert_eq!(rig.app().view.textures.len(), made);
+    }
+}
+
 /// The small pages and the scroll bar lead to every page.
 #[test]
 fn small_pages_and_the_scroll_bar_lead_through_the_file() {
@@ -839,6 +954,45 @@ fn a_page_saved_as_a_picture_has_no_other_pages() {
     rig.app().save_to(copy, Default::default(), None);
     rig.wait(|app| app.job.is_none());
     assert_eq!(rig.app().page_and_count(), (0, 1));
+}
+
+/// Not all pages are in the memory while the file they come from is written again.
+#[test]
+fn a_file_with_pages_is_saved_over_itself_a_few_at_a_time() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    // more than there are cores, so that they come in several parts
+    let count = rayon::current_num_threads() as u32 * 2 + 3;
+    let color = |page: u32| image::Rgba([page as u8, 200, 9, 255]);
+    let frames: Frames =
+        (0..count).map(|page| (Arc::new(RgbaImage::from_pixel(20 + page, 30, color(page))), 0)).collect();
+    std::fs::create_dir(rig.file("scans")).unwrap();
+    let path = rig.file("scans/many.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    rig.app().set_page(count as usize - 2);
+    rig.wait(|app| !app.loading());
+    rig.key(NONE, Key::R);
+    rig.key(CTRL, Key::S);
+    assert!(rig.app().message.is_none() && !rig.app().dirty);
+    for page in 0..count {
+        let img = img::load(&path, page as usize, false).unwrap().frames[0].0.clone();
+        let size = if page == count - 2 { (30, 20 + page) } else { (20 + page, 30) };
+        assert_eq!((img.dimensions(), *img.get_pixel(5, 5)), (size, color(page)), "page {page}");
+    }
+
+    // nothing is lost when a page cannot be read; this one would never fit into the memory
+    let (_, data) = img::tests::pages_with(&rig.file("scans"), &[0x101, 0x116], 4_000_000_000);
+    let path = rig.file("scans/pages.tif");
+    rig.app().open(&path);
+    rig.wait(|app| app.path() == Some(&path) && app.has_pages());
+    rig.key(NONE, Key::R);
+    rig.key(CTRL, Key::S);
+    let told = rig.app().message.take().unwrap().1;
+    assert!(told.starts_with(img::TOO_LARGE), "{told}");
+    assert!(rig.app().dirty && std::fs::read(&path).unwrap() == data);
+    assert_eq!(std::fs::read_dir(rig.file("scans")).unwrap().count(), 2);
 }
 
 #[test]
@@ -995,6 +1149,9 @@ fn a_key_is_changed_in_the_settings() {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close), "{size}: {close}");
     }
     click(&mut rig, "Reset all keys");
+    rig.h.run_steps(3);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset all keys").click();
+    rig.h.run_steps(3);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs));
     rig.h.key_press(Key::Escape);
     rig.h.run_steps(2);
@@ -1040,6 +1197,60 @@ fn sorting_keeps_the_picture_shown() {
 }
 
 #[test]
+fn a_list_of_its_own_is_sorted_in_the_background() {
+    let mut rig = Rig::new(3);
+    let [first, second, third] = ["p1.png", "p2.png", "p3.png"].map(|name| rig.file(name));
+    let list = |rig: &mut Rig| (rig.app().files.clone(), rig.app().position);
+    let sizes = [(&first, 3), (&second, 1), (&third, 2)];
+    sizes.iter().for_each(|(file, size)| std::fs::write(file, vec![0; *size]).unwrap());
+    rig.app().set_list(vec![first.clone(), second.clone(), third.clone()], 0);
+    rig.wait(|app| app.wanted.is_none());
+    rig.app().run(Command::Sort(Sort::Size));
+    assert_eq!(rig.app().files[0], first, "the window does not wait for it");
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(list(&mut rig), (vec![second.clone(), third.clone(), first.clone()], 2));
+    // a file gets another name meanwhile
+    rig.app().run(Command::SortDown);
+    let new = rig.file("new.png");
+    std::fs::rename(&second, &new).unwrap();
+    rig.app().files_changed(&[], &[(second, new.clone())]);
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(list(&mut rig), (vec![first.clone(), third, new], 0));
+    // files without a date stay in their order
+    rig.app().run(Command::Sort(Sort::Taken));
+    let before = rig.app().files.clone();
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(rig.app().files, before);
+    // what is cleared meanwhile does not come back
+    rig.app().run(Command::SortDown);
+    rig.app().files.clear();
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert!(rig.app().files.is_empty());
+}
+
+/// Loading and drawing wait for the threads of rayon. Sorting opens every file and must not keep them.
+#[test]
+fn pictures_load_while_a_list_is_sorted_by_date_taken() {
+    let mut files: Vec<_> = (0..500).map(|number| PathBuf::from(format!("{number}.jpg"))).collect();
+    let threads = std::sync::Mutex::new(std::collections::HashSet::new());
+    let taken = |_: &Path| {
+        threads.lock().unwrap().insert(std::thread::current().name().map(String::from));
+        None
+    };
+    sort_with(&mut files, Sort::Taken, true, |_| None, taken);
+    assert_eq!(threads.into_inner().unwrap().into_iter().collect::<Vec<_>>(), [Some(BESIDE_THE_WINDOW.into())]);
+}
+
+/// With one thread it would take as long as without any of its own.
+#[test]
+fn a_usual_computer_sorts_by_date_taken_on_several_threads() {
+    let all = rayon::current_num_threads();
+    let own = beside_the_window(rayon::current_num_threads);
+    assert!(own <= all && (own > 1 || all < 4), "{own} of {all}");
+}
+
+#[test]
 fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let write = |path: &Path, bytes: usize, seconds: u64| {
@@ -1057,7 +1268,7 @@ fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let linked = link_file(&at("link.png"), &target);
     assert!(linked || cfg!(windows));
     let sorted = |key, down| {
-        let list = list_viewable(dir.path(), key, down);
+        let list = list_viewable(dir.path(), key, down).unwrap();
         list.iter().map(|path| ui::file_name(path)).collect::<Vec<_>>()
     };
     let wanted = |names: &[&str]| {
@@ -1068,9 +1279,9 @@ fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     assert_eq!(sorted(Sort::Date, false), wanted(&["c9.png", "c10.png", "a.png", "b.png", "link.png"]));
     assert_eq!(sorted(Sort::Name, true), wanted(&["link.png", "c10.png", "c9.png", "b.png", "a.png"]));
     // a list of its own is sorted the same way
-    let mut list = list_viewable(dir.path(), Sort::Name, false);
+    let mut list = list_viewable(dir.path(), Sort::Name, false).unwrap();
     sort(&mut list, Sort::Date, true);
-    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true));
+    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true).unwrap());
 }
 
 #[test]
@@ -1205,6 +1416,23 @@ fn an_empty_or_slashed_name_gets_a_message_and_keeps_the_window() {
 }
 
 #[test]
+fn an_animation_that_becomes_too_large_while_it_opens_stays_as_it_is() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let resize = |side| ops::Op::Resize(ops::Resize { width: side, height: side, ..Default::default() });
+    let run = |rig: &mut Rig, side| after_open(vec![resize(side)], false, false, None)(rig.app());
+    run(&mut rig, 50.0);
+    assert!(rig.size() == (50, 40) && rig.app().dirty && rig.app().undo.is_empty() && rig.app().message.is_none());
+    rig.app().dirty = false;
+    // three terabytes, which no computer has
+    rig.app().frames = vec![(Arc::new(RgbaImage::new(1, 1)), 70); 350_000];
+    run(&mut rig, 1500.0);
+    let told = rig.app().message.take().map(|(_, text)| text);
+    assert_eq!(told.as_deref(), Some(img::TOO_LARGE));
+    assert!(!rig.app().dirty && rig.app().frames.iter().all(|(frame, _)| frame.dimensions() == (1, 1)));
+}
+
+#[test]
 fn an_animation_is_not_saved_over_as_one_picture() {
     let mut rig = Rig::new(1);
     let picture = rig.app().image().unwrap().clone();
@@ -1214,14 +1442,74 @@ fn an_animation_is_not_saved_over_as_one_picture() {
 }
 
 #[test]
+fn an_animation_without_its_end_does_not_replace_the_file() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let picture = rig.app().image().unwrap().clone();
+    let path = rig.file("film.gif");
+    img::save(&[(picture.clone(), 100), (picture, 100)], &path, &Default::default(), None).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.path() == Some(&path));
+    // as if the rest did not fit into the memory
+    Arc::make_mut(rig.app().doc.as_mut().unwrap()).cut_off = true;
+    rig.app().frames.truncate(1);
+    rig.app().save_to(path.clone(), Default::default(), None);
+    rig.wait(|app| app.job.is_none());
+    let told = rig.app().message.take().map(|(_, text)| text);
+    assert!(told.as_ref().is_some_and(|text| text.contains("too long to be saved as a whole")), "{told:?}");
+    assert!(std::fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn the_text_on_the_picture_has_the_decimal_sign_of_the_language() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let app = rig.app();
+    Arc::make_mut(app.doc.as_mut().unwrap()).bytes = 1536;
+    app.conf.fullscreen_text = "size $S".into();
+    app.fullscreen = true;
+    lang::set_language("de");
+    rig.h.step();
+    lang::set_language("en");
+    let texts = rig.h.output().shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text()),
+        _ => None,
+    });
+    let texts: Vec<_> = texts.filter(|text| text.starts_with("size")).collect();
+    assert!(!texts.is_empty() && texts.iter().all(|text| *text == "size 1,5 KB"), "{texts:?}");
+}
+
+#[test]
+fn pages_saved_as_single_files_replace_nothing() {
+    let mut rig = Rig::new(0);
+    let pages: Vec<_> = (1..4).map(|side| (Arc::new(RgbaImage::new(side * 10, 20)), 100)).collect();
+    let folder = rig.dir.path().to_path_buf();
+    for (name, stem) in [("scan.tif", "scan"), ("film.gif", "film")] {
+        let path = rig.file(name);
+        img::save(&pages, &path, &Default::default(), None).unwrap();
+        std::fs::write(rig.file(&format!("{stem}_002.png")), "mine").unwrap();
+        rig.h.step();
+        rig.app().open(&path);
+        rig.wait(|app| app.path() == Some(&path));
+        rig.app().extract_pages_to(folder.clone());
+        rig.wait(|app| app.job.is_none());
+        assert!(rig.app().message.is_none());
+        assert_eq!(std::fs::read(rig.file(&format!("{stem}_002.png"))).unwrap(), b"mine");
+        let width = |end: &str| image::image_dimensions(rig.file(&format!("{stem}_{end}.png"))).unwrap().0;
+        assert_eq!(["001", "002 (2)", "003"].map(width), if stem == "scan" { [10, 20, 30] } else { [30; 3] });
+    }
+}
+
+#[test]
 fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();
     let folder = rig.dir.path().to_path_buf();
-    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect());
+    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect::<Vec<_>>());
     rig.app().list_rx = Some((folder, Some(first), rx));
     rig.key(CTRL, Key::End);
-    tx.send(list).unwrap();
+    tx.send(Ok(list)).unwrap();
     rig.wait(|app| app.list_rx.is_none());
     assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
 }
@@ -1328,7 +1616,7 @@ fn a_list_on_its_way_is_read_again_after_renaming() {
     let mut rig = Rig::new(2);
     let (first, old, new) = (rig.file("p1.png"), rig.file("p2.png"), rig.file("q.png"));
     let (tx, rx) = channel();
-    tx.send(rig.app().files.clone()).unwrap();
+    tx.send(Ok(rig.app().files.clone())).unwrap();
     let folder = rig.dir.path().to_path_buf();
     rig.app().list_rx = Some((folder, Some(first.clone()), rx));
     std::fs::rename(&old, &new).unwrap();
@@ -1486,7 +1774,7 @@ fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
         rig.h.run_steps(2);
         let count = |rig: &Rig| rig.h.query_all_by_label_contains(text).count();
         assert_eq!(count(&rig), 0, "{command:?}");
-        tx.send(files.clone()).unwrap();
+        tx.send(Ok(files.clone())).unwrap();
         rig.h.run_steps(3);
         assert_eq!(count(&rig), times, "{command:?}");
         rig.app().close_dialog();
@@ -1517,7 +1805,7 @@ fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
     dialog.size = [30_000, 30_000];
     rig.app().open_dialog(dialog);
     rig.h.run_steps(2);
-    rig.h.get_by_label("OK").click();
+    rig.h.get_by_label("Create").click();
     rig.h.run_steps(2);
     assert_eq!(rig.app().message.as_ref().map(|message| message.1.as_str()), Some("The picture would be too large."));
 }
@@ -1540,6 +1828,47 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
         rig.h.key_press(Key::Escape);
         rig.h.run_steps(2);
     }
+}
+
+/// Where the menus are, and the button for a new version if there is one.
+fn menu_bar_places(rig: &Rig, new_version: bool) -> Vec<egui::Rect> {
+    use egui_kittest::kittest::Queryable;
+    let role = egui::accesskit::Role::MenuItem;
+    let menus = ["File", "Edit", "Image", "Options", "View", "Help"]
+        .map(|name| rig.h.get_by_role_and_label(role, &lang::tr_any(name)).rect());
+    let button = new_version.then(|| rig.h.get_by_label(&tf("Version {} is here", &[&"0.2.0"])).rect());
+    menus.into_iter().chain(button).collect()
+}
+
+/// In the smallest window and in every language, also beside the button for a new version.
+#[test]
+fn every_menu_is_in_reach_in_a_small_window() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let mut bad = Vec::new();
+    for new_version in [false, true] {
+        if new_version {
+            // a build of one's own has no newer one
+            let program = rust_bausteine::update::Program { version: "0.1.0", ..update::PROGRAM };
+            rig.app().update = rust_bausteine::update::Updater::new(program);
+            rig.app().conf.update.found = "0.2.0".into();
+        }
+        for (code, ..) in lang::BUILT_IN {
+            lang::set_language(code);
+            for size in [vec2(360.0, 240.0), vec2(480.0, 360.0), vec2(620.0, 400.0)] {
+                rig.h.set_size(size);
+                rig.h.run_steps(4);
+                let rects = menu_bar_places(&rig, new_version);
+                let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let covered = |at: usize| rects[..at].iter().any(|rect| rect.shrink(1.0).intersects(rects[at]));
+                if (0..rects.len()).any(|at| !window.contains_rect(rects[at]) || covered(at)) {
+                    bad.push(format!("{code} in {size}, new version: {new_version}: {rects:?}"));
+                }
+            }
+        }
+    }
+    lang::set_language("en");
+    assert!(bad.is_empty(), "{} menu bars:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// The name of what has the focus, for programs that read the screen aloud.
@@ -1634,11 +1963,156 @@ fn the_help_can_be_read_with_the_keys() {
     }
 }
 
-/// In every dialog and in small windows too: the buttons can be seen, and Tab goes round in the dialog.
+/// The keys also move the bytes of a file and the report of a run, which scroll in a window that does not.
 #[test]
-fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
+fn bytes_and_reports_can_be_read_with_the_keys() {
     let _language = LANGUAGE.lock();
     use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let bytes = rig.file("bytes.png");
+    std::fs::write(&bytes, [b'x'; 16 * 60]).unwrap();
+    // lines that are wider than the window
+    let long = "x".repeat(80);
+    let files: Vec<_> = (0..60).map(|number| rig.file(&format!("{long} gone{number:02}.png"))).collect();
+    rig.h.set_size(vec2(480.0, 360.0));
+    rig.app().open_dialog(dialogs::Hex::new(&bytes));
+    // the keys to the end, back to the start, and the same again with the arrows
+    let read = |rig: &mut Rig, at_end: &dyn Fn(&Rig) -> bool, at_start: &dyn Fn(&Rig) -> bool| {
+        rig.h.run_steps(5);
+        for (key, times, there) in [
+            (Key::PageDown, 40, at_end),
+            (Key::PageUp, 40, at_start),
+            (Key::ArrowDown, 150, at_end),
+            (Key::ArrowUp, 150, at_start),
+        ] {
+            for _ in 0..times {
+                rig.h.key_press(key);
+                rig.h.run_steps(2);
+            }
+            rig.h.run_steps(20);
+            assert!(there(rig), "{key:?}");
+        }
+    };
+    let there = |rig: &Rig, line: &str| rig.h.query_by_label_contains(line).is_some();
+    read(&mut rig, &|rig| there(rig, "000003B0"), &|rig| there(rig, "00000000"));
+    // to the side as well
+    let left = |rig: &Rig| rig.h.get_by_label_contains("00000000").rect().left();
+    let start = left(&rig);
+    rig.h.key_press(Key::ArrowRight);
+    rig.h.run_steps(20);
+    assert!(left(&rig) < start - 20.0, "{} and {start}", left(&rig));
+
+    rig.app().open_dialog(dialogs::BatchDialog::new(files, batch::Batch::default()));
+    rig.h.run_steps(2);
+    rig.h.get_by_label("Start").click();
+    rig.h.run_steps(2);
+    rig.wait(|app| app.job.is_none() && app.dialog.is_some());
+    let report = |rig: &Rig| rig.h.get_by_label_contains("Done: 0, not possible: 60").rect();
+    let close = |rig: &Rig| rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect();
+    rig.h.run_steps(5);
+    assert!(report(&rig).width() < 480.0, "{}", report(&rig));
+    read(&mut rig, &|rig| report(rig).bottom() < close(rig).top(), &|rig| report(rig).top() > 0.0);
+}
+
+/// Before and during a search the empty list says nothing, after it that there is nothing.
+#[test]
+fn a_search_without_result_says_so() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_dialog(dialogs::Search::new(folder));
+    rig.h.run_steps(3);
+    let search = |rig: &mut Rig, text: &str| {
+        rig.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name contains").focus();
+        rig.h.run_steps(2);
+        rig.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        rig.h.event(egui::Event::Text(text.into()));
+        rig.h.run_steps(2);
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Search").click();
+        rig.h.run_steps(2);
+    };
+    assert!(rig.h.query_by_label("Nothing found").is_none(), "nobody has searched yet");
+    search(&mut rig, "zzz");
+    rig.wait_for_label("Nothing found");
+    search(&mut rig, "p2");
+    rig.wait_for_label("p2.png");
+    assert!(rig.h.query_by_label("Nothing found").is_none());
+}
+
+/// The fields of a new picture have a name that can be seen, and it belongs to them.
+#[test]
+fn the_fields_of_a_new_picture_have_names() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().open_dialog(dialogs::NewPicture::default());
+    rig.h.run_steps(3);
+    for name in ["Width", "Height", "Colour"] {
+        let shown = rig.h.get_by_role_and_label(egui::accesskit::Role::Label, name);
+        let label = shown.accesskit_node().id();
+        let field = rig.h.root().children_recursive().find(|node| {
+            let node = node.accesskit_node();
+            node.labelled_by().any(|by| by.id() == label)
+        });
+        let field = field.unwrap_or_else(|| panic!("{name} belongs to nothing"));
+        assert!(field.rect().left() > shown.rect().right() && field.rect().y_range().contains(shown.rect().center().y));
+    }
+}
+
+#[test]
+fn the_window_for_plugins_names_their_folder() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().run(Command::Plugins);
+    rig.h.run_steps(3);
+    let folder = conf::settings_dir().join("Plugins");
+    assert!(rig.h.query_by_label(&folder.display().to_string()).is_some());
+}
+
+/// The keys the person has chosen are not lost by one click, and the window comes back after the answer.
+#[test]
+fn resetting_all_keys_asks_first() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().conf.keys.set(Command::Open, &[(0, Key::K)]);
+    let click = |rig: &mut Rig, name: &str| {
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, name).click();
+        rig.h.run_steps(4);
+    };
+    let title = |rig: &mut Rig| rig.app().dialog.as_ref().map(|dialog| dialog.title());
+    for (command, window) in [(Command::Help, "Keys and mouse"), (Command::Settings, "Settings")] {
+        rig.app().run(command);
+        rig.h.run_steps(3);
+        if command == Command::Settings {
+            click(&mut rig, "Key bindings");
+        }
+        // the changes are lost for good: Enter alone keeps them
+        let by_keys = [(Key::Tab, Modifiers::SHIFT), (Key::Enter, NONE)];
+        for (keys, still) in [(&[(Key::Escape, NONE)][..], true), (&[(Key::Enter, NONE)], true), (&by_keys, false)] {
+            rig.app().conf.keys.set(Command::Open, &[(0, Key::K)]);
+            click(&mut rig, "Reset all keys");
+            assert_eq!(title(&mut rig).as_deref(), Some("Reset all keys"));
+            assert_eq!(focused(&rig).as_deref(), Some("Cancel"));
+            for &(key, modifiers) in keys {
+                press(&mut rig, modifiers, key);
+            }
+            assert_eq!(rig.app().conf.keys.is_changed(Command::Open), still, "{keys:?}");
+            assert_eq!(title(&mut rig).as_deref(), Some(window));
+            assert!(rig.h.query_by_label("Click a key to change it.").is_some());
+        }
+    }
+}
+
+/// In every dialog and in small windows too: Tab goes round in the dialog.
+#[test]
+fn tab_goes_round_in_every_dialog() {
+    let _language = LANGUAGE.lock();
     let mut rig = Rig::new(2);
     rig.app().conf.batch.changes =
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
@@ -1649,14 +2123,6 @@ fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
         {
             rig.app().run(command);
             rig.h.run_steps(5);
-            let role = egui::accesskit::Role::Button;
-            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let ends: Vec<_> = ["Close", "Cancel"]
-                .iter()
-                .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
-                .map(|node| node.rect())
-                .collect();
-            assert!(ends.iter().any(|rect| window.contains_rect(*rect)), "{command:?} in {size}: {ends:?}");
             let layer = rig.app().dialog.as_ref().map(|dialog| ui::dialog_id(&**dialog)).unwrap();
             let mut reached = Vec::new();
             // the list of the keys is long
@@ -1684,6 +2150,81 @@ fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
             rig.h.run_steps(2);
         }
     }
+}
+
+/// The windows that no command of `MENU_COMMANDS` opens.
+fn other_dialogs(rig: &Rig) -> Vec<Box<dyn dialogs::Dialog>> {
+    let picture = rig.file("p1.png");
+    let transfer = dialogs::Transfer { files: vec![picture.clone()], copy: false, to: None };
+    let question = tf("Move {} to the recycle bin?", &[&"p1.png"]);
+    vec![
+        Box::new(dialogs::Confirm::new(tr("Delete"), question, |_| {})),
+        Box::new(dialogs::Unsaved(None)),
+        Box::new(dialogs::Rename::new(picture)),
+        Box::new(transfer),
+        Box::new(dialogs::Overlay::default()),
+        Box::new(dialogs::FoundText("text".into())),
+    ]
+}
+
+/// Whether the open dialog is in the window as a whole, with its last button in it; otherwise where they are.
+fn dialog_fits(rig: &mut Rig, size: egui::Vec2) -> Result<(), String> {
+    use egui_kittest::kittest::Queryable;
+    rig.h.run_steps(4);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    let id = ui::dialog_id(&**rig.app().dialog.as_ref().unwrap());
+    let area = rig.h.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+    let role = egui::accesskit::Role::Button;
+    // the toolbar can have the same word, in French for example, but further up
+    let end = [tr("Close"), tr("Cancel")]
+        .iter()
+        .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
+        .map(|node| node.rect())
+        .max_by(|one, other| one.bottom().total_cmp(&other.bottom()));
+    // half a point is lost to rounding
+    let fits = window.expand(0.5).contains_rect(area) && end.is_some_and(|end| area.contains_rect(end));
+    if fits { Ok(()) } else { Err(format!("{area}, {end:?}")) }
+}
+
+/// In every language: no window is larger than the program, however small that is, and its buttons are all to be seen.
+#[test]
+fn every_dialog_fits_into_a_small_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    rig.app().conf.batch.changes =
+        batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
+    let mut bad = Vec::new();
+    let mut check = |rig: &mut Rig, size: egui::Vec2, what: String| {
+        // a list that has just come from a thread moves the window in the next frame
+        if let Err(place) = dialog_fits(rig, size).or_else(|_| dialog_fits(rig, size)) {
+            bad.push(format!("{what} in {size}: {place}"));
+        }
+    };
+    for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
+        rig.h.set_size(size);
+        for (code, ..) in lang::BUILT_IN {
+            lang::set_language(code);
+            let no_dialog = [Command::Thumbs, Command::About];
+            for &command in ui::MENU_COMMANDS.iter().filter(|command| !no_dialog.contains(command)) {
+                rig.app().run(command);
+                check(&mut rig, size, format!("{code} {command:?}"));
+            }
+            for dialog in other_dialogs(&rig) {
+                let title = dialog.title();
+                rig.app().dialog = Some(dialog);
+                check(&mut rig, size, format!("{code} {title}"));
+            }
+            rig.app().run(Command::Settings);
+            rig.h.run_steps(2);
+            for tab in ["Browsing", "Editing", "Key bindings", "Program"] {
+                rig.h.get_by_role_and_label(egui::accesskit::Role::Button, lang::tr_any(tab).as_str()).click();
+                check(&mut rig, size, format!("{code} Settings, {tab}"));
+            }
+        }
+    }
+    lang::set_language("en");
+    assert!(bad.is_empty(), "{} windows:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// The windows about the program and what is new in it come from rust-bausteine, all of them drawn in one place.
@@ -1879,6 +2420,156 @@ fn a_folder_that_is_added_is_read_in_the_background() {
         rig.h.step();
         assert!(begin.elapsed() < Duration::from_secs(20));
     }
+}
+
+#[test]
+fn a_folder_that_is_added_and_cannot_be_read_is_named() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (locked, folder) = (rig.file("locked"), rig.dir.path().to_path_buf());
+    std::fs::create_dir(&locked).unwrap();
+    if !lock_folder(&locked, true) {
+        return;
+    }
+    let error = unreadable(&locked);
+    rig.app().open_dialog(dialogs::Join::default());
+    rig.h.run_steps(2);
+    rig.h.input_mut().dropped_files.extend([&locked, &folder].map(|path| Arc::new(Dropped(path.clone())) as _));
+    rig.wait_for_label("Files: 2");
+    lock_folder(&locked, false);
+    let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
+    assert_eq!(told(&rig), 1);
+    // the next thing that is added can be read
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    rig.wait_for_label("Files: 4");
+    assert_eq!(told(&rig), 0);
+}
+
+/// What is told about this folder, in the words of the system.
+fn unreadable(folder: &Path) -> String {
+    folder_error(folder, &std::fs::read_dir(folder).unwrap_err())
+}
+
+/// The reason begins at once, and the wheel or the keys lead to the end of the path.
+#[test]
+fn why_a_folder_cannot_be_read_is_seen_in_a_small_window() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let gone = |rig: &Rig, code: &str| rig.file(&format!("{code}{}", " gone".repeat(20)));
+    let error = std::fs::read_dir(gone(&rig, "en")).unwrap_err().to_string();
+    let reason: String = error.split(' ').take(3).collect();
+    // the rows of the text that are not cut off, without the spaces at which it is broken
+    let seen = |rig: &Rig, start: &str| {
+        let text = rig.h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => Some((text, shape.clip_rect)),
+            _ => None,
+        });
+        let (text, clip) = text.unwrap();
+        let rows = text.galley.rows.iter().filter(|row| clip.contains_rect(row.rect().translate(text.pos.to_vec2())));
+        rows.map(|row| row.text()).collect::<String>().replace(' ', "")
+    };
+    rig.key(NONE, Key::T);
+    rig.h.set_size(vec2(360.0, 240.0));
+    rig.h.run_steps(2);
+    let point = egui::pos2(260.0, 180.0);
+    for (code, ..) in lang::BUILT_IN {
+        lang::set_language(code);
+        // each folder begins at the top again
+        let folder = gone(&rig, code);
+        rig.app().thumbs.open(&folder);
+        rig.wait(|app| !app.thumbs.loading());
+        rig.h.run_steps(4);
+        let start = tr("The folder cannot be read: {}").replace("{}", "");
+        let first = seen(&rig, &start);
+        assert!(first.contains(&(start.replace(' ', "") + &reason)), "{code}: {first}");
+        mouse(&mut rig, point, None);
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -20.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        rig.h.run_steps(30);
+        let last = seen(&rig, &start);
+        assert!(last.ends_with("gonegone"), "{code}: {last}");
+        let mut press = |key| {
+            (0..8).for_each(|_| rig.h.key_press(key));
+            rig.h.run_steps(30);
+            seen(&rig, &start)
+        };
+        assert_eq!([press(Key::PageUp), press(Key::PageDown)], [&*first, &last], "{code}");
+        assert_eq!([press(Key::ArrowUp), press(Key::ArrowDown)], [&*first, &last], "{code}");
+    }
+    lang::set_language("en");
+}
+
+/// On several lines each one stands in the middle, with its letters as close together as ever.
+#[test]
+fn what_stands_in_an_empty_overview_is_centered() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let (gone, empty) = (rig.file(&"gone ".repeat(20)), rig.file("empty"));
+    std::fs::create_dir(&empty).unwrap();
+    rig.key(NONE, Key::T);
+    for (folder, size, start) in [
+        (&gone, vec2(700.0, 450.0), "The folder cannot be read: "),
+        (&empty, vec2(360.0, 300.0), "There are no pictures in this folder."),
+    ] {
+        rig.h.set_size(size);
+        rig.app().thumbs.open(folder);
+        rig.wait(|app| !app.thumbs.loading());
+        rig.h.run_steps(4);
+        let text = rig.h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => Some((text, shape.clip_rect)),
+            _ => None,
+        });
+        let (text, clip) = text.unwrap();
+        let rows = &text.galley.rows;
+        assert!(rows.len() > 1 && !text.galley.job.justify, "{start}: {} rows", rows.len());
+        for row in rows {
+            let place = row.rect().translate(text.pos.to_vec2());
+            assert!((place.center().x - clip.center().x).abs() < 8.0, "{start}: {place} in {clip}");
+        }
+    }
+}
+
+/// One that is gone stands for all that cannot be read.
+#[test]
+fn a_folder_that_cannot_be_read_does_not_look_empty() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let gone = rig.file("gone");
+    let error = unreadable(&gone);
+    let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
+    rig.key(NONE, Key::T);
+    rig.app().thumbs.open(&gone);
+    rig.wait(|app| !app.thumbs.loading());
+    rig.h.run_steps(2);
+    assert_eq!(told(&rig), 1);
+    // the next folder can be read
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().thumbs.open(&folder);
+    rig.wait(|app| app.thumbs.files.len() == 1);
+    rig.h.run_steps(2);
+    assert_eq!(told(&rig), 0);
+
+    rig.app().open_dialog(dialogs::Search::new(gone));
+    rig.h.run_steps(2);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Search").click();
+    let begin = Instant::now();
+    while told(&rig) == 0 {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+    // nobody has looked, so nobody can say that there is nothing
+    for _ in 0..50 {
+        rig.h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(told(&rig) == 1 && rig.h.query_by_label("Nothing found").is_none());
 }
 
 #[test]

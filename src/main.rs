@@ -33,6 +33,7 @@ use eframe::egui::{self, Key, ViewportCommand, vec2};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
+use rayon::prelude::*;
 use rust_bausteine::settings::Problem;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,8 @@ pub const ICON: &[u8] = include_bytes!("../packaging/icon.png");
 
 pub type Frames = Vec<(Arc<RgbaImage>, u32)>;
 type Loaded = (PathBuf, usize, Result<Arc<img::Doc>, String>);
+/// The files of a folder, or why it cannot be read.
+pub type Listing = Result<Vec<PathBuf>, String>;
 /// What a job in the background leaves to do in the window.
 pub type Then = Box<dyn FnOnce(&mut App) + Send>;
 
@@ -219,7 +222,9 @@ pub struct App {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     /// a folder, the file in it that was opened, and the listing on its way
-    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Vec<PathBuf>>)>,
+    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Listing>)>,
+    /// the person's own list, while it is being sorted
+    sorted_rx: Option<Receiver<Vec<PathBuf>>>,
     /// dropped on the window, but not opened yet
     dropped: Vec<PathBuf>,
     closing: bool,
@@ -339,7 +344,7 @@ fn loaded_bytes(loaded: &Loaded) -> usize {
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
         let result = caught(|| img::load(&path, page, rotate)).flatten();
-        let result = result.map_err(|error| if path.exists() { error } else { tr(view::NO_FILE).into() });
+        let result = result.map_err(|error| if path.exists() { error } else { tr(img::NO_FILE).into() });
         let _ = tx.send((path, page, result.map(Arc::new)));
         if let Some(context) = ctx {
             context.request_repaint();
@@ -410,13 +415,30 @@ impl PartialEq for NaturalName {
 impl Eq for NaturalName {}
 
 /// The pictures of a folder.
-pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
+pub fn list_folder(dir: &Path) -> Listing {
     list_files(dir, img::is_picture, Sort::Name, false)
 }
 
 /// Everything in a folder that can be shown: pictures, video and sound.
-fn list_viewable(dir: &Path, key: Sort, down: bool) -> Vec<PathBuf> {
+fn list_viewable(dir: &Path, key: Sort, down: bool) -> Listing {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
+}
+
+/// The name of the threads for that.
+const BESIDE_THE_WINDOW: &str = "beside the window";
+
+/// Long work split for several threads gets some of its own here: loading and drawing wait for those of rayon, and this
+/// would keep them.
+fn beside_the_window<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    static THREADS: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        // two on a computer with four: one is no faster than none, and more slow down what is loaded meanwhile
+        let count = 1 + rayon::current_num_threads() / 4;
+        rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|_| BESIDE_THE_WINDOW.into()).build().ok()
+    });
+    match &*THREADS {
+        Some(threads) => threads.install(work),
+        None => work(),
+    }
 }
 
 /// Does what may take long on a thread, and wakes the window when the answer is there.
@@ -437,21 +459,25 @@ pub fn list_sorted_in_back(
     key: Sort,
     down: bool,
     ctx: egui::Context,
-) -> Receiver<Vec<PathBuf>> {
+) -> Receiver<Listing> {
     in_back(&ctx, move || {
-        let mut list = list_viewable(&dir, key, down);
+        let mut list = list_viewable(&dir, key, down)?;
         if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
             list.insert(0, path);
         }
-        list
+        Ok(list)
     })
 }
 
-fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Vec<PathBuf> {
+/// What to say about a folder that cannot be read. The reason comes first: a small window may not have room for all.
+pub fn folder_error(dir: &Path, error: &std::io::Error) -> String {
+    tf("The folder cannot be read: {}", &[&format!("{error}: {}", dir.display())])
+}
+
+fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Listing {
     let mut known = HashMap::new();
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+        .map_err(|error| folder_error(dir, &error))?
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -471,24 +497,31 @@ fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool)
     // by name first, which also puts files in order that have the same date or size
     sort(&mut list, Sort::Name, key == Sort::Name && down);
     if key != Sort::Name {
-        sort_with(&mut list, key, down, |path| known.remove(path));
+        sort_with(&mut list, key, down, |path| known.remove(path), img::date_taken);
     }
-    list
+    Ok(list)
 }
 
 fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
-    sort_with(list, key, down, |path| std::fs::metadata(path).ok());
+    sort_with(list, key, down, |path| std::fs::metadata(path).ok(), img::date_taken);
 }
 
-/// `meta` is asked once for each file.
-fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>) {
+/// `meta` and `taken` are asked once for each file.
+fn sort_with(
+    list: &mut [PathBuf],
+    key: Sort,
+    down: bool,
+    mut meta: impl FnMut(&Path) -> Option<std::fs::Metadata>,
+    taken: impl Fn(&Path) -> Option<String> + Sync,
+) {
     let name = |path: &Path| NaturalName(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
     match key {
         Sort::Off => return,
         Sort::Name => list.sort_by_cached_key(|path| name(path)),
         Sort::Date => list.sort_by_cached_key(|path| meta(path).and_then(|metadata| metadata.modified().ok())),
         Sort::Size => list.sort_by_cached_key(|path| meta(path).map(|metadata| metadata.len())),
-        Sort::Taken => list.sort_by_cached_key(|path| img::date_taken(path)),
+        // each file has to be opened
+        Sort::Taken => beside_the_window(|| list.par_sort_by_cached_key(|path| taken(path))),
         Sort::Ending => list.sort_by_cached_key(|path| (img::ending(path), name(path))),
     }
     if down {
@@ -498,21 +531,33 @@ fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&
 
 /// Whether the ending of the name says a format that can be written.
 pub fn can_be_saved(path: &Path) -> bool {
-    let ending = img::ending(path);
-    img::FORMATS.iter().any(|format| format.0 == ending) || matches!(&*ending, "jpeg" | "tiff")
+    img::format_to_save(&img::ending(path)).is_some()
+}
+
+/// Saves the file shown, with `frames` as they are by now.
+fn save_shown(doc: &img::Doc, frames: &Frames, to: &Path, options: &img::SaveOptions) -> Result<(), String> {
+    doc.check_whole(to)?;
+    if doc.pages < 2 || !img::is_tiff(to) {
+        return img::save(frames, to, options, doc.exif.as_deref());
+    }
+    // the other pages of the file must not get lost
+    let page = |index, img, millis| Ok(if index == doc.page { frames[0].clone() } else { (img, millis) });
+    img::save_pages(doc, false, to, options, true, page)
 }
 
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
-        for (frame, _) in &mut app.frames {
-            let picture = Arc::make_mut(frame);
-            if let Err(error) = ops.iter().try_for_each(|op| op.run(picture, None)) {
-                app.message = Some((tr("Error:").into(), error));
+        // when only some frames can be changed the picture stays as it is in the file
+        let mut frames = app.frames.clone();
+        match batch::apply_ops(&mut frames, &ops, None) {
+            Ok(()) => {
+                app.frames = frames;
+                app.dirty |= !ops.is_empty();
             }
+            Err(error) => app.message = Some((tr("Error:").into(), error)),
         }
         app.view.changed();
-        app.dirty |= !ops.is_empty();
         use sys::WallpaperMode::*;
         [(copy, Command::Copy), (print, Command::Print)]
             .into_iter()
@@ -573,6 +618,7 @@ impl App {
             tx,
             rx,
             list_rx: None,
+            sorted_rx: None,
             dropped: Vec::new(),
             closing: false,
             last_title: String::new(),
@@ -621,7 +667,7 @@ impl App {
             }
             [folder] if folder.is_dir() => {
                 // a slideshow needs the list before it starts
-                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending);
+                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending).unwrap_or_default();
                 if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
@@ -741,8 +787,14 @@ impl App {
     }
 
     /// The files a command works on: those picked in the overview or the one shown.
+    fn picked_paths(&self) -> impl Iterator<Item = &Path> {
+        let shown = self.path().filter(|_| !self.in_thumbs);
+        let picked = self.in_thumbs.then(|| self.thumbs.picked_paths());
+        shown.into_iter().chain(picked.into_iter().flatten())
+    }
+
     pub fn picked(&self) -> Vec<PathBuf> {
-        if self.in_thumbs { self.thumbs.picked() } else { self.path().map(Path::to_path_buf).into_iter().collect() }
+        self.picked_paths().map(Path::to_path_buf).collect()
     }
 
     // ---- opening and browsing ----
@@ -788,7 +840,7 @@ impl App {
     pub fn set_list(&mut self, files: Vec<PathBuf>, index: usize) {
         self.files = files.into_iter().map(|file| std::path::absolute(&file).unwrap_or(file)).collect();
         self.files_are_own_list = true;
-        self.list_rx = None;
+        (self.list_rx, self.sorted_rx) = (None, None);
         self.in_thumbs = false;
         self.go_to(index);
     }
@@ -869,6 +921,7 @@ impl App {
     fn load_step(&mut self) {
         self.take_loaded();
         self.take_listing();
+        self.take_sorted();
         self.loading_since = self.wanted.as_ref().map(|_| self.loading_since.unwrap_or_else(Instant::now));
         if let Some(since) = self.loading_since
             && since.elapsed() < SLOW_LOAD
@@ -923,7 +976,9 @@ impl App {
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
         let Some((_, opened, rx)) = &self.list_rx else { return };
-        let Ok(list) = rx.try_recv() else { return };
+        let Ok(listing) = rx.try_recv() else { return };
+        // a folder that cannot be read leaves the list as it is; the overview says why
+        let list = listing.unwrap_or_default();
         // nothing when only a folder was opened
         let now = self.current().or(opened.as_deref());
         let place = now.map(|now| list.iter().position(|file| file == now));
@@ -933,6 +988,27 @@ impl App {
             let next = self.next_place.unwrap_or(self.position).min(list.len());
             self.next_place = (place == Some(None)).then_some(next);
             self.position = place.flatten().unwrap_or(next.min(list.len() - 1));
+            self.files = list;
+        }
+    }
+
+    /// Sorts the person's own list on a thread: some orders have to look into each file.
+    fn sort_own_list(&mut self) {
+        let (mut files, key, down) = (self.files.clone(), self.conf.sort, self.conf.sort_descending);
+        self.sorted_rx = Some(in_back(&self.ctx, move || {
+            sort(&mut files, key, down);
+            files
+        }));
+    }
+
+    /// Takes in the person's own list once it is sorted. The place stays at the same file.
+    fn take_sorted(&mut self) {
+        let Some(list) = self.sorted_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.sorted_rx = None;
+        // another list has taken its place, or it was cleared
+        if self.files_are_own_list && list.len() == self.files.len() {
+            let now = self.files.get(self.position);
+            self.position = list.iter().position(|file| Some(file) == now).unwrap_or(0);
             self.files = list;
         }
     }
@@ -1089,7 +1165,7 @@ impl App {
         }
         let (mut frames, part) = (self.frames.clone(), self.selection);
         self.run_in_background(tr("Working …"), move || {
-            let result = frames.iter_mut().try_for_each(|(frame, _)| op.run(Arc::make_mut(frame), part));
+            let result = batch::apply_ops(&mut frames, std::slice::from_ref(&op), part);
             Box::new(move |app| match result {
                 Ok(()) => app.set_changed_frames(frames, op.in_place()),
                 Err(error) => app.error(error),
@@ -1133,17 +1209,7 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let (frames, path) = (self.frames.clone(), to.clone());
         self.run_in_background(tr("Saving …"), move || {
-            // the other pages of the file must not get lost
-            let result = if let Err(error) = doc.check_whole(&path) {
-                Err(error)
-            } else if doc.pages > 1 && img::is_tiff(&path) {
-                img::all_pages(&doc, false).and_then(|mut all| {
-                    all[doc.page] = frames[0].clone();
-                    img::save(&all, &path, &options, None)
-                })
-            } else {
-                img::save(&frames, &path, &options, doc.exif.as_deref())
-            };
+            let result = save_shown(&doc, &frames, &path, &options);
             Box::new(move |app| match result {
                 Err(error) => app.error(error),
                 Ok(()) => {
@@ -1214,6 +1280,9 @@ impl App {
         }
         self.thumbs.files_changed(gone, renamed);
         // a list on its way may still have the old names
+        if self.sorted_rx.is_some() {
+            self.sort_own_list();
+        }
         match self.list_rx.take() {
             Some((_, Some(path), _)) => {
                 let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
@@ -1327,8 +1396,9 @@ impl App {
             | Capture | Scan | Status | Toolbar | PageBar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers
             | Minimize | Sort(_) | SortDown | Help | CommandLine | Update | WhatsNew | About => true,
             Wall(sys::WallpaperMode::Previous) => true,
-            Rename => self.picked().len() == 1,
-            MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
+            // asked for with every frame, and there can be thousands
+            Rename => self.picked_paths().take(2).count() == 1,
+            MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => self.picked_paths().next().is_some(),
             Random => files && self.files.len() > 1,
             Next | Last | AutoView | Previous | First => files && (self.files.len() > 1 || self.next_place.is_some()),
             SlideshowNow => files || !self.thumbs.files.is_empty(),
@@ -1336,7 +1406,7 @@ impl App {
             Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
             Clear => open || (self.player.is_some() && !self.in_thumbs),
             // with this setting off nothing would seem to happen
-            Lossless(_) => self.conf.rotate_exif && self.picked().iter().any(|path| img::is_jpeg(path)),
+            Lossless(_) => self.conf.rotate_exif && self.picked_paths().any(img::is_jpeg),
             _ => self.allowed_on_picture(command, open, page, pages),
         }
     }
@@ -1710,24 +1780,22 @@ impl App {
 
     /// Saves every page of the file, one PNG each, into a folder asked for.
     fn extract_pages(&mut self) {
-        if let (Some(doc), Some(dir)) = (self.doc.clone(), rfd::FileDialog::new().pick_folder()) {
-            let (frames, rotate) = (self.frames.clone(), self.conf.rotate_exif);
-            self.run_in_background(tr("Saving …"), move || {
-                let name = doc.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let all = if frames.len() > 1 { Ok(frames) } else { img::all_pages(&doc, rotate) };
-                let result = all.and_then(|all| {
-                    all.into_iter().enumerate().try_for_each(|(index, frame)| {
-                        img::save(
-                            &[frame],
-                            &dir.join(format!("{name}_{:03}.png", index + 1)),
-                            &Default::default(),
-                            None,
-                        )
-                    })
-                });
-                Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
-            });
+        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+            self.extract_pages_to(folder);
         }
+    }
+
+    fn extract_pages_to(&mut self, folder: PathBuf) {
+        let Some(doc) = &self.doc else { return };
+        // the frames of an animation as they are now; pages are read from the file
+        let doc = img::Doc { frames: self.frames.clone(), ..(**doc).clone() };
+        let rotate = self.conf.rotate_exif;
+        self.run_in_background(tr("Saving …"), move || {
+            // what is there already stays, as in the batch
+            let place = |to: PathBuf| Ok(batch::free_place(&to).unwrap_or(to));
+            let result = batch::extract_pages(&doc, &folder, "png", &Default::default(), &[], rotate, place);
+            Box::new(move |app| result.unwrap_or_else(|error| app.error(error)))
+        });
     }
 
     fn open_hex(&mut self) {
@@ -1750,15 +1818,12 @@ impl App {
     }
 
     fn resort(&mut self) {
-        let now = self.files.get(self.position).cloned();
-        match now.as_ref() {
+        match self.files.get(self.position).cloned() {
+            _ if self.files_are_own_list => self.sort_own_list(),
             // the folder is read again in the background, sorted; its list then takes the place of this one
-            Some(path) if !self.files_are_own_list => self.read_folder_of(path),
+            Some(path) => self.read_folder_of(&path),
             None if self.list_rx.is_some() => self.files_changed(&[], &[]),
-            _ => {
-                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-                self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
-            }
+            None => {}
         }
         self.thumbs.refresh();
     }
@@ -1779,7 +1844,7 @@ impl App {
         if focus.and_then(|id| self.ctx.read_response(id)).is_some_and(|response| response.sense.senses_drag()) {
             return;
         }
-        let events = self.ctx.input(|picture| picture.events.clone());
+        let events = self.ctx.input(|input| input.events.clone());
         for event in events {
             match event {
                 // the system reports Ctrl+C and Ctrl+X like this
@@ -1807,8 +1872,10 @@ impl App {
 
     /// Text that was pasted: a file name, when it names a file.
     fn paste_text(&mut self, text: &str) {
-        // copied files come as their names
-        let path = PathBuf::from(text.trim().trim_matches('"').trim_start_matches("file://"));
+        let text = text.trim().trim_matches('"');
+        // copied files come as their names or addresses, and not every program writes `%20` for a space in these
+        let path = sys::from_uri(text).filter(|path| path.is_file());
+        let path = path.unwrap_or_else(|| text.trim_start_matches("file://").into());
         if path.is_file() {
             self.save_changes_then(move |app| app.open(&path));
         }

@@ -200,15 +200,27 @@ mod os {
 mod tests {
     use super::*;
 
+    /// Whether this computer can recognize English, asked without the code that is tested. A server often cannot.
+    fn recognition() -> bool {
+        #[cfg(windows)]
+        return windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages().is_ok();
+        #[cfg(not(windows))]
+        std::process::Command::new("tesseract")
+            .arg("--list-langs")
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).lines().any(|line| line == "eng"))
+    }
+
     #[test]
     fn text_in_a_picture_is_read() {
         let mut picture = RgbaImage::from_pixel(700, 200, image::Rgba([255; 4]));
         let text = crate::ops::Text { text: "Pixel Panel\n12345".into(), color: [0, 0, 0, 255], ..Default::default() };
         crate::ops::Op::Text(text).run(&mut picture, None).unwrap();
-        match os::read_text(&picture, "en") {
-            Ok(found) => assert_eq!(found.split_whitespace().collect::<Vec<_>>(), ["Pixel", "Panel", "12345"]),
-            // a server has no recognition
-            Err(error) => assert!(error.contains(": "), "{error}"),
+        let found = os::read_text(&picture, "en");
+        if !recognition() {
+            assert!(found.is_err());
+            return crate::media::tests::nothing_checked("the recognition of text");
         }
+        assert_eq!(found.unwrap().split_whitespace().collect::<Vec<_>>(), ["Pixel", "Panel", "12345"]);
     }
 }

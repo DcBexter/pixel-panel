@@ -1,5 +1,5 @@
 //! The window around the picture: menus, toolbar, status bar.
-use crate::batch::{FileFacts, fill_pattern};
+use crate::batch::{FileFacts, fill_pattern, fill_text};
 use crate::conf::{Conf, Fit, Look, Sort};
 use crate::dialogs::Dialog;
 use crate::img::JpegTurn;
@@ -139,13 +139,14 @@ pub fn bold(text: impl Into<String>) -> egui::RichText {
 }
 
 /// A button that shows a colour, with a line around it: white is not to be seen on white otherwise.
-pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
     ui.scope(|ui| {
         // egui paints the line with the fill
         let inactive = &mut ui.visuals_mut().widgets.inactive;
         inactive.bg_fill = inactive.bg_stroke.color;
-        with_spoken_name(add(ui), name);
-    });
+        with_spoken_name(add(ui), name)
+    })
+    .inner
 }
 
 /// Gives a field a name for programs that read the screen aloud.
@@ -391,24 +392,39 @@ impl App {
         }
     }
 
+    /// The menus take a second line in a narrow window: every one of them has to be in reach.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        look::menu_bar(ui, |ui| {
-            menu(ui, tr("File"), |ui| self.menu_file(ui));
-            menu(ui, tr("Edit"), |ui| self.menu_edit(ui));
-            menu(ui, tr("Image"), |ui| self.menu_image(ui));
-            menu(ui, tr("Options"), |ui| self.menu_options(ui));
-            menu(ui, tr("View"), |ui| self.menu_view(ui));
-            menu(ui, tr("Help"), |ui| {
-                ui.set_min_width(200.0);
-                self.entry(ui, Command::Help);
-                self.entry(ui, Command::CommandLine);
-                ui.separator();
-                self.entry(ui, Command::Update);
-                self.entry(ui, Command::WhatsNew);
-                self.entry(ui, Command::About);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
+        look::menu_bar(ui, |ui| ui.horizontal_wrapped(|ui| self.menus(ui)));
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        menu(ui, tr("File"), |ui| self.menu_file(ui));
+        menu(ui, tr("Edit"), |ui| self.menu_edit(ui));
+        menu(ui, tr("Image"), |ui| self.menu_image(ui));
+        menu(ui, tr("Options"), |ui| self.menu_options(ui));
+        menu(ui, tr("View"), |ui| self.menu_view(ui));
+        menu(ui, tr("Help"), |ui| self.menu_help(ui));
+        // as wide as it was in the last frame: it must not stand on the menus
+        let id = ui.scope_id().with("update");
+        let width: f32 = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
+        let button = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            self.update.button(ui, &self.conf.update);
+            ui.min_rect().width()
         });
+        ui.data_mut(|data| data.insert_temp(id, button.inner));
+    }
+
+    fn menu_help(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(200.0);
+        self.entry(ui, Command::Help);
+        self.entry(ui, Command::CommandLine);
+        ui.separator();
+        self.entry(ui, Command::Update);
+        self.entry(ui, Command::WhatsNew);
+        self.entry(ui, Command::About);
     }
 
     fn recent(&mut self, ui: &mut egui::Ui, folders: bool) {
@@ -837,7 +853,7 @@ impl App {
             Some(_) => &self.conf.slideshow_text,
             None => &self.conf.fullscreen_text,
         };
-        let mut text = fill_pattern(pattern, &FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0));
+        let mut text = fill_text(pattern, &FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0));
         if self.slideshow.as_ref().is_some_and(|slideshow| slideshow.paused) {
             text = format!("{}  {text}", icon::PAUSE);
         }

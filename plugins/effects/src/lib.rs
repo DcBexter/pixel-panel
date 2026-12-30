@@ -10,7 +10,7 @@ pub struct Info {
     endings: *const c_char,
     effects: *const c_char,
 }
-// the texts never change
+// SAFETY: the texts are part of the library and never change
 unsafe impl Sync for Info {}
 
 #[repr(C)]
@@ -83,7 +83,9 @@ fn apply(index: u32, strength: i32, width: usize, height: usize, pixels: &mut [u
 /// `from` is a picture and `out` has room for one.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pp_effect(index: u32, strength: i32, from: *const Picture, out: *mut Picture) -> i32 {
+    // SAFETY: as promised above, and they are two different pictures
     let (from, out) = unsafe { (&*from, &mut *out) };
+    // SAFETY: a picture has `len` bytes at `pixels`; they are only read, and copied right away
     let mut pixels = unsafe { std::slice::from_raw_parts(from.pixels, from.len) }.to_vec();
     if !apply(index, strength, from.width as usize, from.height as usize, &mut pixels) {
         return 1;
@@ -102,6 +104,7 @@ pub unsafe extern "C" fn pp_effect(index: u32, strength: i32, from: *const Pictu
 /// `picture` was filled in by this plugin.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pp_free(picture: *mut Picture) {
+    // SAFETY: as promised above it is the slice that `pp_effect` leaked, and nobody uses it after this
     unsafe { drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut((*picture).pixels, (*picture).len))) }
 }
 

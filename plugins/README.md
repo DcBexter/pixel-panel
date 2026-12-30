@@ -11,13 +11,21 @@ Put the file into one of these folders and start Pixel Panel again. **Options â†
 | For you | `%APPDATA%\Pixel Panel\Plugins` | `~/.config/pixel-panel/Plugins` |
 | With the program | `Plugins` beside `Pixel-Panel.exe` | `/usr/lib/pixel-panel/Plugins` |
 
-A plugin runs with the same rights as the program. Only install those you trust. Files named `pixel_panel_â€¦.dll` right beside `Pixel-Panel.exe` are loaded too, so do not keep the program in a folder where others can put files.
+A plugin runs with the same rights as the program. Only install those you trust. Libraries right beside `Pixel-Panel.exe` are not loaded, only those in the folders above.
 
 On Windows, libraries that a plugin needs are looked for beside the plugin and in the system folder, nowhere else.
 
 ## Write one
 
 The quickest way is to copy [`effects`](effects/src/lib.rs), about 100 lines of Rust. [`svg`](svg/src/lib.rs) shows how to open a format.
+
+`cargo build` builds these two as well, and `cargo run` then loads them from where cargo has put them. A release build looks only into the folders above, so for `cargo run --release` copy them into `target/release/Plugins` first:
+
+```
+cargo build --release
+mkdir target/release/Plugins
+cp target/release/*pixel_panel_*.dll target/release/Plugins    # .so on Linux
+```
 
 ```c
 #include <stdint.h>

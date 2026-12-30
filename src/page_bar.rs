@@ -2,13 +2,14 @@
 use crate::lang::tf;
 use crate::thumbs::{cell_colors, paint_picture, paint_sign};
 use crate::view::BEGIN;
+use crate::worker::lock;
 use crate::{App, img, ops};
 use eframe::egui::{self, Align2, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use rust_bausteine::look::{icon, step};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 /// The longer side of a small page, in points.
 const SIDE: f32 = 240.0;
@@ -65,7 +66,7 @@ impl SmallPages {
     /// Makes these, the first one first, and forgets what was wanted before.
     fn want(&mut self, pages: Vec<usize>, path: PathBuf, rotate: bool, ctx: &egui::Context) {
         let start = !pages.is_empty() && self.rx.is_none();
-        *self.missing.lock().unwrap_or_else(PoisonError::into_inner) = pages;
+        *lock(&self.missing) = pages;
         if !start {
             return;
         }
@@ -78,7 +79,7 @@ impl SmallPages {
             let reader = img::PageReader::new(&path, rotate);
             loop {
                 let next = {
-                    let mut missing = missing.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut missing = lock(&missing);
                     if missing.is_empty() { None } else { Some(missing.remove(0)) }
                 };
                 let Some(page) = next else { break };

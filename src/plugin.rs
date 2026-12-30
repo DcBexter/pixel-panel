@@ -63,7 +63,6 @@ pub fn load_all(off: &[String]) {
     ALL.get_or_init(|| {
         let end = std::env::consts::DLL_EXTENSION;
         let mut files: Vec<PathBuf> = Vec::new();
-        let here = crate::conf::exe_dir();
         let add = |files: &mut Vec<PathBuf>, folder: &Path, all: bool| {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let (path, name) = (entry.path(), entry.file_name());
@@ -79,8 +78,11 @@ pub fn load_all(off: &[String]) {
         for folder in crate::conf::data_dirs("Plugins") {
             add(&mut files, &folder, true);
         }
-        // right beside the program: where the portable version and cargo put them
-        add(&mut files, &here, false);
+        // right beside the program: only cargo puts them there. The program that people get may lie in the folder for
+        // downloads, where anything can turn up
+        if cfg!(debug_assertions) {
+            add(&mut files, &crate::conf::exe_dir(), false);
+        }
         files.sort();
         files.into_iter().map(|file| open_library(file, off)).collect()
     });
@@ -101,11 +103,13 @@ unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
     // these flags want the whole path
     let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    // SAFETY: loading runs code of the library, which the caller trusts
     unsafe { System::load_with_flags(file, flags) }.map(Library::from)
 }
 
 #[cfg(not(windows))]
 unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
+    // SAFETY: loading runs code of the library, which the caller trusts
     unsafe { Library::new(file) }
 }
 
@@ -284,7 +288,11 @@ mod tests {
     #[test]
     fn a_process_draws_the_same_picture() {
         let plugin = svg();
+        // other tests have processes too: with so many threads there is room to keep the ones here as well
+        let many_threads = rayon::ThreadPoolBuilder::new().num_threads(64).build().unwrap();
+        let draw = |data: &[u8]| many_threads.install(|| plugin.workers.draw(data));
         let here = |data: &[u8]| {
+            // SAFETY: the pointer and the length belong together, `out` is there during the call
             let fill = |out| unsafe { plugin.load.unwrap()(data.as_ptr(), data.len(), out) };
             let copy = |(width, height), pixels: &[u8]| RgbaImage::from_raw(width, height, pixels.to_vec()).unwrap();
             plugin.picture(fill, copy).unwrap()
@@ -295,16 +303,16 @@ mod tests {
             packed(&drawing(r#"<circle cx="20" cy="20" r="15" fill="teal" opacity="0.4"/>"#)),
         ];
         for data in &files {
-            let drawn = plugin.workers.draw(data).unwrap();
+            let drawn = draw(data).unwrap();
             assert_eq!((drawn.page, drawn.pages), (0, 1));
             assert!(drawn.picture == here(data));
         }
         assert_eq!(processes(&plugin.workers), 1, "one for all of them");
         // the first thread of a program does not have room for that many groups in each other
         let deep = ["<g opacity='0.9'>".repeat(1000), "<path d='M0 0h9v9z'/>".into(), "</g>".repeat(1000)].concat();
-        assert!(plugin.workers.draw(&drawing(&deep)).is_ok());
+        assert!(draw(&drawing(&deep)).is_ok());
         stop_idle(&plugin.workers);
-        assert!(plugin.workers.draw(&files[0]).is_ok());
+        assert!(draw(&files[0]).is_ok());
         assert_eq!(processes(&plugin.workers), 1);
     }
 

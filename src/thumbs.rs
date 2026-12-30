@@ -89,7 +89,9 @@ pub struct Thumbs {
     columns: usize,
     reload: bool,
     /// the folder listing on its way
-    listing: Option<Receiver<Vec<PathBuf>>>,
+    listing: Option<Receiver<crate::Listing>>,
+    /// why the folder cannot be read
+    unreadable: Option<String>,
     /// the size of the one file the status bar tells about, looked up once and not with every frame
     told_size: RefCell<Option<(PathBuf, u64)>>,
     scroll_to_cursor: bool,
@@ -148,6 +150,7 @@ impl Thumbs {
         self.reload = true;
         // the list of the folder before is not the one of this folder
         self.files.clear();
+        self.unreadable = None;
         self.picked.clear();
         self.cursor = 0;
         self.scroll_to_cursor = true;
@@ -207,8 +210,9 @@ impl Thumbs {
     /// Takes in the folder listing once the background has read it, which may take a moment.
     fn take_listing(&mut self, wait: Duration) {
         match self.listing.as_ref().map(|rx| rx.recv_timeout(wait)) {
-            Some(Ok(files)) => {
-                self.set_files(files);
+            Some(Ok(listing)) => {
+                self.unreadable = listing.as_ref().err().cloned();
+                self.set_files(listing.unwrap_or_default());
                 (self.wanted, self.listing) = (None, None);
             }
             // the thread is gone
@@ -251,8 +255,12 @@ impl Thumbs {
         self.told_size.take();
     }
 
+    pub fn picked_paths(&self) -> impl Iterator<Item = &Path> {
+        self.picked.iter().filter_map(|&index| self.files.get(index).map(PathBuf::as_path))
+    }
+
     pub fn picked(&self) -> Vec<PathBuf> {
-        self.picked.iter().filter_map(|&index| self.files.get(index).cloned()).collect()
+        self.picked_paths().map(Path::to_path_buf).collect()
     }
 
     /// The picture the arrow keys are at, as egui knows it.
@@ -558,12 +566,32 @@ impl App {
         caret
     }
 
+    /// Why there are no pictures.
+    fn empty_grid(&self, ui: &mut egui::Ui) {
+        let text = match &self.thumbs.unreadable {
+            _ if self.thumbs.loading() => tr("Loading …"),
+            Some(error) => error,
+            None => tr("There are no pictures in this folder."),
+        };
+        // justified, a text on several lines would get gaps between its letters
+        let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
+        // a small window has no room for the reason and the whole path, and in it the buttons above can be wider
+        let size = ui.available_rect_before_wrap().intersect(ui.clip_rect()).size();
+        let area = egui::ScrollArea::vertical().id_salt(&self.thumbs.folder).max_width(size.x).auto_shrink(false);
+        area.show(ui, |ui| {
+            // what has the focus and what is open above need the keys themselves
+            let free = ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id()));
+            if free && !egui::Popup::is_any_open(ui.ctx()) {
+                crate::dialogs::scroll_with_keys(ui);
+            }
+            ui.allocate_ui_with_layout(size, middle, |ui| ui.weak(text))
+        });
+    }
+
     fn grid(&mut self, ui: &mut egui::Ui) {
         let count = self.thumbs.files.len();
         if count == 0 {
-            let text =
-                if self.thumbs.loading() { tr("Loading …") } else { tr("There are no pictures in this folder.") };
-            ui.centered_and_justified(|ui| ui.weak(text));
+            self.empty_grid(ui);
             return;
         }
         let side = self.conf.thumb_size;
@@ -725,7 +753,7 @@ mod tests {
         thumbs.listing = Some(rx);
         // picked while the list is on its way
         thumbs.pick(2, false, false);
-        tx.send(paths(&["d", "c", "b", "a"])).unwrap();
+        tx.send(Ok(paths(&["d", "c", "b", "a"]))).unwrap();
         thumbs.take_listing(Duration::ZERO);
         assert_eq!((thumbs.picked(), thumbs.cursor, thumbs.loading()), (paths(&["c"]), 1, false));
         // the next one takes the place of a deleted one, a renamed one stays picked

@@ -1,18 +1,17 @@
 //! The windows for everything that needs a question first.
 use crate::batch::{self, Batch, Mode, Progress};
-use crate::conf::{Advance, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
+use crate::conf::{Advance, CaptureOptions, Conf, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
-use rust_bausteine::look::{icon, slider, step};
-use serde::{Deserialize, Serialize};
+use rust_bausteine::look::{danger_button, icon, row, slider, step};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub trait Dialog {
@@ -58,9 +57,28 @@ pub fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> 
     if ok { Some(true) } else { no.then_some(false) }
 }
 
+/// Like `answer` when something is lost for good: Enter presses Cancel.
+fn answer_for_good(ui: &mut Ui, yes: &str) -> Option<bool> {
+    let lost = danger_button(ui, yes).clicked();
+    let cancel = rust_bausteine::look::button(ui, tr("Cancel"));
+    if ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id())) {
+        cancel.request_focus();
+    }
+    if lost { Some(true) } else { cancel.clicked().then_some(false) }
+}
+
 /// The height for a list that scrolls by itself: as much as it wants, but `rest` of the window is for everything else.
 fn list_height(ui: &Ui, most: f32, rest: f32) -> f32 {
     (ui.ctx().content_rect().height() - rest).min(most).max(80.0)
+}
+
+/// Page and arrow keys move a long text. Nothing in it takes the focus, which the view would follow in a small window.
+/// To be called inside of what scrolls.
+pub fn scroll_with_keys(ui: &Ui) {
+    let pressed = |more, less| ui.input(|input| input.num_presses(more) as f32 - input.num_presses(less) as f32);
+    let page = (ui.clip_rect().height() - 40.0).max(40.0);
+    let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
+    ui.scroll_with_delta(-vec2(pressed(Key::ArrowRight, Key::ArrowLeft) * 40.0, down));
 }
 
 /// Held down, with the mouse or the space bar, it shows the picture as it was.
@@ -69,8 +87,8 @@ fn compare_button(ui: &mut Ui) -> bool {
     response.is_pointer_button_down_on() || response.has_focus() && ui.input(|input| input.key_down(Key::Space))
 }
 
-fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) {
-    crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color));
+fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) -> egui::Response {
+    crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color))
 }
 
 pub fn number_field<N: egui::emath::Numeric>(
@@ -80,6 +98,18 @@ pub fn number_field<N: egui::emath::Numeric>(
     range: std::ops::RangeInclusive<N>,
 ) -> egui::Response {
     with_spoken_name(ui.add_sized(vec2(72.0, 24.0), DragValue::new(number).range(range)), name)
+}
+
+/// A slider behind its name, or below it in a narrow window.
+fn slider_row(ui: &mut Ui, name: &str, bar: Slider) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(name);
+        // unlike a button it would not go to the next line by itself; its number needs room too
+        if ui.available_size_before_wrap().x < ui.spacing().slider_width + 60.0 {
+            ui.end_row();
+        }
+        with_spoken_name(slider(ui, bar), name);
+    });
 }
 
 const CORNERS: &[&str] =
@@ -96,8 +126,18 @@ fn corner(ui: &mut Ui, name: &str, selected: &mut u8) {
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
+    choose(ui, egui::ComboBox::from_id_salt(name).width(200.0), name, current, choices);
+}
+
+fn choose<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    combo: egui::ComboBox,
+    name: &str,
+    current: &mut T,
+    choices: &[(T, &'static str)],
+) {
     let text = choices.iter().find(|entry| entry.0 == *current).map_or("", |entry| tr(entry.1));
-    let combo = egui::ComboBox::from_id_salt(name).selected_text(text).width(200.0).show_ui(ui, |ui| {
+    let combo = combo.selected_text(text).show_ui(ui, |ui| {
         for (value, label) in choices {
             ui.selectable_value(current, *value, tr(label));
         }
@@ -116,11 +156,23 @@ pub struct Confirm {
     title: String,
     text: String,
     then: Option<Then>,
+    /// what is lost cannot be brought back
+    for_good: bool,
+    /// the window that asked, which comes back after the answer
+    back: Option<Box<dyn Dialog>>,
 }
 
 impl Confirm {
     pub fn new(title: &str, text: String, then: impl FnOnce(&mut App) + Send + 'static) -> Self {
-        Self { title: title.into(), text, then: Some(Box::new(then)) }
+        Self { title: title.into(), text, then: Some(Box::new(then)), for_good: false, back: None }
+    }
+
+    fn for_good(self) -> Self {
+        Self { for_good: true, ..self }
+    }
+
+    fn back_to(self, dialog: impl Dialog + 'static) -> Self {
+        Self { back: Some(Box::new(dialog)), ..self }
     }
 }
 
@@ -134,7 +186,8 @@ impl Dialog for Confirm {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        match answer(ui, &self.title) {
+        let ask = if self.for_good { answer_for_good } else { answer };
+        match ask(ui, &self.title) {
             None => true,
             Some(yes) => {
                 if let Some(action) = self.then.take().filter(|_| yes) {
@@ -142,6 +195,12 @@ impl Dialog for Confirm {
                 }
                 false
             }
+        }
+    }
+
+    fn closed(&mut self, app: &mut App) {
+        if let Some(back) = self.back.take() {
+            app.dialog = Some(back);
         }
     }
 }
@@ -353,12 +412,7 @@ pub struct SaveAs {
 /// The settings of one format.
 fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
     match format {
-        "jpg" => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Quality"));
-                with_spoken_name(slider(ui, Slider::new(&mut options.quality, 1..=100)), tr("Quality"));
-            });
-        }
+        "jpg" => slider_row(ui, tr("Quality"), Slider::new(&mut options.quality, 1..=100)),
         "png" => choice(
             ui,
             tr("Compression"),
@@ -380,15 +434,9 @@ fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
 
 impl SaveAs {
     pub fn new(app: &App, then: Option<Then>) -> Self {
-        let end = app.doc.as_ref().map_or(String::new(), |doc| img::ending(&doc.path));
-        let end = match end.as_str() {
-            "jpeg" | "jpe" | "jfif" => "jpg",
-            "tiff" => "tif",
-            "" => "png",
-            e => e,
-        };
+        let end = app.doc.as_ref().and_then(|doc| img::format_to_save(&img::ending(&doc.path))).unwrap_or("png");
         Self {
-            format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(1),
+            format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(0),
             opt: app.conf.save_options.clone(),
             then,
         }
@@ -473,13 +521,20 @@ fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
 
 // ---- lists of files ----
 
+/// A file, or why a folder cannot be read.
+type Found = Result<PathBuf, String>;
+
 /// A list of files with buttons to change it.
 #[derive(Default)]
 struct Files {
     list: Vec<PathBuf>,
     current: Option<usize>,
     /// what was added, while the folders in it are being read
-    coming: Vec<Receiver<Vec<PathBuf>>>,
+    coming: Vec<Receiver<Vec<Found>>>,
+    /// why folders cannot be read
+    unreadable: Vec<String>,
+    /// stands in the list while it is empty
+    empty_text: &'static str,
 }
 
 impl Files {
@@ -489,12 +544,21 @@ impl Files {
 
     /// Adds files, and the pictures of folders. They are read on a thread: a network folder takes long.
     fn add(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        self.unreadable.clear();
         self.coming.push(crate::in_back(ctx, move || {
-            files
-                .into_iter()
-                .flat_map(|file| if file.is_dir() { crate::list_folder(&file) } else { vec![file] })
-                .collect()
+            let found = |file: PathBuf| {
+                let listing = if file.is_dir() { crate::list_folder(&file) } else { Ok(vec![file]) };
+                listing.map_or_else(|error| vec![Err(error)], |files| files.into_iter().map(Ok).collect())
+            };
+            files.into_iter().flat_map(found).collect()
         }));
+    }
+
+    fn take(&mut self, found: Found) {
+        match found {
+            Ok(file) => self.list.push(file),
+            Err(error) => self.unreadable.push(error),
+        }
     }
 
     /// Why nothing can start yet: too few files, or some are still being read.
@@ -506,7 +570,7 @@ impl Files {
         // in the order in which they were added
         while let Some(result) = self.coming.first().map(Receiver::try_recv) {
             match result {
-                Ok(files) => self.list.extend(files),
+                Ok(found) => found.into_iter().for_each(|one| self.take(one)),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {}
             }
@@ -518,6 +582,9 @@ impl Files {
                 ui.spinner();
             }
         });
+        for error in &self.unreadable {
+            ui.label(error);
+        }
         egui::Frame::group(ui.style()).inner_margin(step::XS).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // in a low window the buttons below come into sight sooner
@@ -528,12 +595,18 @@ impl Files {
 
     /// The scrollable list; a click selects a file.
     fn list_ui(&mut self, ui: &mut Ui, height: f32) {
+        // one row tall like the files, so that nothing below it moves
+        let rows = if self.list.is_empty() && !self.empty_text.is_empty() { 1 } else { self.list.len() };
         ScrollArea::vertical()
             .id_salt("files")
             .max_height(height)
             .min_scrolled_height(height)
             .auto_shrink(false)
-            .show_rows(ui, 20.0, self.list.len(), |ui, rows| {
+            .show_rows(ui, 20.0, rows, |ui, rows| {
+                if self.list.is_empty() {
+                    ui.label(RichText::new(self.empty_text).weak());
+                    return;
+                }
                 for index in rows {
                     let response = ui.add(
                         egui::Button::selectable(self.current == Some(index), file_name(&self.list[index]))
@@ -554,6 +627,7 @@ impl Files {
             self.edit_ui(ui);
             if ui.button(tr("Remove all")).clicked() {
                 self.list.clear();
+                self.unreadable.clear();
             }
         });
     }
@@ -701,7 +775,8 @@ pub struct BatchDialog {
     files: Files,
     batch: Batch,
     changes: bool,
-    result: Option<Arc<Mutex<Vec<String>>>>,
+    /// what became of each file, once the work is done
+    result: Option<String>,
 }
 
 impl BatchDialog {
@@ -740,11 +815,11 @@ impl BatchDialog {
             batch.run(&files, rotate, &progress);
             Box::new(move |app| {
                 app.run(Command::Refresh);
-                let mut lines = std::mem::take(&mut *progress.report.lock().unwrap());
+                let mut lines = progress.lines();
                 let failed = progress.failed.load(Relaxed);
                 lines.insert(0, tf("Done: {}, not possible: {}", &[&(progress.done.load(Relaxed) - failed), &failed]));
                 let mut dialog = BatchDialog::new(Vec::new(), batch);
-                dialog.result = Some(Arc::new(Mutex::new(lines)));
+                dialog.result = Some(lines.join("\n"));
                 app.open_dialog(dialog);
             })
         });
@@ -901,18 +976,12 @@ impl Dialog for BatchDialog {
 }
 
 /// The result of a run.
-fn report_ui(ui: &mut Ui, report: &Arc<Mutex<Vec<String>>>) {
-    let lines = report.lock().unwrap();
-    ScrollArea::both().max_height(list_height(ui, 360.0, 150.0)).auto_shrink(false).show_rows(
-        ui,
-        18.0,
-        lines.len(),
-        |ui, rows| {
-            for line in &lines[rows] {
-                ui.label(line);
-            }
-        },
-    );
+fn report_ui(ui: &mut Ui, report: &str) {
+    ScrollArea::vertical().max_height(list_height(ui, 360.0, 150.0)).auto_shrink(false).show(ui, |ui| {
+        scroll_with_keys(ui);
+        // one text: a line for a file can take several rows, and egui keeps the layout from frame to frame
+        ui.label(report);
+    });
 }
 
 /// The format and its settings.
@@ -1029,13 +1098,7 @@ impl Dialog for Join {
                     return true;
                 };
                 app.run_in_background(tr("Saving …"), move || {
-                    let mut all_pages = Vec::new();
-                    let result = files
-                        .iter()
-                        .try_for_each(|file| {
-                            img::all_pages(&img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages))
-                        })
-                        .and_then(|()| img::save(&all_pages, &to, &opt, None));
+                    let result = join_pages(&files, &to, &opt, rotate);
                     Box::new(move |app| match result {
                         Ok(()) => app.save_changes_then(move |app| app.open(&to)),
                         Err(error) => app.error(error),
@@ -1047,13 +1110,23 @@ impl Dialog for Join {
     }
 }
 
+/// Puts all pages of the files into one TIFF file.
+fn join_pages(files: &[PathBuf], to: &Path, options: &SaveOptions, rotate: bool) -> Result<(), String> {
+    let mut all_pages = Vec::new();
+    for file in files {
+        let pages = batch::load(file, 0, rotate).and_then(|doc| batch::all_frames(&doc, &[], rotate));
+        all_pages.extend(pages.map_err(|error| batch::with_name(file, &error))?);
+    }
+    img::save(&all_pages, to, options, None)
+}
+
 pub struct Search {
     folder: PathBuf,
     text: String,
     with_subfolders: bool,
     fresh: bool,
     found: Files,
-    running: Option<(Arc<std::sync::atomic::AtomicBool>, std::sync::mpsc::Receiver<PathBuf>)>,
+    running: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<Found>)>,
 }
 
 impl Search {
@@ -1073,6 +1146,9 @@ impl Search {
         let (folder, text, deep, ctx) =
             (self.folder.clone(), self.text.to_lowercase(), self.with_subfolders, ctx.clone());
         std::thread::spawn(move || {
+            if let Err(error) = std::fs::read_dir(&folder) {
+                let _ = tx.send(Err(crate::folder_error(&folder, &error)));
+            }
             let mut folders = vec![folder];
             while let Some(current_folder) = folders.pop() {
                 if !search_folder(&current_folder, &text, deep, &stop, &tx, &mut folders) {
@@ -1090,10 +1166,14 @@ impl Search {
         if let Some((_, rx)) = &self.running {
             loop {
                 match rx.try_recv() {
-                    Ok(path) => self.found.list.push(path),
+                    Ok(found) => self.found.take(found),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.running = None;
+                        // where nobody could look, nobody knows
+                        if self.found.unreadable.is_empty() {
+                            self.found.empty_text = tr("Nothing found");
+                        }
                         break;
                     }
                 }
@@ -1128,7 +1208,7 @@ fn search_folder(
     text: &str,
     deep: bool,
     stop: &std::sync::atomic::AtomicBool,
-    tx: &std::sync::mpsc::Sender<PathBuf>,
+    tx: &std::sync::mpsc::Sender<Found>,
     folders: &mut Vec<PathBuf>,
 ) -> bool {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -1142,7 +1222,7 @@ fn search_folder(
         } else if !is_folder
             && (img::is_picture(&path) || crate::media::is_media(&path))
             && file_name(&path).to_lowercase().contains(text)
-            && tx.send(path).is_err()
+            && tx.send(Ok(path)).is_err()
         {
             return false;
         }
@@ -1220,11 +1300,11 @@ impl Info {
         put(tr("Format"), doc.format.clone());
         put(
             tr("Size"),
-            format!(
+            batch::in_language(&format!(
                 "{width} × {height}  ({:.2} MP, {:.3})",
                 width as f64 * height as f64 / 1e6,
                 width as f64 / height as f64
-            ),
+            )),
         );
         put(tr("Colours of the file"), format!("{} BPP", doc.bpp));
         let (page, pages) = app.page_and_count();
@@ -1389,6 +1469,7 @@ impl Dialog for Hex {
             16.0,
             self.data.len().div_ceil(16),
             |ui, rows| {
+                scroll_with_keys(ui);
                 for row in rows {
                     let bytes = &self.data[row * 16..(row * 16 + 16).min(self.data.len())];
                     let hex: String = bytes.iter().map(|byte| format!("{byte:02X} ")).collect();
@@ -1441,11 +1522,7 @@ impl Dialog for CommandLine {
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
         ui.add(egui::Label::new(RichText::new(cli::HELP).monospace()).selectable(true));
-        // nothing in the text takes the focus, which the view would follow in a small window
-        let pressed = |down, up| ui.input(|input| input.num_presses(down) as f32 - input.num_presses(up) as f32);
-        let page = ui.clip_rect().height() - 40.0;
-        let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
-        ui.scroll_with_delta(vec2(0.0, -down));
+        scroll_with_keys(ui);
     }
 }
 
@@ -1469,27 +1546,40 @@ const DOUBLE_CLICKS: &[(DoubleClick, &str)] = &[
     (DoubleClick::Nothing, mark("Nothing")),
 ];
 
+/// Names on the left, what belongs to them on the right. `rows` gets the width of the names.
+fn name_grid(ui: &mut Ui, id: &str, rows: impl FnOnce(&mut Ui, f32)) {
+    let width = 250.0_f32.min(ui.available_width() * 0.45);
+    Grid::new(id).num_columns(2).striped(true).min_col_width(width).show(ui, |ui| rows(ui, width));
+}
+
+/// The name of a row in a `name_grid`. A long one takes a second line: the grid alone would keep the width it had in a
+/// larger window.
+fn name_ui(ui: &mut Ui, width: f32, name: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Label::new(name).wrap());
+    });
+}
+
 /// What the mouse does over a picture, each with a list to choose from.
 fn mouse_ui(app: &mut App, ui: &mut Ui) {
-    fn row<T: PartialEq + Copy>(ui: &mut Ui, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
-        ui.label(name);
-        choice(ui, name, current, choices);
+    fn row<T: PartialEq + Copy>(ui: &mut Ui, width: f32, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
+        name_ui(ui, width, name);
+        let combo = egui::ComboBox::from_id_salt(name).width(200.0_f32.min(ui.available_width())).truncate();
+        choose(ui, combo, name, current, choices);
         ui.end_row();
     }
     let before = (app.conf.wheel(), app.conf.mouse);
     let (mut wheel, mut mouse) = before;
     ui.label(crate::ui::bold(tr("Mouse")));
-    Grid::new("mouse").num_columns(2).striped(true).min_col_width(250.0_f32.min(ui.available_width() * 0.45)).show(
-        ui,
-        |ui| {
-            row(ui, tr("Wheel"), &mut wheel, WHEELS);
-            row(ui, tr("Ctrl and wheel"), &mut mouse.ctrl_wheel, WHEELS);
-            row(ui, tr("Drag with the left button"), &mut mouse.left_drag, DRAGS);
-            row(ui, tr("Drag with the right button"), &mut mouse.right_drag, DRAGS);
-            row(ui, tr("Click into the selection"), &mut mouse.click_fits_selection, SELECTION_CLICKS);
-            row(ui, tr("Double click"), &mut mouse.double_click, DOUBLE_CLICKS);
-        },
-    );
+    name_grid(ui, "mouse", |ui, width| {
+        row(ui, width, tr("Wheel"), &mut wheel, WHEELS);
+        row(ui, width, tr("Ctrl and wheel"), &mut mouse.ctrl_wheel, WHEELS);
+        row(ui, width, tr("Drag with the left button"), &mut mouse.left_drag, DRAGS);
+        row(ui, width, tr("Drag with the right button"), &mut mouse.right_drag, DRAGS);
+        row(ui, width, tr("Click into the selection"), &mut mouse.click_fits_selection, SELECTION_CLICKS);
+        row(ui, width, tr("Double click"), &mut mouse.double_click, DOUBLE_CLICKS);
+    });
     if before != (wheel, mouse) {
         app.conf.set_wheel(wheel);
         app.conf.mouse = mouse;
@@ -1590,27 +1680,27 @@ impl KeysAndMouse {
                 for (group, commands) in keys::GROUPS {
                     ui.add_space(step::XS);
                     ui.label(crate::ui::bold(tr(group)));
-                    Grid::new(group)
-                        .num_columns(2)
-                        .striped(true)
-                        .min_col_width(250.0_f32.min(ui.available_width() * 0.45))
-                        .show(ui, |ui| {
-                            for &(name, command) in *commands {
-                                ui.label(tr(name));
-                                ui.horizontal_wrapped(|ui| self.command_ui(app, ui, tr(name), command));
-                                ui.end_row();
-                            }
-                        });
+                    name_grid(ui, group, |ui, width| {
+                        for &(name, command) in *commands {
+                            name_ui(ui, width, tr(name));
+                            ui.horizontal_wrapped(|ui| self.command_ui(app, ui, tr(name), command));
+                            ui.end_row();
+                        }
+                    });
                 }
             },
         );
     }
 
-    fn reset_button(&mut self, app: &mut App, ui: &mut Ui) {
+    /// Asks first, and comes back to `window` afterwards.
+    fn reset_button(app: &mut App, ui: &mut Ui, window: impl Dialog + 'static) {
         if button(ui, tr("Reset all keys")) {
-            *self = Self::default();
-            app.conf.keys = Default::default();
-            app.store_settings();
+            let question = tr("Discard all changes to the keys? The mouse stays as it is.").into();
+            let ask = Confirm::new(tr("Reset all keys"), question, |app| {
+                app.conf.keys = Default::default();
+                app.store_settings();
+            });
+            app.open_dialog(ask.for_good().back_to(window));
         }
     }
 }
@@ -1631,7 +1721,7 @@ impl Dialog for KeysAndMouse {
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let close = main_button(ui, tr("Close"));
-        self.reset_button(app, ui);
+        Self::reset_button(app, ui, Self::default());
         !close
     }
 }
@@ -1674,7 +1764,7 @@ impl Dialog for Selection {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        answer(ui, tr("OK")).is_none_or(|yes| {
+        answer(ui, tr("Select")).is_none_or(|yes| {
             if !yes {
                 app.selection = None;
             }
@@ -1816,10 +1906,7 @@ impl Dialog for Overlay {
             number_field(ui, tr("Distance from the side"), &mut self.at[0], -60_000..=60_000);
             number_field(ui, tr("Distance from above or below"), &mut self.at[1], -60_000..=60_000);
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Opacity"));
-            with_spoken_name(slider(ui, Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
-        });
+        slider_row(ui, tr("Opacity"), Slider::new(&mut self.percent, 1..=100).suffix(" %"));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
@@ -1851,16 +1938,13 @@ impl Dialog for NewPicture {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            number_field(ui, tr("Width"), &mut self.size[0], 1..=30_000);
-            ui.label("×");
-            number_field(ui, tr("Height"), &mut self.size[1], 1..=30_000);
-            color_field(ui, tr("Background"), &mut self.back);
-        });
+        row(ui, tr("Width"), |ui| number_field(ui, tr("Width"), &mut self.size[0], 1..=30_000));
+        row(ui, tr("Height"), |ui| number_field(ui, tr("Height"), &mut self.size[1], 1..=30_000));
+        row(ui, tr("Colour"), |ui| color_field(ui, tr("Colour"), &mut self.back));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        match answer(ui, tr("OK")) {
+        match answer(ui, tr("Create")) {
             Some(true) => {
                 if img::check_size(self.size[0], self.size[1]).is_err() {
                     app.error(tr("The picture would be too large."));
@@ -1944,7 +2028,7 @@ impl Dialog for Turn {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.op())
+        finish(app, answer(ui, tr("Rotate")), || self.op())
     }
 }
 
@@ -2128,7 +2212,7 @@ impl Dialog for Canvas {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Canvas { add: self.add, back: self.back })
+        finish(app, answer(ui, tr("Apply")), || Op::Canvas { add: self.add, back: self.back })
     }
 }
 
@@ -2161,7 +2245,7 @@ impl Dialog for FrameDialog {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Frame(self.rings.clone()))
+        finish(app, answer(ui, tr("Add frame")), || Op::Frame(self.rings.clone()))
     }
 }
 
@@ -2194,13 +2278,15 @@ impl Dialog for Depth {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Depth { colors: self.colors, dither: self.dither, gray: self.gray })
+        finish(app, answer(ui, tr("Apply")), || Op::Depth { colors: self.colors, dither: self.dither, gray: self.gray })
     }
 }
 
 fn colors_ui(ui: &mut Ui, colors: &mut Colors) {
+    // the rest is for the names and the numbers
+    let slider_width = 190.0_f32.min(ui.available_width() - 180.0);
     Grid::new("colors").num_columns(2).spacing([step::M, step::XS]).show(ui, |ui| {
-        ui.spacing_mut().slider_width = 190.0;
+        ui.spacing_mut().slider_width = slider_width;
         let mut row = |label: &str, value: &mut i32, limit: i32| {
             ui.label(label);
             // a double click goes back
@@ -2259,7 +2345,7 @@ impl Dialog for ColorsDialog {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Colors(self.0))
+        finish(app, answer(ui, tr("Adjust colours")), || Op::Colors(self.0))
     }
 }
 
@@ -2307,7 +2393,7 @@ impl Dialog for Effects {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.all[self.at].1.clone())
+        finish(app, answer(ui, tr("Apply")), || self.all[self.at].1.clone())
     }
 }
 
@@ -2363,36 +2449,11 @@ impl Dialog for Replace {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.op())
+        finish(app, answer(ui, tr("Replace colour")), || self.op())
     }
 }
 
 // ---- the program ----
-
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CaptureOptions {
-    #[serde(alias = "what")]
-    pub target: u8,
-    pub seconds: f32,
-    #[serde(alias = "hide")]
-    pub hide_window: bool,
-    /// empty: open it in the window
-    pub folder: PathBuf,
-    pub name: String,
-}
-
-impl Default for CaptureOptions {
-    fn default() -> Self {
-        Self {
-            target: 0,
-            seconds: 2.0,
-            hide_window: true,
-            folder: PathBuf::new(),
-            name: "capture_$U(%Y%m%d_%H%M%S)".into(),
-        }
-    }
-}
 
 pub struct Capture(CaptureOptions);
 
@@ -2520,100 +2581,14 @@ impl Dialog for Settings {
             }
         });
         ui.separator();
-        let config = &mut app.conf;
-        let before = (config.rotate_exif, config.smooth);
+        let before = (app.conf.rotate_exif, app.conf.smooth);
         ui.set_min_height(290.0);
         match self.tab {
-            0 => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Open pictures"));
-                    choice(ui, tr("Open pictures"), &mut config.fit, crate::ui::FITS);
-                });
-                ui.checkbox(&mut config.centered, tr("In the middle of the window"));
-                ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
-                ui.checkbox(&mut config.rotate_exif, tr("Turn photos as the camera was held"));
-                ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Background"));
-                    crate::ui::color_field(ui, tr("Background"), |ui| {
-                        ui.color_edit_button_srgb(&mut config.background)
-                    });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Zoom step in percent (0: fixed steps)"));
-                    with_spoken_name(
-                        ui.add(DragValue::new(&mut config.zoom_step).range(0.0..=200.0)),
-                        tr("Zoom step in percent (0: fixed steps)"),
-                    );
-                });
-                let hint = tr("$D folder, $F file, $X place in the folder, $W $H size, $S file size, $T date");
-                ui.label(tr("Text in full screen"));
-                with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut config.fullscreen_text).desired_width(f32::INFINITY)),
-                    tr("Text in full screen"),
-                )
-                .on_hover_text(hint);
-                ui.label(tr("Text in the slideshow"));
-                with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut config.slideshow_text).desired_width(f32::INFINITY)),
-                    tr("Text in the slideshow"),
-                )
-                .on_hover_text(hint);
-            }
-            1 => {
-                // the wheel does one or the other; with neither it moves the picture
-                if ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture")).changed() {
-                    config.wheel_zooms = false;
-                }
-                if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
-                    config.wheel_browses = false;
-                }
-                ui.checkbox(&mut config.pages_one_by_one, tr("Show the pages of a PDF or TIFF one at a time"));
-                ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
-                ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
-                ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));
-            }
-            2 => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Steps that can be undone"));
-                    number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
-                });
-                ui.separator();
-                let key = config.keys.text(Command::Save).map_or(String::new(), |key| format!("  ({key})"));
-                ui.label(crate::ui::bold(format!("{}{key}", tr("Save"))));
-                for extension in ["jpg", "png", "tif"] {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
-                        ui.vertical(|ui| save_options(ui, extension, &mut config.save_options));
-                    });
-                }
-            }
+            0 => viewing_ui(ui, &mut app.conf),
+            1 => browsing_ui(ui, &mut app.conf),
+            2 => editing_ui(ui, &mut app.conf),
             Self::KEYS => self.keys.list_ui(app, ui, 290.0),
-            _ => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Look"));
-                    let old = config.look;
-                    ui.radio_value(&mut config.look, Look::System, tr("Like the system"));
-                    ui.radio_value(&mut config.look, Look::Light, tr("Light"));
-                    ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
-                    if old != config.look {
-                        crate::ui::choose_look(&app.ctx, config.look);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Size of the toolbar"));
-                    with_spoken_name(
-                        slider(ui, Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
-                        tr("Size of the toolbar"),
-                    );
-                });
-                let mut on = !config.update.off;
-                if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
-                    config.update.off = !on;
-                }
-                ui.add_space(step::S);
-                ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
-            }
+            _ => program_ui(ui, &mut app.conf),
         }
         if before != (app.conf.rotate_exif, app.conf.smooth) {
             app.view.changed();
@@ -2626,10 +2601,100 @@ impl Dialog for Settings {
             app.store_settings();
         }
         if self.tab == Self::KEYS {
-            self.keys.reset_button(app, ui);
+            KeysAndMouse::reset_button(app, ui, Self { tab: Self::KEYS, ..Default::default() });
         }
         !close
     }
+}
+
+/// How a picture is shown.
+fn viewing_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Open pictures"));
+        choice(ui, tr("Open pictures"), &mut config.fit, crate::ui::FITS);
+    });
+    ui.checkbox(&mut config.centered, tr("In the middle of the window"));
+    ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
+    ui.checkbox(&mut config.rotate_exif, tr("Turn photos as the camera was held"));
+    ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Background"));
+        crate::ui::color_field(ui, tr("Background"), |ui| ui.color_edit_button_srgb(&mut config.background));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Zoom step in percent (0: fixed steps)"));
+        with_spoken_name(
+            ui.add(DragValue::new(&mut config.zoom_step).range(0.0..=200.0)),
+            tr("Zoom step in percent (0: fixed steps)"),
+        );
+    });
+    let hint = tr("$D folder, $F file, $X place in the folder, $W $H size, $S file size, $T date");
+    ui.label(tr("Text in full screen"));
+    with_spoken_name(
+        ui.add(TextEdit::singleline(&mut config.fullscreen_text).desired_width(f32::INFINITY)),
+        tr("Text in full screen"),
+    )
+    .on_hover_text(hint);
+    ui.label(tr("Text in the slideshow"));
+    with_spoken_name(
+        ui.add(TextEdit::singleline(&mut config.slideshow_text).desired_width(f32::INFINITY)),
+        tr("Text in the slideshow"),
+    )
+    .on_hover_text(hint);
+}
+
+/// How one gets from picture to picture.
+fn browsing_ui(ui: &mut Ui, config: &mut Conf) {
+    // the wheel does one or the other; with neither it moves the picture
+    if ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture")).changed() {
+        config.wheel_zooms = false;
+    }
+    if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
+        config.wheel_browses = false;
+    }
+    ui.checkbox(&mut config.pages_one_by_one, tr("Show the pages of a PDF or TIFF one at a time"));
+    ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
+    ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
+    ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));
+}
+
+/// What is kept while editing, and how files are saved.
+fn editing_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Steps that can be undone"));
+        number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
+    });
+    ui.separator();
+    let key = config.keys.text(Command::Save).map_or(String::new(), |key| format!("  ({key})"));
+    ui.label(crate::ui::bold(format!("{}{key}", tr("Save"))));
+    for extension in ["jpg", "png", "tif"] {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
+            // PNG and TIFF both have a list for the compression
+            ui.push_id(extension, |ui| ui.vertical(|ui| save_options(ui, extension, &mut config.save_options)));
+        });
+    }
+}
+
+/// The window of the program, and where its settings are.
+fn program_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Look"));
+        let old = config.look;
+        ui.radio_value(&mut config.look, Look::System, tr("Like the system"));
+        ui.radio_value(&mut config.look, Look::Light, tr("Light"));
+        ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
+        if old != config.look {
+            crate::ui::choose_look(ui.ctx(), config.look);
+        }
+    });
+    slider_row(ui, tr("Size of the toolbar"), Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0));
+    let mut on = !config.update.off;
+    if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
+        config.update.off = !on;
+    }
+    ui.add_space(step::S);
+    ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
 }
 
 /// One button per file type; returns the type whose button was clicked.
@@ -2754,6 +2819,11 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
     });
 }
 
+/// Where the plugins of the person are.
+fn plugins_folder() -> PathBuf {
+    crate::conf::settings_dir().join("Plugins")
+}
+
 pub struct Plugins;
 
 impl Dialog for Plugins {
@@ -2774,16 +2844,16 @@ impl Dialog for Plugins {
         }
         let changed =
             plugin::all().iter().any(|installed| installed.disabled != app.conf.plugins_off.contains(&installed.key()));
-        ui.label(if changed {
-            tr("Changes count from the next start.")
-        } else {
-            tr("Put more plugins into this folder:")
-        });
+        if changed {
+            ui.label(tr("Changes count from the next start."));
+        }
+        ui.label(tr("Put more plugins into this folder:"));
+        ui.add(egui::Label::new(plugins_folder().display().to_string()).wrap().selectable(true));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let close = main_button(ui, tr("Close"));
-        let dir = crate::conf::settings_dir().join("Plugins");
+        let dir = plugins_folder();
         if button(ui, tr("Open the folder for plugins"))
             && let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir))
         {
@@ -2854,6 +2924,24 @@ mod tests {
             assert!(move_by_copy(&at("b.mp4"), &at("f.mp4")).is_err());
             assert_eq!(names(), ["b.mp4", "c.mp4", "d.mp4"]);
         }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_joined_is_named() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let picture = (Arc::new(image::RgbaImage::new(9, 9)), 0);
+        img::save(&[picture.clone(), picture], &at("a.gif"), &SaveOptions::default(), None).unwrap();
+        std::fs::write(at("damaged.png"), "damaged").unwrap();
+        let join = |name: &str| join_pages(&[at("a.gif"), at(name)], &at("all.tif"), &SaveOptions::default(), true);
+        for (name, words) in [("damaged.png", img::NO_PICTURE), ("gone.png", img::NO_FILE)] {
+            let error = join(name).unwrap_err();
+            assert!(error.starts_with(&format!("{}: {words} (", at(name).display())), "{error}");
+        }
+        assert!(!at("all.tif").exists());
+        join("a.gif").unwrap();
+        assert_eq!(img::load(&at("all.tif"), 0, true).unwrap().pages, 4);
     }
 
     #[test]

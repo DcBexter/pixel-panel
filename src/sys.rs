@@ -90,6 +90,20 @@ fn remove_printed(folder: &Path) {
     }
 }
 
+/// The file an address such as file:///home/me/my%20photo.jpg or file:///C:/my%20photo.jpg stands for.
+pub fn from_uri(uri: &str) -> Option<PathBuf> {
+    let mut parts = uri.strip_prefix("file://")?.split('%');
+    let mut path = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        path.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        path.extend(&part.as_bytes()[2..]);
+    }
+    #[cfg(windows)]
+    return String::from_utf8(path).ok()?.strip_prefix('/').map(PathBuf::from);
+    #[cfg(not(windows))]
+    Some(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path).into())
+}
+
 #[cfg(windows)]
 mod os {
     use super::{NAME, Path, PathBuf, RgbaImage, WallpaperMode, file_types};
@@ -205,13 +219,14 @@ mod os {
         for key in
             whole.into_iter().chain(types.iter().map(|file_type| format!(r"Software\Classes\PixelPanel.{file_type}")))
         {
-            // SAFETY: here and below the texts end with 0 and live during the call
+            // SAFETY: the name ends with 0 and lives during the call
             check(&key, unsafe { RegDeleteTreeW(root, to_wide(&key).as_ptr()) });
         }
         let single = types.iter().map(|file_type| {
             (format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!("PixelPanel.{file_type}"))
         });
         for (key, name) in single.chain([(r"Software\RegisteredApplications".to_string(), NAME.to_string())]) {
+            // SAFETY: both names end with 0 and live during the call
             check(&key, unsafe { RegDeleteKeyValueW(root, to_wide(&key).as_ptr(), to_wide(&name).as_ptr()) });
         }
         for file_type in &types {
@@ -219,6 +234,7 @@ mod os {
                 [format!(r"Software\Classes\.{file_type}\OpenWithProgids"), format!(r"Software\Classes\.{file_type}")]
             {
                 // stays when another program has something in it
+                // SAFETY: the name ends with 0 and lives during the call
                 unsafe { SHDeleteEmptyKeyW(root, to_wide(&key).as_ptr()) };
             }
         }
@@ -242,17 +258,20 @@ mod os {
             (status == 0).then(|| String::from_utf16_lossy(&name[..length as usize]))
         };
         let names = (0..).map_while(name).collect();
+        // SAFETY: opened above, and the names have been read by now
         unsafe { RegCloseKey(opened) };
         names
     }
 
     fn announce_file_types() {
+        // SAFETY: for this event the documentation wants nothing in both places
         unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null()) }
     }
 
     /// Whether a double click on such a file opens this program.
     pub fn is_default(ending: &str) -> bool {
         let (mut buffer, mut length) = ([0u16; 1024], 1024);
+        // SAFETY: the ending ends with 0 and lives during the call, which is told how much room there is
         let status = unsafe {
             AssocQueryStringW(
                 0,
@@ -281,6 +300,7 @@ mod os {
 
     pub fn current_wallpaper() -> Option<PathBuf> {
         let mut buffer = [0u16; 1024];
+        // SAFETY: the call is told how much room there is, in characters as it wants it
         let ok =
             unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buffer.len() as u32, buffer.as_mut_ptr().cast(), 0) };
         let end = buffer.iter().position(|&unit| unit == 0)?;
@@ -297,6 +317,7 @@ mod os {
         };
         for (name, value) in [("WallpaperStyle", style), ("TileWallpaper", tile)] {
             let wide_value = to_wide(value);
+            // SAFETY: all texts end with 0 and live during the call; the size is the one of the value in bytes
             unsafe {
                 RegSetKeyValueW(
                     HKEY_CURRENT_USER,
@@ -309,6 +330,7 @@ mod os {
             };
         }
         let mut path = to_wide(&file.display().to_string());
+        // SAFETY: the path ends with 0 and lives during the call, which only reads it
         let ok = unsafe {
             SystemParametersInfoW(
                 SPI_SETDESKWALLPAPER,
@@ -330,6 +352,7 @@ mod os {
 
     pub fn print_file(file: &Path) -> Result<(), String> {
         let path = to_wide(&file.display().to_string());
+        // SAFETY: both texts end with 0 and live during the call; the window, the arguments and the folder may be missing
         let status = unsafe {
             ShellExecuteW(null_mut(), to_wide("print").as_ptr(), path.as_ptr(), null(), null(), SW_SHOWNORMAL)
         };
@@ -404,6 +427,7 @@ mod os {
     }
 
     pub fn root_folders() -> Vec<PathBuf> {
+        // SAFETY: takes nothing and answers with a number
         let bits = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
         (0..26u8)
             .filter(|index| bits >> index & 1 == 1)
@@ -532,6 +556,7 @@ mod os {
             use windows_sys::Win32::System::Registry::{KEY_ALL_ACCESS, REG_PROCESS_APPKEY, RegLoadAppKeyW};
             let dir = tempfile::tempdir().unwrap();
             let (file, mut root) = (to_wide(&dir.path().join("own.dat").display().to_string()), null_mut());
+            // SAFETY: the path ends with 0, and it and `root` are there during the call
             let status = unsafe { RegLoadAppKeyW(file.as_ptr(), &mut root, KEY_ALL_ACCESS, REG_PROCESS_APPKEY, 0) };
             assert_eq!(status, 0);
             // a renamed program, and a type whose plugin is not there any more
@@ -544,6 +569,7 @@ mod os {
             assert_eq!(keys_in(root, "Software"), ["Classes", "RegisteredApplications"]);
             assert_eq!(keys_in(root, r"Software\Classes\Applications"), [""; 0]);
             assert_eq!(keys_in(root, r"Software\Classes"), [".jpg", "Applications"]);
+            // SAFETY: opened above and not used after this
             unsafe { RegCloseKey(root) };
         }
     }
@@ -551,7 +577,7 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use super::{Path, PathBuf, RgbaImage, WallpaperMode, file_types};
+    use super::{Path, PathBuf, RgbaImage, WallpaperMode, file_types, from_uri};
     use std::process::Command;
 
     const DESKTOP: &str = "pixel-panel.desktop";
@@ -677,17 +703,6 @@ mod os {
             _ => format!("%{byte:02X}"),
         };
         format!("file://{}", file.as_os_str().as_bytes().iter().map(sign).collect::<String>())
-    }
-
-    pub fn from_uri(uri: &str) -> Option<PathBuf> {
-        use std::os::unix::ffi::OsStringExt;
-        let mut parts = uri.strip_prefix("file://")?.split('%');
-        let mut path = parts.next()?.as_bytes().to_vec();
-        for part in parts {
-            path.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
-            path.extend(&part.as_bytes()[2..]);
-        }
-        Some(std::ffi::OsString::from_vec(path).into())
     }
 
     #[cfg(test)]
