@@ -538,3 +538,4 @@ This effect has no strength.=Tento efekt nemá sílu.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) do 60000 pixelů nebo procenta, například (50p,50p)
 a file=soubor
 The folder cannot be read: {}=Složku nelze přečíst: {}
+.=,

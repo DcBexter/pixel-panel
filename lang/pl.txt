@@ -538,3 +538,4 @@ This effect has no strength.=Ten efekt nie ma siły.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) do 60000 pikseli albo procenty, na przykład (50p,50p)
 a file=plik
 The folder cannot be read: {}=Nie można odczytać folderu: {}
+.=,

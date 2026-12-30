@@ -46,7 +46,18 @@ fn format_date(time: Option<SystemTime>, format: &str) -> String {
     }
 }
 
+/// The size of a file for people.
 pub fn file_size(bytes: u64) -> String {
+    in_language(&plain_size(bytes))
+}
+
+/// A text with the decimal sign of the language in its numbers.
+pub fn in_language(numbers: &str) -> String {
+    numbers.replace('.', tr("."))
+}
+
+/// The same in every language, because it can be part of a file name.
+fn plain_size(bytes: u64) -> String {
     match bytes {
         0..1024 => format!("{bytes} B"),
         1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.0),
@@ -103,7 +114,7 @@ fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
         'B' => facts.bpp.to_string(),
         'S' => {
             let bytes = facts.doc.map(|doc| doc.bytes).or_else(|| Some(std::fs::metadata(facts.path).ok()?.len()));
-            file_size(bytes.unwrap_or(0))
+            plain_size(bytes.unwrap_or(0))
         }
         'X' => format!("{}/{}", facts.index + 1, facts.count),
         'T' => {
@@ -685,7 +696,18 @@ mod tests {
         assert!(fill_pattern("$U(%Q", &about(&path)).ends_with("(%Q"));
         assert_eq!(fill_pattern("$U(%Y)", &about(&path)), ZonedDateTime::now().strftime("%Y").to_string());
         assert_eq!(fill_pattern("$U(%&)", &about(&path)), "%&");
-        assert_eq!([500, 2048, 3 << 20].map(file_size), ["500 B", "2.0 KB", "3.00 MB"]);
+        assert_eq!([500, 2048, 3 << 20].map(plain_size), ["500 B", "2.0 KB", "3.00 MB"]);
+    }
+
+    #[test]
+    fn sizes_have_the_decimal_sign_of_the_language_but_names_do_not() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), [0; 1536]).unwrap();
+        crate::lang::set_language("de");
+        let (told, name) = (file_size(1536), fill_pattern("$S", &about(file.path())));
+        crate::lang::set_language("en");
+        assert_eq!([told, name, file_size(1536)], ["1,5 KB", "1.5 KB", "1.5 KB"]);
     }
 
     fn pictures(dir: &Path, count: u32) -> Vec<PathBuf> {

@@ -1235,11 +1235,11 @@ impl Info {
         put(tr("Format"), doc.format.clone());
         put(
             tr("Size"),
-            format!(
+            batch::in_language(&format!(
                 "{width} × {height}  ({:.2} MP, {:.3})",
                 width as f64 * height as f64 / 1e6,
                 width as f64 / height as f64
-            ),
+            )),
         );
         put(tr("Colours of the file"), format!("{} BPP", doc.bpp));
         let (page, pages) = app.page_and_count();

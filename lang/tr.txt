@@ -538,3 +538,4 @@ This effect has no strength.=Bu efektin gücü yok.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=60000 piksele kadar (w,h) veya (50p,50p) gibi yüzdeler
 a file=bir dosya
 The folder cannot be read: {}=Klasör okunamıyor: {}
+.=,

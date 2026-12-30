@@ -538,3 +538,4 @@ This effect has no strength.=У этого эффекта нет силы.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) до 60000 пикселей или проценты, например (50p,50p)
 a file=файл
 The folder cannot be read: {}=Не удаётся прочитать папку: {}
+.=,
