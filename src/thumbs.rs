@@ -566,27 +566,32 @@ impl App {
         caret
     }
 
+    /// Why there are no pictures.
+    fn empty_grid(&self, ui: &mut egui::Ui) {
+        let text = match &self.thumbs.unreadable {
+            _ if self.thumbs.loading() => tr("Loading …"),
+            Some(error) => error,
+            None => tr("There are no pictures in this folder."),
+        };
+        // justified, a text on several lines would get gaps between its letters
+        let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
+        // a small window has no room for the reason and the whole path, and in it the buttons above can be wider
+        let size = ui.available_rect_before_wrap().intersect(ui.clip_rect()).size();
+        let area = egui::ScrollArea::vertical().id_salt(&self.thumbs.folder).max_width(size.x).auto_shrink(false);
+        area.show(ui, |ui| {
+            // what has the focus and what is open above need the keys themselves
+            let free = ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id()));
+            if free && !egui::Popup::is_any_open(ui.ctx()) {
+                crate::dialogs::scroll_with_keys(ui);
+            }
+            ui.allocate_ui_with_layout(size, middle, |ui| ui.weak(text))
+        });
+    }
+
     fn grid(&mut self, ui: &mut egui::Ui) {
         let count = self.thumbs.files.len();
         if count == 0 {
-            let text = match &self.thumbs.unreadable {
-                _ if self.thumbs.loading() => tr("Loading …"),
-                Some(error) => error,
-                None => tr("There are no pictures in this folder."),
-            };
-            // justified, a text on several lines would get gaps between its letters
-            let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
-            // a small window has no room for the reason and the whole path, and in it the buttons above can be wider
-            let size = ui.available_rect_before_wrap().intersect(ui.clip_rect()).size();
-            let area = egui::ScrollArea::vertical().id_salt(&self.thumbs.folder).max_width(size.x).auto_shrink(false);
-            area.show(ui, |ui| {
-                // what has the focus and what is open above need the keys themselves
-                let free = ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id()));
-                if free && !egui::Popup::is_any_open(ui.ctx()) {
-                    crate::dialogs::scroll_with_keys(ui);
-                }
-                ui.allocate_ui_with_layout(size, middle, |ui| ui.weak(text))
-            });
+            self.empty_grid(ui);
             return;
         }
         let side = self.conf.thumb_size;
