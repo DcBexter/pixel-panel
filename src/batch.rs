@@ -356,7 +356,8 @@ pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     caught(|| img::load(path, page, rotate))?.map_err(|error| {
         let words = if path.exists() { view::NO_PICTURE } else { view::NO_FILE };
-        format!("{} ({error})", tr(words))
+        // some of these end with a line break
+        format!("{} ({})", tr(words), error.trim_end())
     })
 }
 
@@ -768,10 +769,12 @@ mod tests {
     fn a_file_that_cannot_be_read_is_told_in_plain_words_with_the_details_behind() {
         let _language = crate::tests::LANGUAGE.lock();
         let dir = tempfile::tempdir().unwrap();
-        let [damaged, gone] = ["damaged.png", "gone.png"].map(|name| dir.path().join(name));
+        let [damaged, cut, gone] = ["damaged.png", "cut.jpg", "gone.png"].map(|name| dir.path().join(name));
         std::fs::write(&damaged, "damaged").unwrap();
-        for (file, words) in [(&damaged, view::NO_PICTURE), (&gone, view::NO_FILE)] {
-            let details = img::load(file, 0, true).err().unwrap();
+        std::fs::write(&cut, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        for (file, words) in [(&damaged, view::NO_PICTURE), (&cut, view::NO_PICTURE), (&gone, view::NO_FILE)] {
+            let error = img::load(file, 0, true).err().unwrap();
+            let details = error.trim_end();
             let progress = Progress::default();
             Batch::default().run(std::slice::from_ref(file), true, &progress);
             let line = format!("Error: {}: {words} ({details})", file.display());
