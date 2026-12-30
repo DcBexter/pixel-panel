@@ -1487,8 +1487,14 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
 /// All EXIF entries as text: name and value.
 pub fn exif_entries(raw: &[u8]) -> Vec<(String, String)> {
     let Ok(exif_data) = exif::Reader::new().read_raw(raw.to_vec()) else { return Vec::new() };
+    // each entry is unpacked when its turn comes and stays; many can point to the same bytes
+    let mut unpacked = 0;
     exif_data
         .fields()
+        .take_while(|field| {
+            unpacked += value_size(&field.value);
+            unpacked < SIDE_DATA as usize
+        })
         .filter(|field| field.ifd_num == exif::In::PRIMARY && field.tag != exif::Tag::MakerNote)
         .map(|field| {
             let mut value = field.display_value().with_unit(&exif_data).to_string();
@@ -1498,6 +1504,25 @@ pub fn exif_entries(raw: &[u8]) -> Vec<(String, String)> {
             (field.tag.to_string(), value)
         })
         .collect()
+}
+
+/// The bytes that the value of an EXIF entry takes in the memory.
+fn value_size(value: &exif::Value) -> usize {
+    use exif::Value::*;
+    match value {
+        Ascii(texts) => texts.iter().map(|text| size_of_val(text) + text.len()).sum(),
+        Byte(list) | Undefined(list, _) => list.len(),
+        SByte(list) => list.len(),
+        Short(list) => size_of_val(&list[..]),
+        SShort(list) => size_of_val(&list[..]),
+        Long(list) => size_of_val(&list[..]),
+        SLong(list) => size_of_val(&list[..]),
+        Float(list) => size_of_val(&list[..]),
+        Double(list) => size_of_val(&list[..]),
+        Rational(list) => size_of_val(&list[..]),
+        SRational(list) => size_of_val(&list[..]),
+        Unknown(..) => 0,
+    }
 }
 
 /// The date the picture was taken, "2026-12-23 10:00:00".
@@ -1903,6 +1928,17 @@ pub mod tests {
             let doc = decode(&with_exif(size), Path::new("x.webp"), 0, true).unwrap();
             assert!(doc.exif == exif && *doc.frames[0].0 == sample(9, 9));
         }
+    }
+
+    #[test]
+    fn exif_entries_with_the_same_bytes_do_not_add_up_without_end() {
+        // 20000 texts, all of them the same 100 KB, of which each byte is an empty text
+        let (count, length) = (20_000_u16, 100_000_u32);
+        let mut raw = [&b"II*\0\x08\0\0\0"[..], &count.to_le_bytes()].concat();
+        let entry = [&[0x0e, 1, 2, 0][..], &length.to_le_bytes(), &(count as u32 * 12 + 14).to_le_bytes()].concat();
+        raw.extend(entry.repeat(count.into()));
+        raw.resize(raw.len() + 4 + length as usize, 0);
+        assert!((1..100).contains(&exif_entries(&raw).len()));
     }
 
     #[test]
