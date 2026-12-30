@@ -1060,6 +1060,39 @@ fn sorting_keeps_the_picture_shown() {
 }
 
 #[test]
+fn a_list_of_its_own_is_sorted_in_the_background() {
+    let mut rig = Rig::new(3);
+    let [first, second, third] = ["p1.png", "p2.png", "p3.png"].map(|name| rig.file(name));
+    let list = |rig: &mut Rig| (rig.app().files.clone(), rig.app().position);
+    let sizes = [(&first, 3), (&second, 1), (&third, 2)];
+    sizes.iter().for_each(|(file, size)| std::fs::write(file, vec![0; *size]).unwrap());
+    rig.app().set_list(vec![first.clone(), second.clone(), third.clone()], 0);
+    rig.wait(|app| app.wanted.is_none());
+    rig.app().run(Command::Sort(Sort::Size));
+    assert_eq!(rig.app().files[0], first, "the window does not wait for it");
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(list(&mut rig), (vec![second.clone(), third.clone(), first.clone()], 2));
+    // a file gets another name meanwhile
+    rig.app().run(Command::SortDown);
+    let new = rig.file("new.png");
+    std::fs::rename(&second, &new).unwrap();
+    rig.app().files_changed(&[], &[(second, new.clone())]);
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(list(&mut rig), (vec![first.clone(), third, new], 0));
+    // files without a date stay in their order
+    rig.app().run(Command::Sort(Sort::Taken));
+    let before = rig.app().files.clone();
+    rig.app().run(Command::SortDown);
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert_eq!(rig.app().files, before);
+    // what is cleared meanwhile does not come back
+    rig.app().run(Command::SortDown);
+    rig.app().files.clear();
+    rig.wait(|app| app.sorted_rx.is_none());
+    assert!(rig.app().files.is_empty());
+}
+
+#[test]
 fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let write = |path: &Path, bytes: usize, seconds: u64| {

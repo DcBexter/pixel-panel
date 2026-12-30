@@ -33,6 +33,7 @@ use eframe::egui::{self, Key, ViewportCommand, vec2};
 use image::RgbaImage;
 use lang::{tf, tr};
 use ops::{Op, Rect};
+use rayon::prelude::*;
 use rust_bausteine::settings::Problem;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -222,6 +223,8 @@ pub struct App {
     rx: Receiver<Loaded>,
     /// a folder, the file in it that was opened, and the listing on its way
     list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Listing>)>,
+    /// the person's own list, while it is being sorted
+    sorted_rx: Option<Receiver<Vec<PathBuf>>>,
     /// dropped on the window, but not opened yet
     dropped: Vec<PathBuf>,
     closing: bool,
@@ -494,7 +497,8 @@ fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&
         Sort::Name => list.sort_by_cached_key(|path| name(path)),
         Sort::Date => list.sort_by_cached_key(|path| meta(path).and_then(|metadata| metadata.modified().ok())),
         Sort::Size => list.sort_by_cached_key(|path| meta(path).map(|metadata| metadata.len())),
-        Sort::Taken => list.sort_by_cached_key(|path| img::date_taken(path)),
+        // each file has to be opened
+        Sort::Taken => list.par_sort_by_cached_key(|path| img::date_taken(path)),
         Sort::Ending => list.sort_by_cached_key(|path| (img::ending(path), name(path))),
     }
     if down {
@@ -578,6 +582,7 @@ impl App {
             tx,
             rx,
             list_rx: None,
+            sorted_rx: None,
             dropped: Vec::new(),
             closing: false,
             last_title: String::new(),
@@ -746,8 +751,14 @@ impl App {
     }
 
     /// The files a command works on: those picked in the overview or the one shown.
+    fn picked_paths(&self) -> impl Iterator<Item = &Path> {
+        let shown = self.path().filter(|_| !self.in_thumbs);
+        let picked = self.in_thumbs.then(|| self.thumbs.picked_paths());
+        shown.into_iter().chain(picked.into_iter().flatten())
+    }
+
     pub fn picked(&self) -> Vec<PathBuf> {
-        if self.in_thumbs { self.thumbs.picked() } else { self.path().map(Path::to_path_buf).into_iter().collect() }
+        self.picked_paths().map(Path::to_path_buf).collect()
     }
 
     // ---- opening and browsing ----
@@ -793,7 +804,7 @@ impl App {
     pub fn set_list(&mut self, files: Vec<PathBuf>, index: usize) {
         self.files = files.into_iter().map(|file| std::path::absolute(&file).unwrap_or(file)).collect();
         self.files_are_own_list = true;
-        self.list_rx = None;
+        (self.list_rx, self.sorted_rx) = (None, None);
         self.in_thumbs = false;
         self.go_to(index);
     }
@@ -874,6 +885,7 @@ impl App {
     fn load_step(&mut self) {
         self.take_loaded();
         self.take_listing();
+        self.take_sorted();
         self.loading_since = self.wanted.as_ref().map(|_| self.loading_since.unwrap_or_else(Instant::now));
         if let Some(since) = self.loading_since
             && since.elapsed() < SLOW_LOAD
@@ -940,6 +952,27 @@ impl App {
             let next = self.next_place.unwrap_or(self.position).min(list.len());
             self.next_place = (place == Some(None)).then_some(next);
             self.position = place.flatten().unwrap_or(next.min(list.len() - 1));
+            self.files = list;
+        }
+    }
+
+    /// Sorts the person's own list on a thread: some orders have to look into each file.
+    fn sort_own_list(&mut self) {
+        let (mut files, key, down) = (self.files.clone(), self.conf.sort, self.conf.sort_descending);
+        self.sorted_rx = Some(in_back(&self.ctx, move || {
+            sort(&mut files, key, down);
+            files
+        }));
+    }
+
+    /// Takes in the person's own list once it is sorted. The place stays at the same file.
+    fn take_sorted(&mut self) {
+        let Some(list) = self.sorted_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else { return };
+        self.sorted_rx = None;
+        // another list has taken its place, or it was cleared
+        if self.files_are_own_list && list.len() == self.files.len() {
+            let now = self.files.get(self.position);
+            self.position = list.iter().position(|file| Some(file) == now).unwrap_or(0);
             self.files = list;
         }
     }
@@ -1221,6 +1254,9 @@ impl App {
         }
         self.thumbs.files_changed(gone, renamed);
         // a list on its way may still have the old names
+        if self.sorted_rx.is_some() {
+            self.sort_own_list();
+        }
         match self.list_rx.take() {
             Some((_, Some(path), _)) => {
                 let new_path = renamed.iter().find(|(old_path, _)| *old_path == path).map(|(_, new_path)| new_path);
@@ -1334,8 +1370,9 @@ impl App {
             | Capture | Scan | Status | Toolbar | PageBar | Menu | Fit(_) | Fullscreen | LockZoom | Checkers
             | Minimize | Sort(_) | SortDown | Help | CommandLine | Update | WhatsNew | About => true,
             Wall(sys::WallpaperMode::Previous) => true,
-            Rename => self.picked().len() == 1,
-            MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => !self.picked().is_empty(),
+            // asked for with every frame, and there can be thousands
+            Rename => self.picked_paths().take(2).count() == 1,
+            MoveTo | CopyTo | Delete | ShowInFolder | CopyPath => self.picked_paths().next().is_some(),
             Random => files && self.files.len() > 1,
             Next | Last | AutoView | Previous | First => files && (self.files.len() > 1 || self.next_place.is_some()),
             SlideshowNow => files || !self.thumbs.files.is_empty(),
@@ -1343,7 +1380,7 @@ impl App {
             Play => self.slideshow.is_some() || self.player.is_some() || (open && self.frames.len() > 1),
             Clear => open || (self.player.is_some() && !self.in_thumbs),
             // with this setting off nothing would seem to happen
-            Lossless(_) => self.conf.rotate_exif && self.picked().iter().any(|path| img::is_jpeg(path)),
+            Lossless(_) => self.conf.rotate_exif && self.picked_paths().any(img::is_jpeg),
             _ => self.allowed_on_picture(command, open, page, pages),
         }
     }
@@ -1755,15 +1792,12 @@ impl App {
     }
 
     fn resort(&mut self) {
-        let now = self.files.get(self.position).cloned();
-        match now.as_ref() {
+        match self.files.get(self.position).cloned() {
+            _ if self.files_are_own_list => self.sort_own_list(),
             // the folder is read again in the background, sorted; its list then takes the place of this one
-            Some(path) if !self.files_are_own_list => self.read_folder_of(path),
+            Some(path) => self.read_folder_of(&path),
             None if self.list_rx.is_some() => self.files_changed(&[], &[]),
-            _ => {
-                sort(&mut self.files, self.conf.sort, self.conf.sort_descending);
-                self.position = now.and_then(|path| self.files.iter().position(|file| *file == path)).unwrap_or(0);
-            }
+            None => {}
         }
         self.thumbs.refresh();
     }

@@ -255,8 +255,12 @@ impl Thumbs {
         self.told_size.take();
     }
 
+    pub fn picked_paths(&self) -> impl Iterator<Item = &Path> {
+        self.picked.iter().filter_map(|&index| self.files.get(index).map(PathBuf::as_path))
+    }
+
     pub fn picked(&self) -> Vec<PathBuf> {
-        self.picked.iter().filter_map(|&index| self.files.get(index).cloned()).collect()
+        self.picked_paths().map(Path::to_path_buf).collect()
     }
 
     /// The picture the arrow keys are at, as egui knows it.
