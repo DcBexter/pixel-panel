@@ -648,7 +648,7 @@ impl Args {
         };
         // the others as many at once as fit; what all of them have to say comes in the order of the files
         let mut known = known.into_iter();
-        for group in batch::groups(&rest, only_info) {
+        for group in batch::groups(&rest, (!only_info).then_some(&self.ops)) {
             let results: Vec<_> = group.into_par_iter().with_max_len(1).map(run).collect();
             for result in results {
                 // up to the gap that this one fills
@@ -678,7 +678,7 @@ impl Args {
     /// Everything that is asked for one picture; `index` is its place in the list.
     fn run_one(&self, index: usize, mut doc: img::Doc, job: &Job) -> Result<Collected, String> {
         let mut found = Collected::default();
-        batch::apply_ops(&mut doc.frames, &self.ops)?;
+        batch::apply_ops(&mut doc.frames, &self.ops, None)?;
         if let Some(pattern) = &self.convert {
             found.notes = self.convert_to(pattern, index, &doc, job)?;
         }

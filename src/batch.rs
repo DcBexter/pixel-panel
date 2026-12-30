@@ -2,7 +2,7 @@
 use crate::caught;
 use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
-use crate::ops::{Colors, Effect, Op, Resize, Text};
+use crate::ops::{Colors, Effect, Op, Rect, Resize, Text};
 use crate::worker::lock;
 use jiff::ZonedDateTime;
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
@@ -336,10 +336,10 @@ impl Progress {
 }
 
 /// The files in groups, each of which is worked on at once before the next one follows. All are in a single one, unless
-/// as many as there are cores would not fit into the memory. `only_read`: nothing is changed and saved.
-pub fn groups(files: &[PathBuf], only_read: bool) -> Vec<Range<usize>> {
+/// as many as there are cores would not fit into the memory. Without `ops` they are only read.
+pub fn groups(files: &[PathBuf], ops: Option<&[Op]>) -> Vec<Range<usize>> {
     // a file at which the program fails is told when its turn comes
-    let need = |file: &PathBuf| caught(|| img::memory_to_work(file, only_read)).ok().flatten().unwrap_or(0);
+    let need = |file: &PathBuf| caught(|| img::memory_to_work(file, ops)).ok().flatten().unwrap_or(0);
     let needs: Vec<_> = files.par_iter().map(need).collect();
     let threads = rayon::current_num_threads();
     let mut largest = needs.clone();
@@ -484,7 +484,7 @@ impl Batch {
         if self.mode == Mode::Rename {
             return self.rename_all(files, &run, progress, tell);
         }
-        for group in groups(files, false) {
+        for group in groups(files, Some(&run.ops)) {
             group.into_par_iter().with_max_len(1).for_each(|place| {
                 if !progress.stop.load(Relaxed) {
                     let file = &files[place];
@@ -573,7 +573,7 @@ impl Batch {
     /// Returns where the picture is now, and what is missing in it.
     fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<String, String> {
         let mut picture = load(file, 0, run.rotate)?;
-        apply_ops(&mut picture.frames, &run.ops)?;
+        apply_ops(&mut picture.frames, &run.ops, None)?;
         let size = picture.frames[0].0.dimensions();
         let to = self.free_name(file, self.target(file, Some(&picture), size, index, run.count), run);
         if let Some(parent) = to.parent() {
@@ -705,12 +705,27 @@ pub fn extract_pages(
     img::map_pages(doc, rotate, write).map(|_| ())
 }
 
-/// Makes the changes to every frame.
-pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op]) -> Result<(), String> {
-    if !ops.is_empty() {
-        for (frame, _) in frames {
+/// Makes the changes to every frame, or to a part of each. All of them stay in the memory, so this fails as soon as
+/// there is no room for those that follow.
+pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> Result<(), String> {
+    if ops.is_empty() {
+        return Ok(());
+    }
+    // those of the same size become equally large
+    for alike in frames.chunk_by_mut(|a, b| a.0.dimensions() == b.0.dimensions()) {
+        let mut left = alike.len() as u64;
+        for (frame, _) in alike {
+            // whoever else has the frame keeps it, for example to undo the change
+            let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
             let picture = Arc::make_mut(frame);
-            ops.iter().try_for_each(|op| op.run(picture, None))?;
+            ops.iter().try_for_each(|op| op.run(picture, part))?;
+            left -= 1;
+            let more = left.saturating_mul(picture.len().saturating_sub(freed) as u64);
+            // Linux promises more than there is, and ends the program later
+            let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
+            if more > 0 && (free.is_some_and(|free| more > free) || !img::can_be_had(more)) {
+                return Err(tr(img::TOO_LARGE).into());
+            }
         }
     }
     Ok(())
@@ -719,7 +734,7 @@ pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op]) -> Result<(), String> {
 /// A page that was read just now, with the changes.
 fn changed(page: (Arc<image::RgbaImage>, u32), ops: &[Op]) -> Result<(Arc<image::RgbaImage>, u32), String> {
     let mut frames = vec![page];
-    apply_ops(&mut frames, ops)?;
+    apply_ops(&mut frames, ops, None)?;
     Ok(frames.swap_remove(0))
 }
 
@@ -729,7 +744,7 @@ pub fn all_frames(doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, 
     doc.check_whole("all.tif".as_ref())?;
     let mut pages = img::all_pages(doc, rotate)?;
     if doc.pages > 1 {
-        apply_ops(&mut pages, ops)?;
+        apply_ops(&mut pages, ops, None)?;
     }
     Ok(pages)
 }
@@ -896,7 +911,7 @@ mod tests {
         let mut film = read_film(dir.path());
         let pages = dir.path().join("pages.tif");
         img::save(&film.frames, &pages, &SaveOptions::default(), None).unwrap();
-        apply_ops(&mut film.frames, &ops).unwrap();
+        apply_ops(&mut film.frames, &ops, None).unwrap();
         for (doc, stem) in [(film, "film"), (img::load(&pages, 0, true).unwrap(), "pages")] {
             let sizes: Vec<_> =
                 all_frames(&doc, &ops, true).unwrap().iter().map(|(frame, _)| frame.dimensions()).collect();
@@ -1159,6 +1174,22 @@ mod tests {
     }
 
     #[test]
+    fn frames_that_become_too_large_together_are_told() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let resize = [Op::Resize(Resize { width: 1500.0, height: 1500.0, ..Default::default() })];
+        let small = Arc::new(image::RgbaImage::new(1, 1));
+        // three terabytes, which no computer has: the first of them is enough to know that
+        let mut frames = vec![(small.clone(), 70); 350_000];
+        assert_eq!(apply_ops(&mut frames, &resize, None), Err(img::TOO_LARGE.into()));
+        assert_eq!((frames[0].0.width(), frames[1].0.width()), (1500, 1));
+        // those of another size are not known to grow
+        let mut frames = vec![(small, 70); 3];
+        frames.push((Arc::new(image::RgbaImage::new(1500, 1500)), 70));
+        apply_ops(&mut frames, &resize, None).unwrap();
+        assert!(frames.iter().all(|(frame, _)| frame.dimensions() == (1500, 1500)));
+    }
+
+    #[test]
     fn files_wait_when_those_before_them_fill_the_memory() {
         let sizes = |groups: Vec<Range<usize>>| groups.iter().map(ExactSizeIterator::len).collect::<Vec<_>>();
         let within = |room, needs: &[u64]| {
@@ -1175,6 +1206,6 @@ mod tests {
         assert_eq!(within(10, &[1, 1, 9, 1, 1, 1, 99, 1, 1]), [2, 2, 2, 1, 2]);
         assert_eq!(within(0, &[0, 0, 1, 0]), [2, 1, 1]);
         assert_eq!((within(u64::MAX, &[u64::MAX; 4]), within(5, &[])), (vec![4], vec![0]));
-        assert_eq!(sizes(groups(&["gone.png".into(), "gone.gif".into()], false)), [2]);
+        assert_eq!(sizes(groups(&["gone.png".into(), "gone.gif".into()], Some(&[]))), [2]);
     }
 }

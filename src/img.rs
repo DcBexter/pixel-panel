@@ -1,6 +1,6 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
 use crate::lang::{mark, tf, tr};
-use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
+use crate::ops::{Op, Palette, quarter_turn, shrink, shrink_part_way};
 use crate::worker::lock;
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::error::{DecodingError, LimitError, LimitErrorKind};
@@ -601,9 +601,9 @@ pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
     Some(open_decoder(reader.into_inner(), format).ok()?.dimensions())
 }
 
-/// The bytes that it may take to read a file, and to change what is in it and to save that unless it is `only_read`. None
+/// The bytes that it may take to read a file, to make these changes and to save it; without `ops` it is only read. None
 /// when nothing can be told without reading it.
-pub fn memory_to_work(path: &Path, only_read: bool) -> Option<u64> {
+pub fn memory_to_work(path: &Path, ops: Option<&[Op]>) -> Option<u64> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let format = reader.format()?;
     let mut source = reader.into_inner();
@@ -611,32 +611,48 @@ pub fn memory_to_work(path: &Path, only_read: bool) -> Option<u64> {
         let decoder = jpeg_start(source)?;
         let size = jpeg_size(&decoder)?;
         let reading = memory_for(size, ColorType::Rgb8).max(jpeg_coefficients(&decoder, 3));
-        return Some(if only_read { reading } else { reading.max(memory_to_change(size)) });
+        return Some(ops.map_or(reading, |ops| reading.max(memory_to_change(size, ops))));
     }
     let frames = count_frames(&mut source, format).map_or(0, |frames| frames.0 as u64);
     source.rewind().ok()?;
-    if format == ImageFormat::Tiff && !only_read {
-        return memory_for_pages(source);
+    if let Some(ops) = ops.filter(|_| format == ImageFormat::Tiff) {
+        return memory_for_pages(source, ops);
     }
     let decoder = open_decoder(source, format).ok()?;
-    let changing = memory_to_change(decoder.dimensions());
-    // an animation keeps its frames, and what its decoder needs beside them is no more than for a change
-    let kept = (changing / 4).saturating_mul(frames).min(LIMIT);
     let reading = memory_for(decoder.dimensions(), decoder.color_type());
-    Some(if only_read && frames == 0 { reading } else { reading.max(changing).saturating_add(kept) })
+    if ops.is_none() && frames == 0 {
+        return Some(reading);
+    }
+    // an animation keeps its frames, and what its decoder needs beside them is no more than for a change
+    let frame = memory_to_change(decoder.dimensions(), &[]) / 4;
+    let changing = memory_to_change(decoder.dimensions(), ops.unwrap_or_default());
+    let kept = frames.min(LIMIT / frame.max(1)).saturating_mul(frame.max(changing / 4));
+    Some(reading.max(changing).max(if frames > 0 { frame * 4 } else { 0 }).saturating_add(kept))
 }
 
-/// What a picture takes while it is changed and saved.
-fn memory_to_change((width, height): (u32, u32)) -> u64 {
-    (u64::from(width) * u64::from(height)).saturating_mul(16)
+/// What a picture takes while it is changed and saved: up to 16 bytes for a pixel.
+fn memory_to_change(size: (u32, u32), ops: &[Op]) -> u64 {
+    let pixels = |(width, height)| u64::from(width) * u64::from(height);
+    let (mut now, mut most) = (size, 0);
+    for op in ops {
+        match op {
+            Op::Resize(resize) => now = resize.target(now.0, now.1),
+            _ => most = pixels(now).max(most),
+        }
+    }
+    most = pixels(now).max(most);
+    // one that becomes smaller first is only read
+    let read = if most < pixels(size) { pixels(size).saturating_mul(4) } else { 0 };
+    most.saturating_mul(16).saturating_add(read)
 }
 
 /// The same for a TIFF, of which several pages are worked on at once. They can be larger than the first one.
-fn memory_for_pages(source: impl BufRead + Seek) -> Option<u64> {
+fn memory_for_pages(source: impl BufRead + Seek, ops: &[Op]) -> Option<u64> {
     let mut decoder = tiff::decoder::Decoder::new(source).ok()?;
     let (mut largest, mut all) = (0, 0_u64);
     for _ in 0..MOST_PAGES {
-        let page = memory_to_change(decoder.dimensions().ok()?);
+        let size = decoder.dimensions().ok()?;
+        let page = memory_to_change(size, &[]).max(memory_to_change(size, ops));
         (largest, all) = (page.max(largest), all.saturating_add(page));
         if !decoder.more_images() || decoder.next_image().is_err() {
             break;
@@ -2250,7 +2266,7 @@ pub mod tests {
             std::fs::write(&path, data).unwrap();
             let header = read_header(&path, true);
             (
-                memory_to_work(&path, false),
+                memory_to_work(&path, Some(&[])),
                 header.map(|header| (header.size, header.bpp, header.pages, header.format)),
                 path,
             )
@@ -2283,11 +2299,20 @@ pub mod tests {
         let pages: Vec<_> = [10, 200, 30].map(|side| (Arc::new(sample(side, side)), 0)).into();
         let tiff = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
         assert_eq!(look("a.tif", &tiff).0, Some((10 * 10 + 200 * 200 + 30 * 30) * 16));
-        let only_read = |name: &str| memory_to_work(&dir.path().join(name), true);
+        let only_read = |name: &str| memory_to_work(&dir.path().join(name), None);
         assert_eq!([only_read("a.tif"), only_read("a.gif")], [Some(10 * 10 * 7), Some((7 + 4) * 100 * 80 * 4)]);
         // the colours of our own files come one after the other, which takes more
         let photo = encode(&pages[1..2], "jpg", &SaveOptions::default(), None).unwrap();
         assert_eq!((look("a.jpg", &photo).0, only_read("a.jpg")), (Some(200 * 200 * 16), Some(200 * 200 * 15)));
+        // what becomes smaller first takes less, unless something is done before that, and what becomes larger more
+        let resize = |side| Op::Resize(crate::ops::Resize { width: side, height: side, ..Default::default() });
+        let work = |name: &str, ops: &[Op]| memory_to_work(&dir.path().join(name), Some(ops));
+        assert_eq!(work("a.jpg", &[resize(20.0)]), Some(200 * 200 * 15));
+        assert_eq!(work("a.jpg", &[Op::Gray, resize(20.0)]), Some(200 * 200 * 16));
+        assert_eq!(work("a.jpg", &[resize(1000.0)]), Some(1000 * 1000 * 16));
+        assert_eq!(work("a.webp", &[resize(1000.0)]), Some((6 + 4) * 1000 * 1000 * 4));
+        assert_eq!(work("a.webp", &[resize(10.0)]), work("a.webp", &[]));
+        assert_eq!(work("a.tif", &[resize(1000.0)]), Some(3 * 1000 * 1000 * 16));
         assert_eq!(look("a.txt", b"nothing").0, None);
     }
 

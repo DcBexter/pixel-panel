@@ -538,11 +538,8 @@ fn save_shown(doc: &img::Doc, frames: &Frames, to: &Path, options: &img::SaveOpt
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
-        for (frame, _) in &mut app.frames {
-            let picture = Arc::make_mut(frame);
-            if let Err(error) = ops.iter().try_for_each(|op| op.run(picture, None)) {
-                app.message = Some((tr("Error:").into(), error));
-            }
+        if let Err(error) = batch::apply_ops(&mut app.frames, &ops, None) {
+            app.message = Some((tr("Error:").into(), error));
         }
         app.view.changed();
         app.dirty |= !ops.is_empty();
@@ -1153,7 +1150,7 @@ impl App {
         }
         let (mut frames, part) = (self.frames.clone(), self.selection);
         self.run_in_background(tr("Working …"), move || {
-            let result = frames.iter_mut().try_for_each(|(frame, _)| op.run(Arc::make_mut(frame), part));
+            let result = batch::apply_ops(&mut frames, std::slice::from_ref(&op), part);
             Box::new(move |app| match result {
                 Ok(()) => app.set_changed_frames(frames, op.in_place()),
                 Err(error) => app.error(error),
