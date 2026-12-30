@@ -2438,7 +2438,7 @@ fn unreadable(folder: &Path) -> String {
     folder_error(folder, &std::fs::read_dir(folder).unwrap_err())
 }
 
-/// The reason begins at once, and the wheel leads to the end of the path.
+/// The reason begins at once, and the wheel or the keys lead to the end of the path.
 #[test]
 fn why_a_folder_cannot_be_read_is_seen_in_a_small_window() {
     let _language = LANGUAGE.lock();
@@ -2481,6 +2481,13 @@ fn why_a_folder_cannot_be_read_is_seen_in_a_small_window() {
         rig.h.run_steps(30);
         let last = seen(&rig, &start);
         assert!(last.ends_with("gonegone"), "{code}: {last}");
+        let mut press = |key| {
+            (0..8).for_each(|_| rig.h.key_press(key));
+            rig.h.run_steps(30);
+            seen(&rig, &start)
+        };
+        assert_eq!([press(Key::PageUp), press(Key::PageDown)], [&*first, &last], "{code}");
+        assert_eq!([press(Key::ArrowUp), press(Key::ArrowDown)], [&*first, &last], "{code}");
     }
     lang::set_language("en");
 }

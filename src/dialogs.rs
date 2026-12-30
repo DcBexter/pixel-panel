@@ -74,9 +74,9 @@ fn list_height(ui: &Ui, most: f32, rest: f32) -> f32 {
 
 /// Page and arrow keys move a long text. Nothing in it takes the focus, which the view would follow in a small window.
 /// To be called inside of what scrolls.
-fn scroll_with_keys(ui: &Ui) {
+pub fn scroll_with_keys(ui: &Ui) {
     let pressed = |more, less| ui.input(|input| input.num_presses(more) as f32 - input.num_presses(less) as f32);
-    let page = ui.clip_rect().height() - 40.0;
+    let page = (ui.clip_rect().height() - 40.0).max(40.0);
     let down = pressed(Key::PageDown, Key::PageUp) * page + pressed(Key::ArrowDown, Key::ArrowUp) * 40.0;
     ui.scroll_with_delta(-vec2(pressed(Key::ArrowRight, Key::ArrowLeft) * 40.0, down));
 }

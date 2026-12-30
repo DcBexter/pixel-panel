@@ -579,7 +579,14 @@ impl App {
             // a small window has no room for the reason and the whole path, and in it the buttons above can be wider
             let size = ui.available_rect_before_wrap().intersect(ui.clip_rect()).size();
             let area = egui::ScrollArea::vertical().id_salt(&self.thumbs.folder).max_width(size.x).auto_shrink(false);
-            area.show(ui, |ui| ui.allocate_ui_with_layout(size, middle, |ui| ui.weak(text)));
+            area.show(ui, |ui| {
+                // what has the focus and what is open above need the keys themselves
+                let free = ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id()));
+                if free && !egui::Popup::is_any_open(ui.ctx()) {
+                    crate::dialogs::scroll_with_keys(ui);
+                }
+                ui.allocate_ui_with_layout(size, middle, |ui| ui.weak(text))
+            });
             return;
         }
         let side = self.conf.thumb_size;
