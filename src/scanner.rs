@@ -1,5 +1,6 @@
 //! The window for scanning on Linux, which has none of its own as Windows does. SANE does the work through its program
 //! `scanimage`, and that also tells what a scanner can do.
+use crate::conf::ScanChoice;
 use crate::dialogs::{Dialog, answer_if, number_field};
 use crate::lang::{tf, tr};
 use crate::scan::{missing, no_scanner};
@@ -8,7 +9,6 @@ use crate::{App, caught, in_back};
 use eframe::egui::{self, Slider, Ui};
 use image::RgbaImage;
 use rust_bausteine::look::{slider, step};
-use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,19 +16,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-
-/// What was chosen last, for the next time.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Choice {
-    /// as SANE calls it
-    scanner: String,
-    /// for the person
-    name: String,
-    source: String,
-    mode: String,
-    resolution: u32,
-}
 
 /// Left, top, width and height in millimetres on the glass.
 type Area = [f32; 4];
@@ -136,7 +123,7 @@ impl Options {
     }
 
     /// What was chosen last where the scanner has it, otherwise what suits most papers.
-    fn fit(&self, choice: &mut Choice) {
+    fn fit(&self, choice: &mut ScanChoice) {
         choice.source.clone_from(&self.source);
         if !self.modes.contains(&choice.mode) {
             let color = self.modes.iter().find(|mode| mode.to_lowercase().contains("color"));
@@ -256,7 +243,7 @@ fn own_scanner() -> Option<String> {
     std::env::var("SANE_DEFAULT_DEVICE").ok().filter(|own| !own.is_empty())
 }
 
-fn read_options(choice: &Choice, stop: &AtomicBool) -> Result<Options, String> {
+fn read_options(choice: &ScanChoice, stop: &AtomicBool) -> Result<Options, String> {
     let mut args = vec![format!("--device-name={}", choice.scanner)];
     args.extend(source_and_mode(choice));
     args.push("--all-options".into());
@@ -264,13 +251,13 @@ fn read_options(choice: &Choice, stop: &AtomicBool) -> Result<Options, String> {
 }
 
 /// What the other options depend on.
-fn source_and_mode(choice: &Choice) -> impl Iterator<Item = String> {
+fn source_and_mode(choice: &ScanChoice) -> impl Iterator<Item = String> {
     let set = [("source", &choice.source), ("mode", &choice.mode)].into_iter().filter(|(_, value)| !value.is_empty());
     set.map(|(name, value)| format!("--{name}={value}"))
 }
 
 /// What `scanimage` is to do for these pages.
-fn scan_args(choice: &Choice, area: Option<Area>, light: [Option<f32>; 2], all_pages: bool) -> Vec<String> {
+fn scan_args(choice: &ScanChoice, area: Option<Area>, light: [Option<f32>; 2], all_pages: bool) -> Vec<String> {
     let mut args = vec![
         format!("--device-name={}", choice.scanner),
         "--format=png".into(),
@@ -369,7 +356,7 @@ impl Preview {
 }
 
 pub struct ScanDialog {
-    choice: Choice,
+    choice: ScanChoice,
     scanners: Vec<(String, String)>,
     options: Option<Options>,
     /// the options were asked for once more, now with the colours that suit best
@@ -472,7 +459,8 @@ impl ScanDialog {
                     && let Some((id, name)) = list.first()
                 {
                     let resolution = self.choice.resolution;
-                    self.choice = Choice { scanner: id.clone(), name: name.clone(), resolution, ..Default::default() };
+                    self.choice =
+                        ScanChoice { scanner: id.clone(), name: name.clone(), resolution, ..Default::default() };
                 }
                 self.scanners = list;
                 self.ask_options(&app.ctx);
@@ -497,7 +485,7 @@ impl ScanDialog {
             Ok(Answer::Pages(pages, problem)) => self.pages = (!pages.is_empty()).then_some((pages, problem)),
             // the one from the last time is not there, but maybe another one
             Err(_) if self.options.is_none() && self.scanners.is_empty() && !self.choice.scanner.is_empty() => {
-                self.choice = Choice { resolution: self.choice.resolution, ..Default::default() };
+                self.choice = ScanChoice { resolution: self.choice.resolution, ..Default::default() };
                 self.find(&app.ctx);
             }
             Err(error) => app.error(error),
@@ -548,7 +536,7 @@ impl ScanDialog {
                     let name = self.scanners.iter().find(|scanner| scanner.0 == id).map(|scanner| scanner.1.clone());
                     let resolution = self.choice.resolution;
                     self.choice =
-                        Choice { scanner: id, name: name.unwrap_or_default(), resolution, ..Default::default() };
+                        ScanChoice { scanner: id, name: name.unwrap_or_default(), resolution, ..Default::default() };
                     self.ask_options(ui.ctx());
                 }
                 if ui.button(tr("Search again")).clicked() {
@@ -785,7 +773,7 @@ All options specific to device `hpaio:/net/x':
             contrast: None,
         };
         assert_eq!(options, expected);
-        let mut choice = Choice::default();
+        let mut choice = ScanChoice::default();
         options.fit(&mut choice);
         assert_eq!((&*choice.source, &*choice.mode, choice.resolution), ("ADF", "Color", 300));
         // any resolution, and a size that is not in millimetres
@@ -797,10 +785,10 @@ All options specific to device `hpaio:/net/x':
 
     #[test]
     fn only_what_the_scanner_has_is_asked_for() {
-        let choice = Choice { scanner: "x y".into(), ..Default::default() };
+        let choice = ScanChoice { scanner: "x y".into(), ..Default::default() };
         let args = scan_args(&choice, None, [None; 2], true);
         assert_eq!(args, ["--device-name=x y", "--format=png", "--batch=page%04d.png"]);
-        let choice = Choice { mode: "Color".into(), resolution: 600, ..choice };
+        let choice = ScanChoice { mode: "Color".into(), resolution: 600, ..choice };
         let args = scan_args(&choice, Some([10.0, 20.0, 50.55, 30.0]), [Some(-5.0), None], false);
         let more = ["--batch-count=1", "--mode=Color", "--resolution=600", "--brightness=-5"];
         assert_eq!(args[3..7], more);

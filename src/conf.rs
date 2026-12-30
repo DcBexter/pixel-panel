@@ -112,6 +112,45 @@ impl Default for SlideshowOptions {
     }
 }
 
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptureOptions {
+    #[serde(alias = "what")]
+    pub target: u8,
+    pub seconds: f32,
+    #[serde(alias = "hide")]
+    pub hide_window: bool,
+    /// empty: open it in the window
+    pub folder: PathBuf,
+    pub name: String,
+}
+
+impl Default for CaptureOptions {
+    fn default() -> Self {
+        Self {
+            target: 0,
+            seconds: 2.0,
+            hide_window: true,
+            folder: PathBuf::new(),
+            name: "capture_$U(%Y%m%d_%H%M%S)".into(),
+        }
+    }
+}
+
+/// What was chosen last in the window for scanning.
+#[cfg(not(windows))]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScanChoice {
+    /// as SANE calls it
+    pub scanner: String,
+    /// for the person
+    pub name: String,
+    pub source: String,
+    pub mode: String,
+    pub resolution: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Conf {
@@ -162,9 +201,9 @@ pub struct Conf {
     pub save_options: crate::img::SaveOptions,
     pub resize: crate::ops::Resize,
     pub batch: crate::batch::Batch,
-    pub capture: crate::dialogs::CaptureOptions,
+    pub capture: CaptureOptions,
     #[cfg(not(windows))]
-    pub scan: crate::scanner::Choice,
+    pub scan: ScanChoice,
     #[serde(alias = "recent")]
     pub recent_files: Vec<PathBuf>,
     #[serde(alias = "folders")]
@@ -213,7 +252,7 @@ impl Default for Conf {
             save_options: Default::default(),
             resize: Default::default(),
             batch: Default::default(),
-            capture: Default::default(),
+            capture: CaptureOptions::default(),
             #[cfg(not(windows))]
             scan: Default::default(),
             recent_files: Vec::new(),
@@ -324,5 +363,23 @@ mod tests {
         let settings: Conf = serde_json::from_str(old).unwrap();
         assert_eq!((settings.undo_steps, settings.slideshow_text.as_str(), settings.slideshow.repeat), (4, "$N", true));
         assert_eq!((settings.save_options.png_level, settings.resize.width), (2, 7.0));
+    }
+
+    #[test]
+    fn the_file_of_version_0_18_is_read_and_written_the_same() {
+        let old = r#"{
+            "capture": {"target": 2, "seconds": 7.5, "hide_window": false, "folder": "shots", "name": "x_$T"},
+            "scan": {"scanner": "test:0", "name": "Test", "source": "Flatbed", "mode": "Gray", "resolution": 150}
+        }"#;
+        let settings: Conf = serde_json::from_str(old).unwrap();
+        assert_eq!((settings.capture.target, settings.capture.folder.as_path()), (2, std::path::Path::new("shots")));
+        let (old, new): (serde_json::Value, _) =
+            (serde_json::from_str(old).unwrap(), serde_json::to_value(&settings).unwrap());
+        assert_eq!(new["capture"], old["capture"]);
+        #[cfg(not(windows))]
+        assert_eq!(new["scan"], old["scan"]);
+        // the names of version 0.1.0
+        let older: Conf = serde_json::from_str(r#"{"capture": {"what": 3, "hide": false}}"#).unwrap();
+        assert_eq!((older.capture.target, older.capture.hide_window, older.capture.seconds), (3, false, 2.0));
     }
 }

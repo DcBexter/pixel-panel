@@ -1,6 +1,6 @@
 //! The windows for everything that needs a question first.
 use crate::batch::{self, Batch, Mode, Progress};
-use crate::conf::{Advance, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
+use crate::conf::{Advance, CaptureOptions, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
@@ -8,7 +8,6 @@ use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
 use rust_bausteine::look::{icon, slider, step};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -2383,31 +2382,6 @@ impl Dialog for Replace {
 }
 
 // ---- the program ----
-
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CaptureOptions {
-    #[serde(alias = "what")]
-    pub target: u8,
-    pub seconds: f32,
-    #[serde(alias = "hide")]
-    pub hide_window: bool,
-    /// empty: open it in the window
-    pub folder: PathBuf,
-    pub name: String,
-}
-
-impl Default for CaptureOptions {
-    fn default() -> Self {
-        Self {
-            target: 0,
-            seconds: 2.0,
-            hide_window: true,
-            folder: PathBuf::new(),
-            name: "capture_$U(%Y%m%d_%H%M%S)".into(),
-        }
-    }
-}
 
 pub struct Capture(CaptureOptions);
 
