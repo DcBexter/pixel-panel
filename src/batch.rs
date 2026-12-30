@@ -1,9 +1,9 @@
 //! Many files at once: converting and renaming, and the patterns for names and texts.
-use crate::img::{self, Doc, SaveOptions};
+use crate::caught;
+use crate::img::{self, Doc, SaveOptions, pictures_at_once};
 use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Op, Resize, Text};
 use crate::worker::lock;
-use crate::{caught, view};
 use jiff::ZonedDateTime;
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use rayon::prelude::*;
@@ -323,12 +323,6 @@ impl Progress {
     }
 }
 
-/// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
-/// the memory nobody uses, of which half may be taken.
-pub fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
-    (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
-}
-
 /// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
 /// are cores would not fit into the memory.
 pub fn group_size(files: &[PathBuf]) -> usize {
@@ -364,18 +358,7 @@ pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// Reads a picture. What goes wrong is told in the words of the window, with those of the library behind them.
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
-    caught(|| img::load(path, page, rotate))?.map_err(|error| in_plain_words(path, &error))
-}
-
-/// Why this file, or a page of it, cannot be read.
-pub fn in_plain_words(path: &Path, error: &str) -> String {
-    // some of these end with a line break
-    let error = error.trim_end();
-    if error.starts_with(tr(img::TOO_LARGE)) {
-        return error.into();
-    }
-    let words = if path.exists() { view::NO_PICTURE } else { view::NO_FILE };
-    format!("{} ({error})", tr(words))
+    caught(|| img::load(path, page, rotate))?.map_err(|error| img::in_plain_words(path, &error))
 }
 
 /// The error with the file it is about, which some name themselves.
@@ -819,7 +802,7 @@ mod tests {
         let [damaged, cut, gone] = ["damaged.png", "cut.jpg", "gone.png"].map(|name| dir.path().join(name));
         std::fs::write(&damaged, "damaged").unwrap();
         std::fs::write(&cut, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
-        for (file, words) in [(&damaged, view::NO_PICTURE), (&cut, view::NO_PICTURE), (&gone, view::NO_FILE)] {
+        for (file, words) in [(&damaged, img::NO_PICTURE), (&cut, img::NO_PICTURE), (&gone, img::NO_FILE)] {
             let error = img::load(file, 0, true).err().unwrap();
             let details = error.trim_end();
             let progress = Progress::default();

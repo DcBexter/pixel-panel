@@ -73,6 +73,24 @@ fn check_room_for(bytes: u64) -> image::ImageResult<()> {
 /// The words about a picture that goes beyond a limit.
 pub const TOO_LARGE: &str = mark("The picture is too large: it needs too much memory.");
 
+/// The words about a file that is not there.
+pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
+
+/// The words about a picture that cannot be read.
+pub const NO_PICTURE: &str =
+    mark("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
+
+/// Why this file, or a page of it, cannot be read.
+pub fn in_plain_words(path: &Path, error: &str) -> String {
+    // some of these end with a line break
+    let error = error.trim_end();
+    if error.starts_with(tr(TOO_LARGE)) {
+        return error.into();
+    }
+    let words = if path.exists() { NO_PICTURE } else { NO_FILE };
+    format!("{} ({error})", tr(words))
+}
+
 /// What the library says about a picture. About its limits it has few words, which go behind those for people.
 fn text(error: ImageError) -> String {
     match error {
@@ -260,7 +278,7 @@ fn pages_in_parts<T: Send>(
     all_stay: bool,
     work: impl Fn(usize, Arc<RgbaImage>, u32) -> Result<T, String> + Sync,
 ) -> Result<impl Iterator<Item = Result<Vec<T>, String>>, String> {
-    let unreadable = |error: String| crate::batch::in_plain_words(&doc.path, &error);
+    let unreadable = |error: String| in_plain_words(&doc.path, &error);
     let reader = PageReader::new(&doc.path, rotate).map_err(unreadable)?;
     let sizes = reader.page_sizes(doc);
     // several at once, but no more than half a gigabyte of them
@@ -1408,6 +1426,12 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     Ok((shrink(img, side), img.dimensions()))
 }
 
+/// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
+/// the memory nobody uses, of which half may be taken.
+pub fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
+    (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
+}
+
 /// One of the thumbnails that are made at the same time.
 struct Turn;
 
@@ -1422,7 +1446,7 @@ impl Turn {
         let decoder = format.and_then(|format| open_decoder(Cursor::new(data), format).ok());
         let size = decoder.map_or((0, 0), |decoder| decoder.dimensions());
         let pixels = u64::from(size.0) * u64::from(size.1);
-        let most = |free| crate::batch::pictures_at_once(free, pixels, rayon::current_num_threads());
+        let most = |free| pictures_at_once(free, pixels, rayon::current_num_threads());
         let too_many = |others: &mut usize| crate::sys::free_memory().is_some_and(|free| *others >= most(free));
         let others = lock(&TURNS.0);
         *TURNS.1.wait_while(others, too_many).unwrap_or_else(PoisonError::into_inner) += 1;
@@ -1885,7 +1909,8 @@ pub mod tests {
             // it is told before the missing pixels are, so nothing was put into the memory
             let too_large = Some(format!("{TOO_LARGE} (Memory limit exceeded)"));
             assert_eq!(decode(&data, &path, 0, true).err(), too_large, "{name}");
-            assert_eq!(crate::batch::load(&path, 0, true).err(), too_large, "not said to be damaged: {name}");
+            let told = in_plain_words(&path, &load(&path, 0, true).err().unwrap());
+            assert_eq!(Some(told), too_large, "not said to be damaged: {name}");
             assert_eq!(thumbnail(&path, 64, true).err(), too_large, "{name}");
         }
         // what people have still opens
@@ -2058,8 +2083,8 @@ pub mod tests {
         let dir = tempfile::tempdir().unwrap();
         // there is no such packing
         let (doc, _) = pages_with(dir.path(), &[0x103], 9999);
-        let told = crate::batch::load(&doc.path, 1, true).err().unwrap();
-        assert!(told.starts_with(crate::view::NO_PICTURE), "{told}");
+        let told = in_plain_words(&doc.path, &load(&doc.path, 1, true).err().unwrap());
+        assert!(told.starts_with(NO_PICTURE), "{told}");
         let to = dir.path().join("new.tif");
         let keep = |_, img, millis| Ok((img, millis));
         let save = |work: &(dyn Fn(usize, _, _) -> _ + Sync)| {
@@ -2070,7 +2095,7 @@ pub mod tests {
         assert_eq!(save(&|index, _, _| Err(format!("work {index}"))), "work 0");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         std::fs::remove_file(&doc.path).unwrap();
-        assert!(all_pages(&doc, true).unwrap_err().starts_with(crate::view::NO_FILE));
+        assert!(all_pages(&doc, true).unwrap_err().starts_with(NO_FILE));
         // what goes wrong with a page that was read stays as it is
         let (doc, _) = pages_with(dir.path(), &[], 0);
         let fails = |_, _, _| Err::<(Arc<RgbaImage>, u32), _>("work".to_string());

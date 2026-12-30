@@ -1,9 +1,8 @@
 //! The command line: `/convert=…` or `--convert=…`. What needs no window is done here.
 use crate::batch::{self, FileFacts, fill_pattern};
-use crate::img::{self, SaveOptions};
+use crate::img::{self, NO_FILE, SaveOptions};
 use crate::lang::{mark, tf, tr};
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
-use crate::view::NO_FILE;
 use crate::worker::lock;
 use crate::{Frames, caught};
 use image::RgbaImage;

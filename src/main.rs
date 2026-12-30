@@ -344,7 +344,7 @@ fn loaded_bytes(loaded: &Loaded) -> usize {
 fn load_in_back(tx: Sender<Loaded>, path: PathBuf, page: usize, rotate: bool, ctx: Option<egui::Context>) {
     std::thread::spawn(move || {
         let result = caught(|| img::load(&path, page, rotate)).flatten();
-        let result = result.map_err(|error| if path.exists() { error } else { tr(view::NO_FILE).into() });
+        let result = result.map_err(|error| if path.exists() { error } else { tr(img::NO_FILE).into() });
         let _ = tx.send((path, page, result.map(Arc::new)));
         if let Some(context) = ctx {
             context.request_repaint();

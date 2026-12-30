@@ -2918,7 +2918,7 @@ mod tests {
         img::save(&[picture.clone(), picture], &at("a.gif"), &SaveOptions::default(), None).unwrap();
         std::fs::write(at("damaged.png"), "damaged").unwrap();
         let join = |name: &str| join_pages(&[at("a.gif"), at(name)], &at("all.tif"), &SaveOptions::default(), true);
-        for (name, words) in [("damaged.png", crate::view::NO_PICTURE), ("gone.png", crate::view::NO_FILE)] {
+        for (name, words) in [("damaged.png", img::NO_PICTURE), ("gone.png", img::NO_FILE)] {
             let error = join(name).unwrap_err();
             assert!(error.starts_with(&format!("{}: {words} (", at(name).display())), "{error}");
         }

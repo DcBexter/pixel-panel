@@ -3,7 +3,7 @@
 //! Only what can be seen, with some space around it, goes to the graphics card, already in the size of the screen.
 //! So every picture size works, and moving it costs nothing until the space around is used up.
 use crate::conf::{Conf, DoubleClick, Fit, MouseDrag, Wheel};
-use crate::lang::mark;
+use crate::img::{NO_FILE, NO_PICTURE, TOO_LARGE};
 use crate::ops::{self, Filter, Op, Rect as Part};
 use crate::{App, Command, Then};
 use eframe::egui::text::LayoutJob;
@@ -918,17 +918,10 @@ fn text_format(size: f32, color: Color32) -> egui::TextFormat {
     egui::TextFormat::simple(egui::FontId::proportional(size), color)
 }
 
-/// The words about a file that is not there.
-pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
-
-/// The words about a picture that cannot be read.
-pub const NO_PICTURE: &str =
-    mark("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
-
 /// What the window says about a file that cannot be shown.
 pub fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
     // these say already what is the matter
-    let known = [NO_FILE, crate::img::TOO_LARGE].map(crate::tr);
+    let known = [NO_FILE, TOO_LARGE].map(crate::tr);
     let told = known.into_iter().find_map(|words| Some((words, error.strip_prefix(words)?)));
     if told.is_none() && crate::media::is_media(path) {
         return LayoutJob::single_section(format!("{}\n{error}", path.display()), text_format(15.0, color));
