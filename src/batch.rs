@@ -340,7 +340,8 @@ impl Progress {
 pub fn groups(files: &[PathBuf], ops: Option<&[Op]>) -> Vec<Range<usize>> {
     // a file at which the program fails is told when its turn comes
     let need = |file: &PathBuf| caught(|| img::memory_to_work(file, ops)).ok().flatten().unwrap_or(0);
-    let needs: Vec<_> = files.par_iter().map(need).collect();
+    // one alone waits for no others
+    let needs: Vec<_> = if files.len() < 2 { vec![0; files.len()] } else { files.par_iter().map(need).collect() };
     let threads = rayon::current_num_threads();
     let mut largest = needs.clone();
     largest.sort_unstable_by(|a, b| b.cmp(a));
