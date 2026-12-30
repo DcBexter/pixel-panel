@@ -548,11 +548,16 @@ fn save_shown(doc: &img::Doc, frames: &Frames, to: &Path, options: &img::SaveOpt
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
-        if let Err(error) = batch::apply_ops(&mut app.frames, &ops, None) {
-            app.message = Some((tr("Error:").into(), error));
+        // when only some frames can be changed the picture stays as it is in the file
+        let mut frames = app.frames.clone();
+        match batch::apply_ops(&mut frames, &ops, None) {
+            Ok(()) => {
+                app.frames = frames;
+                app.dirty |= !ops.is_empty();
+            }
+            Err(error) => app.message = Some((tr("Error:").into(), error)),
         }
         app.view.changed();
-        app.dirty |= !ops.is_empty();
         use sys::WallpaperMode::*;
         [(copy, Command::Copy), (print, Command::Print)]
             .into_iter()

@@ -1403,6 +1403,23 @@ fn an_empty_or_slashed_name_gets_a_message_and_keeps_the_window() {
 }
 
 #[test]
+fn an_animation_that_becomes_too_large_while_it_opens_stays_as_it_is() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let resize = |side| ops::Op::Resize(ops::Resize { width: side, height: side, ..Default::default() });
+    let run = |rig: &mut Rig, side| after_open(vec![resize(side)], false, false, None)(rig.app());
+    run(&mut rig, 50.0);
+    assert!(rig.size() == (50, 40) && rig.app().dirty && rig.app().undo.is_empty() && rig.app().message.is_none());
+    rig.app().dirty = false;
+    // three terabytes, which no computer has
+    rig.app().frames = vec![(Arc::new(RgbaImage::new(1, 1)), 70); 350_000];
+    run(&mut rig, 1500.0);
+    let told = rig.app().message.take().map(|(_, text)| text);
+    assert_eq!(told.as_deref(), Some(img::TOO_LARGE));
+    assert!(!rig.app().dirty && rig.app().frames.iter().all(|(frame, _)| frame.dimensions() == (1, 1)));
+}
+
+#[test]
 fn an_animation_is_not_saved_over_as_one_picture() {
     let mut rig = Rig::new(1);
     let picture = rig.app().image().unwrap().clone();
