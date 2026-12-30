@@ -2402,18 +2402,70 @@ fn a_folder_that_is_added_and_cannot_be_read_is_named() {
     if !lock_folder(&locked, true) {
         return;
     }
+    let error = unreadable(&locked);
     rig.app().open_dialog(dialogs::Join::default());
     rig.h.run_steps(2);
     rig.h.input_mut().dropped_files.extend([&locked, &folder].map(|path| Arc::new(Dropped(path.clone())) as _));
     rig.wait_for_label("Files: 2");
     lock_folder(&locked, false);
-    let error = format!("The folder cannot be read: {}: ", locked.display());
     let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
     assert_eq!(told(&rig), 1);
     // the next thing that is added can be read
     rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
     rig.wait_for_label("Files: 4");
     assert_eq!(told(&rig), 0);
+}
+
+/// What is told about this folder, in the words of the system.
+fn unreadable(folder: &Path) -> String {
+    folder_error(folder, &std::fs::read_dir(folder).unwrap_err())
+}
+
+/// The reason begins at once, and the wheel leads to the end of the path.
+#[test]
+fn why_a_folder_cannot_be_read_is_seen_in_a_small_window() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let gone = |rig: &Rig, code: &str| rig.file(&format!("{code}{}", " gone".repeat(20)));
+    let error = std::fs::read_dir(gone(&rig, "en")).unwrap_err().to_string();
+    let reason: String = error.split(' ').take(3).collect();
+    // the rows of the text that are not cut off, without the spaces at which it is broken
+    let seen = |rig: &Rig, start: &str| {
+        let text = rig.h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => Some((text, shape.clip_rect)),
+            _ => None,
+        });
+        let (text, clip) = text.unwrap();
+        let rows = text.galley.rows.iter().filter(|row| clip.contains_rect(row.rect().translate(text.pos.to_vec2())));
+        rows.map(|row| row.text()).collect::<String>().replace(' ', "")
+    };
+    rig.key(NONE, Key::T);
+    rig.h.set_size(vec2(360.0, 240.0));
+    rig.h.run_steps(2);
+    let point = egui::pos2(260.0, 180.0);
+    for (code, ..) in lang::BUILT_IN {
+        lang::set_language(code);
+        // each folder begins at the top again
+        let folder = gone(&rig, code);
+        rig.app().thumbs.open(&folder);
+        rig.wait(|app| !app.thumbs.loading());
+        rig.h.run_steps(4);
+        let start = tr("The folder cannot be read: {}").replace("{}", "");
+        let first = seen(&rig, &start);
+        assert!(first.contains(&(start.replace(' ', "") + &reason)), "{code}: {first}");
+        mouse(&mut rig, point, None);
+        rig.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -20.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        rig.h.run_steps(30);
+        let last = seen(&rig, &start);
+        assert!(last.ends_with("gonegone"), "{code}: {last}");
+    }
+    lang::set_language("en");
 }
 
 /// On several lines each one stands in the middle, with its letters as close together as ever.
@@ -2453,7 +2505,7 @@ fn a_folder_that_cannot_be_read_does_not_look_empty() {
     use egui_kittest::kittest::Queryable;
     let mut rig = Rig::new(1);
     let gone = rig.file("gone");
-    let error = format!("The folder cannot be read: {}: ", gone.display());
+    let error = unreadable(&gone);
     let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
     rig.key(NONE, Key::T);
     rig.app().thumbs.open(&gone);

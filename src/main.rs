@@ -469,9 +469,9 @@ pub fn list_sorted_in_back(
     })
 }
 
-/// What to say about a folder that cannot be read.
+/// What to say about a folder that cannot be read. The reason comes first: a small window may not have room for all.
 pub fn folder_error(dir: &Path, error: &std::io::Error) -> String {
-    tf("The folder cannot be read: {}", &[&format!("{}: {error}", dir.display())])
+    tf("The folder cannot be read: {}", &[&format!("{error}: {}", dir.display())])
 }
 
 fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Listing {
