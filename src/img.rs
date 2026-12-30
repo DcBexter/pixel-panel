@@ -2280,7 +2280,7 @@ pub mod tests {
         for (name, data, count, frame) in [
             ("a.gif", &gif, 7, frame),
             ("a.webp", &animated_webp(100, 6), 6, 40_000),
-            ("a.png", &animated_png(5), 5, 256),
+            ("a.png", &animated_png(5, 5), 5, 256),
         ] {
             let (memory, header, path) = look(name, data);
             assert_eq!(memory, Some(count * frame + 4 * frame), "{name}");
@@ -2291,6 +2291,11 @@ pub mod tests {
             assert_eq!(doc.frames.len() as u64, count, "{name}");
             // one without its end has to be read
             assert!(look(name, &data[..data.len() - 9]).1.is_none(), "{name}");
+        }
+        // one with another number of frames than it says has to be read too, and only those that can be there count
+        for (told, count) in [(3, 3), (u32::MAX, 5)] {
+            let (memory, header, _) = look("told.png", &animated_png(5, told));
+            assert!(memory == Some((count + 4) * 256) && header.is_none(), "{told}: {memory:?}");
         }
         // 200 frames of 64 megabytes in a few kilobytes: they count up to the limit, but all of them are told
         let mut large = b"GIF89a\0\x10\0\x10\0\0\0".to_vec();
@@ -2319,8 +2324,8 @@ pub mod tests {
         assert_eq!(look("a.txt", b"nothing").0, None);
     }
 
-    /// An animated PNG with 8 x 8 pixels, whose frames change one of them.
-    fn animated_png(frames: u32) -> Vec<u8> {
+    /// An animated PNG with 8 x 8 pixels, whose frames change one of them. `told`: how many it says that it has.
+    fn animated_png(frames: u32, told: u32) -> Vec<u8> {
         let mut img = sample(8, 8);
         img.get_pixel_mut(0, 0).0[3] = 9;
         let still = encode(&[(Arc::new(img), 0)], "png", &SaveOptions::default(), None).unwrap();
@@ -2341,7 +2346,7 @@ pub mod tests {
             let number = (frame * 2).to_be_bytes();
             [head(frame * 2 - 1, 1), chunk(b"fdAT", &[&number, &pixel])].concat()
         });
-        let begin = [chunk(b"acTL", &[&frames.to_be_bytes(), &[0; 4]]), head(0, 8)].concat();
+        let begin = [chunk(b"acTL", &[&told.to_be_bytes(), &[0; 4]]), head(0, 8)].concat();
         [&still[..33], &begin, &still[33..still.len() - 12], &later.collect::<Vec<_>>(), &still[still.len() - 12..]]
             .concat()
     }

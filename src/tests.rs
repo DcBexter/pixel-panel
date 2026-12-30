@@ -205,6 +205,19 @@ fn editing_undo_and_saving() {
 }
 
 #[test]
+fn a_change_keeps_to_the_selection() {
+    let mut rig = Rig::new(1);
+    let before = rig.app().image().unwrap().clone();
+    rig.app().selection = Some([10, 20, 30, 40]);
+    rig.app().apply(ops::Op::Negative(None));
+    rig.wait(|app| app.job.is_none());
+    let after = rig.app().image().unwrap().clone();
+    let changed = before.enumerate_pixels().filter(|&(x, y, pixel)| after[(x, y)] != *pixel).map(|(x, y, _)| (x, y));
+    let selected = (20..60).flat_map(|y| (10..40).map(move |x| (x, y)));
+    assert!(changed.eq(selected));
+}
+
+#[test]
 fn changes_do_not_get_lost() {
     let mut rig = Rig::new(2);
     rig.key(NONE, Key::R);
