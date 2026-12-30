@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::fs::{File, Metadata};
 use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -188,7 +189,7 @@ pub struct PageReader {
 
 impl PageReader {
     pub fn new(path: &Path, rotate: bool) -> Result<Self, String> {
-        let data = std::fs::read(path).map_err(|error| error.to_string())?;
+        let (data, _) = read_file(path)?;
         let pdf = is_pdf(&data, path).then(|| crate::pdf::Reader::new(path));
         Ok(Self { path: path.into(), data, pdf, rotate })
     }
@@ -237,12 +238,28 @@ pub fn map_pages<T: Send>(
 /// `budget`: an animation ends when its frames take more bytes; 0 reads only the first one.
 fn load_up_to(budget: u64, path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     let start = Instant::now();
-    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    let (data, metadata) = read_file(path)?;
     let mut doc = decode_up_to(budget, &data, path, page, rotate)?;
-    doc.bytes = data.len() as u64;
-    doc.modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+    doc.bytes = metadata.len();
+    doc.modified = metadata.modified().ok();
     doc.load_ms = start.elapsed().as_millis() as u32;
     Ok(doc)
+}
+
+/// The content of a file, and what the system knows about it. Of a PDF only the mark at its beginning, because it can be
+/// large and the processes that draw its pages read it themselves.
+fn read_file(path: &Path) -> Result<(Vec<u8>, Metadata), String> {
+    let read = || {
+        let mut file = File::open(path)?;
+        let metadata = file.metadata()?;
+        let mut data = Vec::new();
+        (&mut file).take(PDF_MARK.len() as u64).read_to_end(&mut data)?;
+        if !is_pdf(&data, path) {
+            file.read_to_end(&mut data)?;
+        }
+        Ok((data, metadata))
+    };
+    read().map_err(|error: std::io::Error| error.to_string())
 }
 
 pub fn decode(data: &[u8], path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
@@ -298,8 +315,10 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
     Ok(doc)
 }
 
+const PDF_MARK: &[u8] = b"%PDF";
+
 fn is_pdf(data: &[u8], path: &Path) -> bool {
-    data.starts_with(b"%PDF") || ending(path) == "pdf"
+    data.starts_with(PDF_MARK) || ending(path) == "pdf"
 }
 
 fn format_name(format: ImageFormat) -> String {
@@ -390,7 +409,7 @@ pub struct Header {
 /// missing: they have to be read. Damage in between goes unnoticed.
 pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     // opened once: with a virus scanner that takes longer than all the reading
-    let file = std::fs::File::open(path).ok()?;
+    let file = File::open(path).ok()?;
     let bytes = file.metadata().ok()?.len();
     let format = ImageReader::new(from_start(&file)?).with_guessed_format().ok()?.format()?;
     if !is_one_and_whole(&file, bytes, format)? {
@@ -412,13 +431,13 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     Some(Header { format: format_name(format), size, bpp, bytes })
 }
 
-fn from_start(mut file: &std::fs::File) -> Option<std::io::BufReader<&std::fs::File>> {
+fn from_start(mut file: &File) -> Option<std::io::BufReader<&File>> {
     file.rewind().ok()?;
     Some(std::io::BufReader::new(file))
 }
 
 /// Whether the file has a single picture and all of it, as far as its first and last bytes tell.
-fn is_one_and_whole(mut file: &std::fs::File, bytes: u64, format: ImageFormat) -> Option<bool> {
+fn is_one_and_whole(mut file: &File, bytes: u64, format: ImageFormat) -> Option<bool> {
     let mut eight_at = |place: SeekFrom| {
         let mut eight = [0; 8];
         file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
@@ -643,7 +662,7 @@ fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool, wait: bool) -> 
 }
 
 pub fn set_date(path: &Path, date: SystemTime) {
-    let _ = std::fs::File::options().write(true).open(path).and_then(|file| file.set_modified(date));
+    let _ = File::options().write(true).open(path).and_then(|file| file.set_modified(date));
 }
 
 /// A turn that a JPG can take without being packed again.
@@ -856,7 +875,7 @@ fn flush(path: &Path) -> std::io::Result<()> {
         open.set_readonly(false);
         std::fs::set_permissions(path, open)?;
     }
-    let file = std::fs::File::options().read(true).write(cfg!(windows)).open(path)?;
+    let file = File::options().read(true).write(cfg!(windows)).open(path)?;
     // some network drives have no way to do it
     file.sync_all().or_else(|error| match (error.kind(), error.raw_os_error()) {
         (ErrorKind::Unsupported | ErrorKind::InvalidInput, _) => Ok(()),
@@ -1125,7 +1144,7 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     {
         return Ok(r);
     }
-    let data = std::fs::read(path).map_err(|error| error.to_string())?;
+    let (data, _) = read_file(path)?;
     if let Some(small) = small_jpeg(&data, path, side, rotate) {
         return Ok(small);
     }
@@ -1203,7 +1222,7 @@ fn small_jpeg(data: &[u8], path: &Path, side: u32, rotate: bool) -> Option<(Rgba
 
 fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u32, u32))> {
     use exif::{In, Tag};
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut file = std::io::BufReader::new(File::open(path).ok()?);
     let exif_data = exif::Reader::new().read_from_container(&mut file).ok()?;
     let num = |tag, section| exif_data.get_field(tag, section).and_then(|field| field.value.get_uint(0));
     let (at, len) = (
@@ -1247,7 +1266,7 @@ pub fn exif_entries(raw: &[u8]) -> Vec<(String, String)> {
 
 /// The date the picture was taken, "2026-12-23 10:00:00".
 pub fn date_taken(path: &Path) -> Option<String> {
-    let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut file = std::io::BufReader::new(File::open(path).ok()?);
     let exif_data = exif::Reader::new().read_from_container(&mut file).ok()?;
     let field = exif_data.get_field(exif::Tag::DateTimeOriginal, exif::In::PRIMARY)?;
     Some(field.display_value().to_string())
@@ -1287,6 +1306,19 @@ mod tests {
                 },
                 "{extension}: {far}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_beginning_of_a_pdf_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content, read) in
+            [("a.pdf", "%PDF-1.4", 4), ("a.jpg", "%PDF-1.4", 4), ("a.jpg", "no PDF", 6), ("b.png", "", 0)]
+        {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            let (data, metadata) = read_file(&path).unwrap();
+            assert_eq!((&*data, metadata.len()), (&content.as_bytes()[..read], content.len() as u64));
         }
     }
 

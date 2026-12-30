@@ -112,6 +112,12 @@ mod tests {
         assert_eq!((second.page, second.frames[0].0.dimensions()), (1, (400, 200)));
         assert_eq!([50, 350].map(|x| second.frames[0].0[(x, 100)].0), [[0, 0, 255, 255], [255; 4]]);
         assert_eq!(all_pages(&first, true).unwrap(), [&first, &second].map(|doc| doc.frames[0].clone()));
+        // under another name it is one as well, and what is known about the file is about all of it
+        let other_name = path.with_file_name("x.png");
+        std::fs::copy(&path, &other_name).unwrap();
+        let doc = crate::img::load(&other_name, 1, true).unwrap();
+        assert_eq!((&*doc.format, doc.pages, doc.page, doc.bytes), ("PDF", 2, 1, pdf.len() as u64));
+        assert!(doc.modified.is_some() && doc.frames == second.frames);
         let nothing = b"%PDF-1.4 nothing";
         assert!(decode(nothing, &on_disk(nothing).1, 0, true).is_err());
         // the next page can be on its way when somebody deletes the file
