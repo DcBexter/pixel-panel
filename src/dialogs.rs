@@ -380,15 +380,9 @@ fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
 
 impl SaveAs {
     pub fn new(app: &App, then: Option<Then>) -> Self {
-        let end = app.doc.as_ref().map_or(String::new(), |doc| img::ending(&doc.path));
-        let end = match end.as_str() {
-            "jpeg" | "jpe" | "jfif" => "jpg",
-            "tiff" => "tif",
-            "" => "png",
-            e => e,
-        };
+        let end = app.doc.as_ref().and_then(|doc| img::format_to_save(&img::ending(&doc.path))).unwrap_or("png");
         Self {
-            format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(1),
+            format: FORMATS.iter().position(|entry| entry.0 == end).unwrap_or(0),
             opt: app.conf.save_options.clone(),
             then,
         }

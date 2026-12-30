@@ -29,11 +29,6 @@ pub fn check_size(width: u32, height: u32) -> image::ImageResult<()> {
     limits.reserve_buffer(width, height, image::ColorType::Rgba8)
 }
 
-const ENDINGS: &[&str] = &[
-    "jpg", "jpeg", "jpe", "jfif", "png", "apng", "gif", "webp", "bmp", "dib", "tif", "tiff", "ico", "tga", "dds",
-    "exr", "hdr", "ff", "qoi", "pnm", "pbm", "pgm", "ppm", "pam", "pdf",
-];
-
 /// Ending and name of the formats to save in.
 pub const FORMATS: &[(&str, &str)] = &[
     ("jpg", "JPEG"),
@@ -47,6 +42,13 @@ pub const FORMATS: &[(&str, &str)] = &[
     ("ppm", "PPM"),
     ("qoi", "QOI"),
 ];
+
+/// Other endings of these formats, each with the one it stands for.
+const ALIASES: &[(&str, &str)] =
+    &[("jpeg", "jpg"), ("jpe", "jpg"), ("jfif", "jpg"), ("tiff", "tif"), ("dib", "bmp"), ("pnm", "ppm")];
+
+/// Endings of the pictures that can only be read.
+const ONLY_READ: &[&str] = &["apng", "dds", "exr", "hdr", "ff", "pbm", "pgm", "pam", "pdf"];
 
 /// A picture as it came from the file.
 #[derive(Clone)]
@@ -115,15 +117,24 @@ pub fn ending(path: &Path) -> String {
     path.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase()
 }
 
+/// The ending in `FORMATS` for this one, None when it cannot be saved.
+pub fn format_to_save(ending: &str) -> Option<&'static str> {
+    let ending = ALIASES.iter().find(|alias| alias.0 == ending).map_or(ending, |alias| alias.1);
+    FORMATS.iter().map(|format| format.0).find(|format| *format == ending)
+}
+
+fn own_endings() -> impl Iterator<Item = &'static str> {
+    FORMATS.iter().chain(ALIASES).map(|entry| entry.0).chain(ONLY_READ.iter().copied())
+}
+
 pub fn endings() -> Vec<String> {
-    let mut list: Vec<String> = ENDINGS.iter().map(|extension| extension.to_string()).collect();
-    list.extend(crate::plugin::endings());
-    list
+    own_endings().map(String::from).chain(crate::plugin::endings()).collect()
 }
 
 pub fn is_picture(path: &Path) -> bool {
     let extension = ending(path);
-    ENDINGS.contains(&extension.as_str()) || crate::plugin::endings().any(|plugin_ending| plugin_ending == extension)
+    own_endings().any(|known| known == extension)
+        || crate::plugin::endings().any(|plugin_ending| plugin_ending == extension)
 }
 
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
@@ -603,11 +614,11 @@ pub enum JpegTurn {
 }
 
 pub fn is_tiff(path: &Path) -> bool {
-    matches!(ending(path).as_str(), "tif" | "tiff")
+    format_to_save(&ending(path)) == Some("tif")
 }
 
 pub fn is_jpeg(path: &Path) -> bool {
-    matches!(ending(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif")
+    format_to_save(&ending(path)) == Some("jpg")
 }
 
 /// Turns a JPG without any loss: the packed picture stays as it is, only the note of how to hold it changes (EXIF
@@ -831,8 +842,8 @@ pub fn encode(
         }
     };
     let exif = exif.filter(|_| opt.keep_exif).map(without_previews);
-    match ending {
-        "jpg" | "jpeg" | "jpe" | "jfif" => return jpeg_file(img, opt, exif),
+    match format_to_save(ending).unwrap_or_default() {
+        "jpg" => return jpeg_file(img, opt, exif),
         "png" => {
             use png::CompressionType::{Best, Default, Fast};
             let level = [Fast, Default, Best][opt.png_level.min(2) as usize];
@@ -852,16 +863,12 @@ pub fn encode(
             encoder.write_image(&data, width, height, kind)
         }
         "gif" => return gif_file(frames),
-        "tif" | "tiff" => return tiff_file(frames, opt),
-        "bmp" | "dib" => {
-            bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), width, height, ExtendedColorType::Rgb8)
-        }
+        "tif" => return tiff_file(frames, opt),
+        "bmp" => bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), width, height, ExtendedColorType::Rgb8),
         "ico" => icon_sizes(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
-        "tga" | "qoi" => {
-            let format = if ending == "tga" { ImageFormat::Tga } else { ImageFormat::Qoi };
-            img.write_to(&mut out, format)
-        }
-        "ppm" | "pnm" => {
+        "tga" => img.write_to(&mut out, ImageFormat::Tga),
+        "qoi" => img.write_to(&mut out, ImageFormat::Qoi),
+        "ppm" => {
             let img = image::RgbImage::from_raw(width, height, rgb_on_white(img)).ok_or("size")?;
             img.write_to(&mut out, ImageFormat::Pnm)
         }
@@ -1147,6 +1154,17 @@ mod tests {
                 },
                 "{extension}: {far}"
             );
+        }
+    }
+
+    #[test]
+    fn what_is_said_to_be_saved_is() {
+        let picture = [(Arc::new(sample(8, 5)), 0)];
+        for ending in endings() {
+            let name = PathBuf::from(format!("x.{ending}"));
+            let saved = encode(&picture, &ending, &SaveOptions::default(), None);
+            assert_eq!(crate::can_be_saved(&name), saved.is_ok(), "{ending}");
+            assert!(saved.is_err() || decode(&saved.unwrap(), &name, 0, true).is_ok(), "{ending}");
         }
     }
 

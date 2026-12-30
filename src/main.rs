@@ -498,8 +498,7 @@ fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&
 
 /// Whether the ending of the name says a format that can be written.
 pub fn can_be_saved(path: &Path) -> bool {
-    let ending = img::ending(path);
-    img::FORMATS.iter().any(|format| format.0 == ending) || matches!(&*ending, "jpeg" | "tiff")
+    img::format_to_save(&img::ending(path)).is_some()
 }
 
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
