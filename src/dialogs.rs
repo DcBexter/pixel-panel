@@ -81,6 +81,18 @@ pub fn number_field<N: egui::emath::Numeric>(
     with_spoken_name(ui.add_sized(vec2(72.0, 24.0), DragValue::new(number).range(range)), name)
 }
 
+/// A slider behind its name, or below it in a narrow window.
+fn slider_row(ui: &mut Ui, name: &str, bar: Slider) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(name);
+        // unlike a button it would not go to the next line by itself; its number needs room too
+        if ui.available_size_before_wrap().x < ui.spacing().slider_width + 60.0 {
+            ui.end_row();
+        }
+        with_spoken_name(slider(ui, bar), name);
+    });
+}
+
 const CORNERS: &[&str] =
     &[mark("Top left"), mark("Top right"), mark("Bottom left"), mark("Bottom right"), mark("Middle")];
 
@@ -95,8 +107,18 @@ fn corner(ui: &mut Ui, name: &str, selected: &mut u8) {
 }
 
 fn choice<T: PartialEq + Copy>(ui: &mut Ui, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
+    choose(ui, egui::ComboBox::from_id_salt(name).width(200.0), name, current, choices);
+}
+
+fn choose<T: PartialEq + Copy>(
+    ui: &mut Ui,
+    combo: egui::ComboBox,
+    name: &str,
+    current: &mut T,
+    choices: &[(T, &'static str)],
+) {
     let text = choices.iter().find(|entry| entry.0 == *current).map_or("", |entry| tr(entry.1));
-    let combo = egui::ComboBox::from_id_salt(name).selected_text(text).width(200.0).show_ui(ui, |ui| {
+    let combo = combo.selected_text(text).show_ui(ui, |ui| {
         for (value, label) in choices {
             ui.selectable_value(current, *value, tr(label));
         }
@@ -352,12 +374,7 @@ pub struct SaveAs {
 /// The settings of one format.
 fn save_options(ui: &mut Ui, format: &str, options: &mut SaveOptions) {
     match format {
-        "jpg" => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Quality"));
-                with_spoken_name(slider(ui, Slider::new(&mut options.quality, 1..=100)), tr("Quality"));
-            });
-        }
+        "jpg" => slider_row(ui, tr("Quality"), Slider::new(&mut options.quality, 1..=100)),
         "png" => choice(
             ui,
             tr("Compression"),
@@ -1483,27 +1500,40 @@ const DOUBLE_CLICKS: &[(DoubleClick, &str)] = &[
     (DoubleClick::Nothing, mark("Nothing")),
 ];
 
+/// Names on the left, what belongs to them on the right. `rows` gets the width of the names.
+fn name_grid(ui: &mut Ui, id: &str, rows: impl FnOnce(&mut Ui, f32)) {
+    let width = 250.0_f32.min(ui.available_width() * 0.45);
+    Grid::new(id).num_columns(2).striped(true).min_col_width(width).show(ui, |ui| rows(ui, width));
+}
+
+/// The name of a row in a `name_grid`. A long one takes a second line: the grid alone would keep the width it had in a
+/// larger window.
+fn name_ui(ui: &mut Ui, width: f32, name: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Label::new(name).wrap());
+    });
+}
+
 /// What the mouse does over a picture, each with a list to choose from.
 fn mouse_ui(app: &mut App, ui: &mut Ui) {
-    fn row<T: PartialEq + Copy>(ui: &mut Ui, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
-        ui.label(name);
-        choice(ui, name, current, choices);
+    fn row<T: PartialEq + Copy>(ui: &mut Ui, width: f32, name: &str, current: &mut T, choices: &[(T, &'static str)]) {
+        name_ui(ui, width, name);
+        let combo = egui::ComboBox::from_id_salt(name).width(200.0_f32.min(ui.available_width())).truncate();
+        choose(ui, combo, name, current, choices);
         ui.end_row();
     }
     let before = (app.conf.wheel(), app.conf.mouse);
     let (mut wheel, mut mouse) = before;
     ui.label(crate::ui::bold(tr("Mouse")));
-    Grid::new("mouse").num_columns(2).striped(true).min_col_width(250.0_f32.min(ui.available_width() * 0.45)).show(
-        ui,
-        |ui| {
-            row(ui, tr("Wheel"), &mut wheel, WHEELS);
-            row(ui, tr("Ctrl and wheel"), &mut mouse.ctrl_wheel, WHEELS);
-            row(ui, tr("Drag with the left button"), &mut mouse.left_drag, DRAGS);
-            row(ui, tr("Drag with the right button"), &mut mouse.right_drag, DRAGS);
-            row(ui, tr("Click into the selection"), &mut mouse.click_fits_selection, SELECTION_CLICKS);
-            row(ui, tr("Double click"), &mut mouse.double_click, DOUBLE_CLICKS);
-        },
-    );
+    name_grid(ui, "mouse", |ui, width| {
+        row(ui, width, tr("Wheel"), &mut wheel, WHEELS);
+        row(ui, width, tr("Ctrl and wheel"), &mut mouse.ctrl_wheel, WHEELS);
+        row(ui, width, tr("Drag with the left button"), &mut mouse.left_drag, DRAGS);
+        row(ui, width, tr("Drag with the right button"), &mut mouse.right_drag, DRAGS);
+        row(ui, width, tr("Click into the selection"), &mut mouse.click_fits_selection, SELECTION_CLICKS);
+        row(ui, width, tr("Double click"), &mut mouse.double_click, DOUBLE_CLICKS);
+    });
     if before != (wheel, mouse) {
         app.conf.set_wheel(wheel);
         app.conf.mouse = mouse;
@@ -1604,17 +1634,13 @@ impl KeysAndMouse {
                 for (group, commands) in keys::GROUPS {
                     ui.add_space(step::XS);
                     ui.label(crate::ui::bold(tr(group)));
-                    Grid::new(group)
-                        .num_columns(2)
-                        .striped(true)
-                        .min_col_width(250.0_f32.min(ui.available_width() * 0.45))
-                        .show(ui, |ui| {
-                            for &(name, command) in *commands {
-                                ui.label(tr(name));
-                                ui.horizontal_wrapped(|ui| self.command_ui(app, ui, tr(name), command));
-                                ui.end_row();
-                            }
-                        });
+                    name_grid(ui, group, |ui, width| {
+                        for &(name, command) in *commands {
+                            name_ui(ui, width, tr(name));
+                            ui.horizontal_wrapped(|ui| self.command_ui(app, ui, tr(name), command));
+                            ui.end_row();
+                        }
+                    });
                 }
             },
         );
@@ -1830,10 +1856,7 @@ impl Dialog for Overlay {
             number_field(ui, tr("Distance from the side"), &mut self.at[0], -60_000..=60_000);
             number_field(ui, tr("Distance from above or below"), &mut self.at[1], -60_000..=60_000);
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.label(tr("Opacity"));
-            with_spoken_name(slider(ui, Slider::new(&mut self.percent, 1..=100).suffix(" %")), tr("Opacity"));
-        });
+        slider_row(ui, tr("Opacity"), Slider::new(&mut self.percent, 1..=100).suffix(" %"));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
@@ -2213,8 +2236,10 @@ impl Dialog for Depth {
 }
 
 fn colors_ui(ui: &mut Ui, colors: &mut Colors) {
+    // the rest is for the names and the numbers
+    let slider_width = 190.0_f32.min(ui.available_width() - 180.0);
     Grid::new("colors").num_columns(2).spacing([step::M, step::XS]).show(ui, |ui| {
-        ui.spacing_mut().slider_width = 190.0;
+        ui.spacing_mut().slider_width = slider_width;
         let mut row = |label: &str, value: &mut i32, limit: i32| {
             ui.label(label);
             // a double click goes back
@@ -2598,7 +2623,8 @@ fn editing_ui(ui: &mut Ui, config: &mut Conf) {
     for extension in ["jpg", "png", "tif"] {
         ui.horizontal(|ui| {
             ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
-            ui.vertical(|ui| save_options(ui, extension, &mut config.save_options));
+            // PNG and TIFF both have a list for the compression
+            ui.push_id(extension, |ui| ui.vertical(|ui| save_options(ui, extension, &mut config.save_options)));
         });
     }
 }
@@ -2615,13 +2641,7 @@ fn program_ui(ui: &mut Ui, config: &mut Conf) {
             crate::ui::choose_look(ui.ctx(), config.look);
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tr("Size of the toolbar"));
-        with_spoken_name(
-            slider(ui, Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
-            tr("Size of the toolbar"),
-        );
-    });
+    slider_row(ui, tr("Size of the toolbar"), Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0));
     let mut on = !config.update.off;
     if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
         config.update.off = !on;

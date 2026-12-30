@@ -1726,11 +1726,10 @@ fn the_help_can_be_read_with_the_keys() {
     }
 }
 
-/// In every dialog and in small windows too: the buttons can be seen, and Tab goes round in the dialog.
+/// In every dialog and in small windows too: Tab goes round in the dialog.
 #[test]
-fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
+fn tab_goes_round_in_every_dialog() {
     let _language = LANGUAGE.lock();
-    use egui_kittest::kittest::Queryable;
     let mut rig = Rig::new(2);
     rig.app().conf.batch.changes =
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
@@ -1741,14 +1740,6 @@ fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
         {
             rig.app().run(command);
             rig.h.run_steps(5);
-            let role = egui::accesskit::Role::Button;
-            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            let ends: Vec<_> = ["Close", "Cancel"]
-                .iter()
-                .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
-                .map(|node| node.rect())
-                .collect();
-            assert!(ends.iter().any(|rect| window.contains_rect(*rect)), "{command:?} in {size}: {ends:?}");
             let layer = rig.app().dialog.as_ref().map(|dialog| ui::dialog_id(&**dialog)).unwrap();
             let mut reached = Vec::new();
             // the list of the keys is long
@@ -1776,6 +1767,76 @@ fn the_buttons_of_a_dialog_are_in_sight_and_in_reach() {
             rig.h.run_steps(2);
         }
     }
+}
+
+/// The windows that no command of `MENU_COMMANDS` opens.
+fn other_dialogs(rig: &Rig) -> Vec<Box<dyn dialogs::Dialog>> {
+    let picture = rig.file("p1.png");
+    let transfer = dialogs::Transfer { files: vec![picture.clone()], copy: false, to: None };
+    let question = tf("Move {} to the recycle bin?", &[&"p1.png"]);
+    vec![
+        Box::new(dialogs::Confirm::new(tr("Delete"), question, |_| {})),
+        Box::new(dialogs::Unsaved(None)),
+        Box::new(dialogs::Rename::new(picture)),
+        Box::new(transfer),
+        Box::new(dialogs::Overlay::default()),
+        Box::new(dialogs::FoundText("text".into())),
+    ]
+}
+
+/// In every language: no window is larger than the program, however small that is, and its buttons are all to be seen.
+#[test]
+fn every_dialog_fits_into_a_small_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    rig.app().conf.batch.changes =
+        batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
+    let mut bad = Vec::new();
+    let mut check = |rig: &mut Rig, size: egui::Vec2, what: String| {
+        rig.h.run_steps(4);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        let id = ui::dialog_id(&**rig.app().dialog.as_ref().unwrap());
+        let area = rig.h.ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let role = egui::accesskit::Role::Button;
+        // the toolbar can have the same word, in French for example, but further up
+        let end = [tr("Close"), tr("Cancel")]
+            .iter()
+            .flat_map(|name| rig.h.query_all_by_role_and_label(role, name))
+            .map(|node| node.rect())
+            .max_by(|one, other| one.bottom().total_cmp(&other.bottom()));
+        // half a point is lost to rounding
+        let fits = window.expand(0.5).contains_rect(area) && end.is_some_and(|end| area.contains_rect(end));
+        if !fits {
+            bad.push(format!("{what} in {size}: {area}, {end:?}"));
+        }
+    };
+    for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
+        rig.h.set_size(size);
+        for (code, ..) in lang::BUILT_IN {
+            lang::set_language(code);
+            for &command in ui::MENU_COMMANDS {
+                if matches!(command, Command::Thumbs | Command::About) {
+                    continue;
+                }
+                rig.app().run(command);
+                check(&mut rig, size, format!("{code} {command:?}"));
+            }
+            for dialog in other_dialogs(&rig) {
+                let title = dialog.title();
+                rig.app().dialog = Some(dialog);
+                check(&mut rig, size, format!("{code} {title}"));
+            }
+            rig.app().run(Command::Settings);
+            rig.h.run_steps(2);
+            for tab in ["Browsing", "Editing", "Key bindings", "Program"] {
+                rig.h.get_by_role_and_label(egui::accesskit::Role::Button, lang::tr_any(tab).as_str()).click();
+                check(&mut rig, size, format!("{code} Settings, {tab}"));
+            }
+        }
+    }
+    lang::set_language("en");
+    assert!(bad.is_empty(), "{} windows:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// The windows about the program and what is new in it come from rust-bausteine, all of them drawn in one place.
