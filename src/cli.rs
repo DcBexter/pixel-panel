@@ -34,6 +34,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
                      Explosion 1..60000, Pixelize 2..60000, Sepia without N,
                      RainDrops 1..60000, Button3d 1..60000, RedEye -60000..60000
 /jpgq=1..100  /dpi=1..65535  /keepdate
+/noexif              without the camera information (EXIF), which often has the place (GPS)
 /tifc=0..3           0 not compressed, 1 LZW, 2 Deflate, 3 PackBits
 /info=list.txt       size and format of all files; without a name to the screen
 /extract=(folder,ending)   all pages or frames as single files
@@ -202,6 +203,7 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             "tifc" => parsed.save_options.tiff_packing = value.whole(0..=3)? as u8,
             "dpi" => parsed.save_options.dpi = value.whole(1..=65_535)? as u16,
             "keepdate" => parsed.save_options.keep_date = true,
+            "noexif" => parsed.save_options.keep_exif = false,
             "capture" => {
                 parsed.capture = Some(if value.text.is_none() { 0 } else { value.whole(0..=3)? as u8 });
             }
@@ -1021,6 +1023,25 @@ mod tests {
         // nothing of the picture would be left
         let args = [at("m.tif"), "--silent".into(), "--crop=(99,0,5,5)".into(), format!("--convert={}", at("c.png"))];
         assert_eq!((run(&args), Path::new(&at("c.png")).exists()), (Some(2), false));
+    }
+
+    #[test]
+    fn the_camera_information_can_be_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        // the smallest there is: a table with one entry, that the picture stands upright
+        let exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0";
+        let picture = (Arc::new(RgbaImage::new(20, 10)), 0);
+        img::save(&[picture], &at("photo.jpg"), &SaveOptions::default(), Some(exif)).unwrap();
+        for (option, name, kept) in [("--noexif", "without", false), ("--keepdate", "with", true)] {
+            for ending in ["jpg", "png", "webp"] {
+                let to = at(&format!("{name}.{ending}"));
+                let args =
+                    [at("photo.jpg").display().to_string(), option.into(), format!("--convert={}", to.display())];
+                assert_eq!(parse(args).unwrap().run(true), Some(0));
+                assert_eq!(img::load(&to, 0, true).unwrap().exif.is_some(), kept, "{name}.{ending}");
+            }
+        }
     }
 
     #[test]
