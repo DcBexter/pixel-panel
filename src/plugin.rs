@@ -63,7 +63,6 @@ pub fn load_all(off: &[String]) {
     ALL.get_or_init(|| {
         let end = std::env::consts::DLL_EXTENSION;
         let mut files: Vec<PathBuf> = Vec::new();
-        let here = crate::conf::exe_dir();
         let add = |files: &mut Vec<PathBuf>, folder: &Path, all: bool| {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let (path, name) = (entry.path(), entry.file_name());
@@ -79,8 +78,11 @@ pub fn load_all(off: &[String]) {
         for folder in crate::conf::data_dirs("Plugins") {
             add(&mut files, &folder, true);
         }
-        // right beside the program: where the portable version and cargo put them
-        add(&mut files, &here, false);
+        // right beside the program: only cargo puts them there. The program that people get may lie in the folder for
+        // downloads, where anything can turn up
+        if cfg!(debug_assertions) {
+            add(&mut files, &crate::conf::exe_dir(), false);
+        }
         files.sort();
         files.into_iter().map(|file| open_library(file, off)).collect()
     });
