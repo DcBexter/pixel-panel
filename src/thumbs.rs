@@ -574,7 +574,9 @@ impl App {
                 Some(error) => error,
                 None => tr("There are no pictures in this folder."),
             };
-            ui.centered_and_justified(|ui| ui.weak(text));
+            // justified, a text on several lines would get gaps between its letters
+            let middle = egui::Layout::centered_and_justified(egui::Direction::TopDown).with_cross_justify(false);
+            ui.with_layout(middle, |ui| ui.weak(text));
             return;
         }
         let side = self.conf.thumb_size;

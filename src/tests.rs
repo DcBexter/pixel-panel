@@ -2415,6 +2415,36 @@ fn a_folder_that_is_added_and_cannot_be_read_is_named() {
     assert_eq!(told(&rig), 0);
 }
 
+/// On several lines each one stands in the middle, with its letters as close together as ever.
+#[test]
+fn what_stands_in_an_empty_overview_is_centered() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let (gone, empty) = (rig.file(&"gone ".repeat(20)), rig.file("empty"));
+    std::fs::create_dir(&empty).unwrap();
+    rig.key(NONE, Key::T);
+    for (folder, size, start) in [
+        (&gone, vec2(700.0, 450.0), "The folder cannot be read: "),
+        (&empty, vec2(360.0, 300.0), "There are no pictures in this folder."),
+    ] {
+        rig.h.set_size(size);
+        rig.app().thumbs.open(folder);
+        rig.wait(|app| !app.thumbs.loading());
+        rig.h.run_steps(4);
+        let text = rig.h.output().shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text().starts_with(start) => Some((text, shape.clip_rect)),
+            _ => None,
+        });
+        let (text, clip) = text.unwrap();
+        let rows = &text.galley.rows;
+        assert!(rows.len() > 1 && !text.galley.job.justify, "{start}: {} rows", rows.len());
+        for row in rows {
+            let place = row.rect().translate(text.pos.to_vec2());
+            assert!((place.center().x - clip.center().x).abs() < 8.0, "{start}: {place} in {clip}");
+        }
+    }
+}
+
 /// One that is gone stands for all that cannot be read.
 #[test]
 fn a_folder_that_cannot_be_read_does_not_look_empty() {
