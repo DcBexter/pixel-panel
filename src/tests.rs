@@ -163,6 +163,24 @@ fn a_file_that_is_no_picture_does_not_stop_browsing() {
 }
 
 #[test]
+fn a_pasted_address_of_a_file_opens_it() {
+    let mut rig = Rig::new(2);
+    for (name, sign) in [("a größer.png", "a%20gr%C3%B6%C3%9Fer.png"), ("p2.png", "p2.png"), ("9% x.png", "9% x.png")]
+    {
+        let path = rig.file(name);
+        if name != "p2.png" {
+            std::fs::copy(rig.file("p1.png"), &path).unwrap();
+        }
+        let folder = rig.dir.path().to_str().unwrap().replace('\\', "/");
+        // a sign that is not written as one is only understood where the address is the path itself
+        let slash = if cfg!(windows) && !sign.contains("% ") { "/" } else { "" };
+        rig.h.event(egui::Event::Paste(format!("file://{slash}{folder}/{sign}\n")));
+        rig.h.step();
+        rig.wait(|app| app.path() == Some(&path));
+    }
+}
+
+#[test]
 fn editing_undo_and_saving() {
     let mut rig = Rig::new(1);
     rig.key(NONE, Key::R);

@@ -1818,7 +1818,7 @@ impl App {
         if focus.and_then(|id| self.ctx.read_response(id)).is_some_and(|response| response.sense.senses_drag()) {
             return;
         }
-        let events = self.ctx.input(|picture| picture.events.clone());
+        let events = self.ctx.input(|input| input.events.clone());
         for event in events {
             match event {
                 // the system reports Ctrl+C and Ctrl+X like this
@@ -1846,8 +1846,10 @@ impl App {
 
     /// Text that was pasted: a file name, when it names a file.
     fn paste_text(&mut self, text: &str) {
-        // copied files come as their names
-        let path = PathBuf::from(text.trim().trim_matches('"').trim_start_matches("file://"));
+        let text = text.trim().trim_matches('"');
+        // copied files come as their names or addresses, and not every program writes `%20` for a space in these
+        let path = sys::from_uri(text).filter(|path| path.is_file());
+        let path = path.unwrap_or_else(|| text.trim_start_matches("file://").into());
         if path.is_file() {
             self.save_changes_then(move |app| app.open(&path));
         }

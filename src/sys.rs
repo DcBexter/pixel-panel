@@ -90,6 +90,20 @@ fn remove_printed(folder: &Path) {
     }
 }
 
+/// The file an address such as file:///home/me/my%20photo.jpg or file:///C:/my%20photo.jpg stands for.
+pub fn from_uri(uri: &str) -> Option<PathBuf> {
+    let mut parts = uri.strip_prefix("file://")?.split('%');
+    let mut path = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        path.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
+        path.extend(&part.as_bytes()[2..]);
+    }
+    #[cfg(windows)]
+    return String::from_utf8(path).ok()?.strip_prefix('/').map(PathBuf::from);
+    #[cfg(not(windows))]
+    Some(<std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(path).into())
+}
+
 #[cfg(windows)]
 mod os {
     use super::{NAME, Path, PathBuf, RgbaImage, WallpaperMode, file_types};
@@ -563,7 +577,7 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
-    use super::{Path, PathBuf, RgbaImage, WallpaperMode, file_types};
+    use super::{Path, PathBuf, RgbaImage, WallpaperMode, file_types, from_uri};
     use std::process::Command;
 
     const DESKTOP: &str = "pixel-panel.desktop";
@@ -689,17 +703,6 @@ mod os {
             _ => format!("%{byte:02X}"),
         };
         format!("file://{}", file.as_os_str().as_bytes().iter().map(sign).collect::<String>())
-    }
-
-    pub fn from_uri(uri: &str) -> Option<PathBuf> {
-        use std::os::unix::ffi::OsStringExt;
-        let mut parts = uri.strip_prefix("file://")?.split('%');
-        let mut path = parts.next()?.as_bytes().to_vec();
-        for part in parts {
-            path.push(u8::from_str_radix(part.get(..2)?, 16).ok()?);
-            path.extend(&part.as_bytes()[2..]);
-        }
-        Some(std::ffi::OsString::from_vec(path).into())
     }
 
     #[cfg(test)]
