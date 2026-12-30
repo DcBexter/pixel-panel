@@ -302,7 +302,7 @@ pub struct Progress {
 
 /// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
 /// the memory nobody uses, of which half may be taken.
-fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
+pub fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
     (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
 }
 

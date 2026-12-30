@@ -2,9 +2,11 @@
 use crate::lang::{tf, tr};
 use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
 use image::codecs::{bmp, gif, ico, png, webp};
+use image::error::{LimitError, LimitErrorKind};
 use image::metadata::Orientation;
 use image::{
-    AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage,
+    AnimationDecoder, ColorType, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
+    ImageReader, RgbaImage,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -12,8 +14,8 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
 use tiff::encoder::{Predictor, Rational, TiffEncoder};
 use tiff::tags::{CompressionMethod, PhotometricInterpretation, ResolutionUnit, SampleFormat, Tag};
@@ -23,12 +25,40 @@ use zune_jpeg::{JpegDecoder, JpegScale};
 
 /// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
 const LIMIT: u64 = 2 << 30;
+/// The same while a picture is read, when it is there twice.
+const DECODER_LIMIT: u64 = 2 * LIMIT;
+
+fn limits(bytes: u64) -> image::Limits {
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(bytes);
+    limits
+}
 
 /// Fails when a picture of this size would not fit; a small file can claim to be a huge one.
 pub fn check_size(width: u32, height: u32) -> image::ImageResult<()> {
-    let mut limits = image::Limits::no_limits();
-    limits.max_alloc = Some(LIMIT);
-    limits.reserve_buffer(width, height, image::ColorType::Rgba8)
+    limits(LIMIT).reserve_buffer(width, height, ColorType::Rgba8)
+}
+
+/// What a decoder needs for a picture with such colours, which can be up to 16 bytes for a pixel.
+fn memory_for((width, height): (u32, u32), color: ColorType) -> u64 {
+    let pixels = u64::from(width) * u64::from(height);
+    let decoded = pixels.saturating_mul(color.bytes_per_pixel().into());
+    // then it becomes RGBA with 8 bits; EXR and TIFF have a copy of their own before that
+    decoded.saturating_add(decoded.max(pixels.saturating_mul(4)))
+}
+
+/// Fails before anything is read when the decoder would need more memory than it may have, or more than there is: it
+/// would end the program then.
+fn check_decoder(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
+    let (width, height) = decoder.dimensions();
+    check_size(width, height)?;
+    let bytes = memory_for((width, height), decoder.color_type());
+    limits(DECODER_LIMIT).reserve(bytes)?;
+    let mut room = Vec::<u8>::new();
+    let got = room.try_reserve_exact(bytes as usize);
+    // or else the compiler leaves out memory that nobody uses
+    std::hint::black_box(&room);
+    got.map_err(|_| ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)))
 }
 
 /// Ending and name of the formats to save in.
@@ -169,6 +199,16 @@ impl PageReader {
         }
         Ok(decode(&self.data, &self.path, index, self.rotate)?.frames.swap_remove(0))
     }
+
+    /// The bytes of the largest page of a TIFF file, as the beginnings of the pages tell it. Those of a PDF have a limit.
+    fn largest_page(&self) -> usize {
+        let size = |page| {
+            let page = TiffPage::new(&self.data, page);
+            ImageReader::with_format(page, ImageFormat::Tiff).into_dimensions().ok()
+        };
+        let pages = if self.pdf.is_some() { Vec::new() } else { tiff_page_offsets(&self.data) };
+        pages.into_iter().filter_map(size).map(|size| size.0 as usize * size.1 as usize * 4).max().unwrap_or(0)
+    }
 }
 
 /// Works on each page of a file with several, or on each frame of an animation. The results come in their order.
@@ -183,7 +223,8 @@ pub fn map_pages<T: Send>(
     let reader = PageReader::new(&doc.path, rotate)?;
     let page = |index| reader.page(index).and_then(|(img, millis)| work(index, img, millis));
     // several at once, but no more than half a gigabyte of them
-    let at_once = ((512 << 20) / doc.frames[0].0.len().max(1)).clamp(1, rayon::current_num_threads());
+    let largest = reader.largest_page().max(doc.frames[0].0.len());
+    let at_once = ((512 << 20) / largest.max(1)).clamp(1, rayon::current_num_threads());
     let mut results = Vec::new();
     for first in (0..doc.pages).step_by(at_once) {
         let some: Result<Vec<T>, String> =
@@ -271,14 +312,11 @@ fn format_name(format: ImageFormat) -> String {
 
 /// Reads a picture that stands still into `doc`.
 fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc, rotate: bool) -> Result<(), String> {
-    let text = |error: image::ImageError| error.to_string();
+    let text = |error: ImageError| error.to_string();
     let mut reader = ImageReader::with_format(source, format);
-    let mut limits = image::Limits::no_limits();
-    limits.max_alloc = Some(LIMIT);
-    reader.limits(limits);
+    reader.limits(limits(LIMIT));
     let mut decoder = reader.into_decoder().map_err(text)?;
-    let (width, height) = decoder.dimensions();
-    check_size(width, height).map_err(text)?;
+    check_decoder(&decoder).map_err(text)?;
     doc.bpp = decoder.original_color_type().bits_per_pixel() as u32;
     doc.exif = decoder.exif_metadata().ok().flatten();
     let icc = decoder.icc_profile().ok().flatten();
@@ -365,6 +403,7 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     } else {
         let mut decoder = ImageReader::with_format(from_start(&file)?, format).into_decoder().ok()?;
         let bpp = decoder.original_color_type().bits_per_pixel() as u32;
+        check_decoder(&decoder).ok()?;
         (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
     };
     check_size(width, height).ok()?;
@@ -412,29 +451,31 @@ fn with_alpha(img: &image::RgbImage) -> RgbaImage {
     out
 }
 
-fn check_decoder_size<D: ImageDecoder>(decoder: D) -> image::ImageResult<D> {
-    let (width, height) = decoder.dimensions();
-    check_size(width, height).map(|()| decoder)
+/// The decoder of an animation, which counts the pictures it keeps for the next frame.
+fn with_limits<D: ImageDecoder>(mut decoder: D) -> image::ImageResult<D> {
+    check_decoder(&decoder)?;
+    decoder.set_limits(limits(DECODER_LIMIT))?;
+    Ok(decoder)
 }
 
 /// The frames of an animated file, None for a picture that stands still. True: the file has more than `budget` lets in.
 fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResult<Option<(crate::Frames, bool)>> {
     let cursor = Cursor::new(data);
     let frames = match format {
-        ImageFormat::Gif => check_decoder_size(gif::GifDecoder::new(cursor)?)?.into_frames(),
+        ImageFormat::Gif => with_limits(gif::GifDecoder::new(cursor)?)?.into_frames(),
         ImageFormat::WebP => {
             let decoder = webp::WebPDecoder::new(cursor)?;
             if !decoder.has_animation() {
                 return Ok(None);
             }
-            check_decoder_size(decoder)?.into_frames()
+            with_limits(decoder)?.into_frames()
         }
         ImageFormat::Png => {
             let decoder = png::PngDecoder::new(cursor)?;
             if !decoder.is_apng()? {
                 return Ok(None);
             }
-            check_decoder_size(decoder)?.apng()?.into_frames()
+            with_limits(decoder)?.apng()?.into_frames()
         }
         _ => return Ok(None),
     };
@@ -1088,9 +1129,38 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
     if let Some(small) = small_jpeg(&data, path, side, rotate) {
         return Ok(small);
     }
+    let _turn = Turn::wait(&data, path);
     let doc = decode_up_to(0, &data, path, 0, rotate)?;
     let img = &doc.frames[0].0;
     Ok((shrink(img, side), img.dimensions()))
+}
+
+/// One of the thumbnails that are made at the same time.
+struct Turn;
+
+/// How many of them there are, and the news that one is done.
+static TURNS: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+impl Turn {
+    /// Waits while so many others are made that a picture of this size may not fit into the memory as well. Not for the
+    /// threads of rayon: one that waits here could be the one that others wait for.
+    fn wait(data: &[u8], path: &Path) -> Self {
+        let format = image::guess_format(data).ok().or_else(|| ImageFormat::from_path(path).ok());
+        let size = format.and_then(|format| ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok());
+        let pixels = size.map_or(0, |size| u64::from(size.0) * u64::from(size.1));
+        let most = |free| crate::batch::pictures_at_once(free, pixels, rayon::current_num_threads());
+        let too_many = |others: &mut usize| crate::sys::free_memory().is_some_and(|free| *others >= most(free));
+        let others = TURNS.0.lock().unwrap_or_else(PoisonError::into_inner);
+        *TURNS.1.wait_while(others, too_many).unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        TURNS.1.notify_all();
+    }
 }
 
 /// A large JPEG made smaller while it is unpacked, which takes half the time and a small part of the memory. None when
@@ -1436,6 +1506,61 @@ mod tests {
         bmp.resize(60, 0);
         assert!(decode(&bmp, Path::new("a.bmp"), 0, true).is_err());
         assert!(check_size(20_000, 20_000).is_ok());
+    }
+
+    #[test]
+    fn deep_colors_count_as_what_they_are() {
+        // as 8 bit RGBA these would just fit
+        let side = 23_000_u32;
+        let hdr = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {side} +X {side}\n").into_bytes();
+        let farbfeld = [b"farbfeld", &side.to_be_bytes()[..], &side.to_be_bytes()].concat();
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgba16(1, 1).write_to(&mut png, ImageFormat::Png).unwrap();
+        let mut png = png.into_inner();
+        png[16..24].copy_from_slice(&[side.to_be_bytes(); 2].concat());
+        let mut sum = flate2::Crc::new();
+        sum.update(&png[12..29]);
+        png[29..33].copy_from_slice(&sum.sum().to_be_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        for (name, data) in [("x.hdr", hdr), ("x.ff", farbfeld), ("x.png", png)] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &data).unwrap();
+            // it is told before the missing pixels are, so nothing was put into the memory
+            let too_large = Some("Memory limit exceeded".to_string());
+            assert_eq!(decode(&data, &path, 0, true).err(), too_large, "{name}");
+            assert_eq!(thumbnail(&path, 64, true).err(), too_large, "{name}");
+        }
+        // what people have still opens
+        let fits = |width, height, color| memory_for((width, height), color) <= DECODER_LIMIT;
+        assert!(fits(12_000, 8_500, ColorType::Rgb8) && fits(20_000, 20_000, ColorType::Rgb8));
+        assert!(fits(6000, 4000, ColorType::Rgba16) && fits(16_384, 8192, ColorType::Rgba32F));
+        assert!(!fits(side, side, ColorType::Rgba16) && !fits(u32::MAX, u32::MAX, ColorType::Rgb8));
+    }
+
+    #[test]
+    fn a_huge_picture_waits_for_the_other_thumbnails() {
+        // three terabytes, which no computer can have in the memory twice
+        let huge = [b"farbfeld", &400_000_u32.to_be_bytes()[..], &500_000_u32.to_be_bytes()].concat();
+        let other = Turn::wait(b"nothing", Path::new("x"));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _turn = Turn::wait(&huge, Path::new("x.ff"));
+            tx.send(()).unwrap();
+        });
+        let soon = std::time::Duration::from_millis(100);
+        assert!(rx.recv_timeout(soon).is_err());
+        // small ones go on meanwhile
+        drop(Turn::wait(b"nothing", Path::new("x")));
+        drop(other);
+        rx.recv_timeout(100 * soon).unwrap();
+    }
+
+    #[test]
+    fn a_large_page_after_a_small_one_counts() {
+        let pages = [(8, 5), (90, 70), (20, 20)].map(|(width, height)| (Arc::new(sample(width, height)), 0));
+        let data = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
+        let reader = PageReader { path: "x.tif".into(), data, pdf: None, rotate: true };
+        assert_eq!(reader.largest_page(), 90 * 70 * 4);
     }
 
     /// The kinds of JPG there are, each a picture of this size.
