@@ -1229,6 +1229,14 @@ fn pictures_load_while_a_list_is_sorted_by_date_taken() {
     assert_eq!(threads.into_inner().unwrap().into_iter().collect::<Vec<_>>(), [Some(BESIDE_THE_WINDOW.into())]);
 }
 
+/// With one thread it would take as long as without any of its own.
+#[test]
+fn a_usual_computer_sorts_by_date_taken_on_several_threads() {
+    let all = rayon::current_num_threads();
+    let own = beside_the_window(rayon::current_num_threads);
+    assert!(own <= all && (own > 1 || all < 4), "{own} of {all}");
+}
+
 #[test]
 fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

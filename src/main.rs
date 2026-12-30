@@ -431,7 +431,8 @@ const BESIDE_THE_WINDOW: &str = "beside the window";
 /// would keep them.
 fn beside_the_window<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     static THREADS: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
-        let count = (rayon::current_num_threads() / 4).max(1);
+        // two on a computer with four: one is no faster than none, and more slow down what is loaded meanwhile
+        let count = 1 + rayon::current_num_threads() / 4;
         rayon::ThreadPoolBuilder::new().num_threads(count).thread_name(|_| BESIDE_THE_WINDOW.into()).build().ok()
     });
     match &*THREADS {
