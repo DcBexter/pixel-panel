@@ -12,6 +12,12 @@ default-run = "pixel-panel"
 members = ["plugins/svg", "plugins/effects"]
 default-members = [".", "plugins/svg", "plugins/effects"]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[lints]
+workspace = true
+
 [dependencies]
 ab_glyph = "0.2"
 color_quant = "2"

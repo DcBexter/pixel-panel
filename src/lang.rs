@@ -59,6 +59,7 @@ fn system_locale() -> String {
     use windows_sys::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
     let mut buffer = [0u16; 85];
     // the language Windows is shown in; the format of dates and numbers can be that of another country
+    // SAFETY: the call is told how much room there is
     let length =
         unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, buffer.as_mut_ptr(), buffer.len() as i32, 0) };
     String::from_utf16_lossy(&buffer[..(length.max(1) - 1) as usize])

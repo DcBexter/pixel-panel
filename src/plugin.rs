@@ -103,11 +103,13 @@ unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
     let flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
     // these flags want the whole path
     let file = std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf());
+    // SAFETY: loading runs code of the library, which the caller trusts
     unsafe { System::load_with_flags(file, flags) }.map(Library::from)
 }
 
 #[cfg(not(windows))]
 unsafe fn load_library(file: &Path) -> Result<Library, libloading::Error> {
+    // SAFETY: loading runs code of the library, which the caller trusts
     unsafe { Library::new(file) }
 }
 
@@ -287,6 +289,7 @@ mod tests {
     fn a_process_draws_the_same_picture() {
         let plugin = svg();
         let here = |data: &[u8]| {
+            // SAFETY: the pointer and the length belong together, `out` is there during the call
             let fill = |out| unsafe { plugin.load.unwrap()(data.as_ptr(), data.len(), out) };
             let copy = |(width, height), pixels: &[u8]| RgbaImage::from_raw(width, height, pixels.to_vec()).unwrap();
             plugin.picture(fill, copy).unwrap()
