@@ -317,7 +317,7 @@ pub struct Progress {
 impl Progress {
     /// Takes the report, in the order of the files.
     pub fn lines(&self) -> Vec<String> {
-        let mut report = std::mem::take(&mut *self.report.lock().unwrap());
+        let mut report = std::mem::take(&mut *lock(&self.report));
         report.sort_by_key(|line| line.0);
         report.into_iter().map(|line| line.1).collect()
     }
@@ -784,7 +784,7 @@ mod tests {
             let progress = Progress::default();
             batch.run(&files, true, &progress);
             assert_eq!((progress.done.load(Relaxed), progress.failed.load(Relaxed)), (2, 1), "{mode:?}");
-            let report = progress.report.lock().unwrap().join("\n");
+            let report = progress.lines().join("\n");
             assert!(report.contains(&format!("{}: ", files[1].display())) && report.contains("overflow"), "{report}");
         }
     }
@@ -802,7 +802,7 @@ mod tests {
             let progress = Progress::default();
             Batch::default().run(std::slice::from_ref(file), true, &progress);
             let line = format!("Error: {}: {words} ({details})", file.display());
-            assert_eq!(*progress.report.lock().unwrap(), [line]);
+            assert_eq!(progress.lines(), [line]);
         }
     }
 
