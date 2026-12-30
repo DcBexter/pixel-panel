@@ -30,4 +30,5 @@ jobs:
     steps:
       - uses: DcBexter/rust-bausteine/ablauf/pruefen@e8b6a562a060ea48365a408320751f432175b086 # v0.4.19
         with:
-          apt: libmpv2 sane-utils # sonst prüfen die Tests zu Video, Ton und Scanner unter Linux nichts
+          # sonst prüfen die Tests zu Video, Ton, Scanner und Texterkennung unter Linux nichts
+          apt: libmpv2 sane-utils tesseract-ocr tesseract-ocr-eng
