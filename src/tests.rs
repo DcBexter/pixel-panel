@@ -1407,6 +1407,25 @@ fn an_animation_without_its_end_does_not_replace_the_file() {
 }
 
 #[test]
+fn the_text_on_the_picture_has_the_decimal_sign_of_the_language() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let app = rig.app();
+    Arc::make_mut(app.doc.as_mut().unwrap()).bytes = 1536;
+    app.conf.fullscreen_text = "size $S".into();
+    app.fullscreen = true;
+    lang::set_language("de");
+    rig.h.step();
+    lang::set_language("en");
+    let texts = rig.h.output().shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::Text(text) => Some(text.galley.text()),
+        _ => None,
+    });
+    let texts: Vec<_> = texts.filter(|text| text.starts_with("size")).collect();
+    assert!(!texts.is_empty() && texts.iter().all(|text| *text == "size 1,5 KB"), "{texts:?}");
+}
+
+#[test]
 fn pages_saved_as_single_files_replace_nothing() {
     let mut rig = Rig::new(0);
     let pages: Vec<_> = (1..4).map(|side| (Arc::new(RgbaImage::new(side * 10, 20)), 100)).collect();

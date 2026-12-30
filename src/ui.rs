@@ -1,5 +1,5 @@
 //! The window around the picture: menus, toolbar, status bar.
-use crate::batch::{FileFacts, fill_pattern};
+use crate::batch::{FileFacts, fill_pattern, fill_text};
 use crate::conf::{Conf, Fit, Look, Sort};
 use crate::dialogs::Dialog;
 use crate::img::JpegTurn;
@@ -853,7 +853,7 @@ impl App {
             Some(_) => &self.conf.slideshow_text,
             None => &self.conf.fullscreen_text,
         };
-        let mut text = fill_pattern(pattern, &FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0));
+        let mut text = fill_text(pattern, &FileFacts::of_doc(doc, self.position, self.files.len().max(1), 0));
         if self.slideshow.as_ref().is_some_and(|slideshow| slideshow.paused) {
             text = format!("{}  {text}", icon::PAUSE);
         }

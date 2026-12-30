@@ -66,7 +66,17 @@ fn plain_size(bytes: u64) -> String {
 }
 
 /// Fills in `*`, `###`, `$N`, `$F`, `$D`, `$W`, `$H`, `$B`, `$S`, `$X`, `$T(format)`, `$U(format)` and `$E36867`.
+/// What comes out can be a file name.
 pub fn fill_pattern(pattern: &str, facts: &FileFacts) -> String {
+    fill(pattern, facts, plain_size)
+}
+
+/// The same as a text for people.
+pub fn fill_text(pattern: &str, facts: &FileFacts) -> String {
+    fill(pattern, facts, file_size)
+}
+
+fn fill(pattern: &str, facts: &FileFacts, size_text: fn(u64) -> String) -> String {
     let mut out = String::new();
     let mut rest = pattern;
     while let Some(character) = rest.chars().next() {
@@ -84,7 +94,7 @@ pub fn fill_pattern(pattern: &str, facts: &FileFacts) -> String {
                     break;
                 };
                 rest = &rest[letter.len_utf8()..];
-                out += &pattern_field(letter, &mut rest, facts);
+                out += &pattern_field(letter, &mut rest, facts, size_text);
             }
             character => out.push(character),
         }
@@ -97,7 +107,7 @@ fn file_stem(path: &Path) -> String {
 }
 
 /// What `$` and this letter stand for. Takes from `rest` what belongs to it.
-fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
+fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts, size_text: fn(u64) -> String) -> String {
     const USUAL: &str = "%Y-%m-%d %H:%M:%S";
     match letter {
         'N' => file_stem(facts.path),
@@ -114,7 +124,7 @@ fn pattern_field(letter: char, rest: &mut &str, facts: &FileFacts) -> String {
         'B' => facts.bpp.to_string(),
         'S' => {
             let bytes = facts.doc.map(|doc| doc.bytes).or_else(|| Some(std::fs::metadata(facts.path).ok()?.len()));
-            plain_size(bytes.unwrap_or(0))
+            size_text(bytes.unwrap_or(0))
         }
         'X' => format!("{}/{}", facts.index + 1, facts.count),
         'T' => {
