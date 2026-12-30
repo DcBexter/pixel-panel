@@ -594,7 +594,7 @@ fn jpeg_coefficients<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>, beside: u64)
 }
 
 /// Width and height as they are in the file, before it is turned.
-pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
+fn size_in_file(path: &Path) -> Option<(u32, u32)> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let format = reader.format()?;
     if format == ImageFormat::Jpeg {
@@ -1588,7 +1588,7 @@ pub fn thumbnail(path: &Path, side: u32, rotate: bool) -> Result<(RgbaImage, (u3
 
 /// How many pictures can be worked on at once: reading, changing and saving takes up to 16 bytes for a pixel. `free` is
 /// the memory nobody uses, of which half may be taken.
-pub fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
+fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize {
     (free / 2 / largest_pixels.saturating_mul(16).max(1)).clamp(1, threads as u64) as usize
 }
 
