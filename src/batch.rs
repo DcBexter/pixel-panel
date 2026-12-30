@@ -707,7 +707,7 @@ pub fn extract_pages(
 }
 
 /// Makes the changes to every frame, or to a part of each. All of them stay in the memory, so this fails as soon as
-/// there is no room for those that follow.
+/// there is no room for those that follow and to show or save them.
 pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> Result<(), String> {
     if ops.is_empty() {
         return Ok(());
@@ -719,13 +719,17 @@ pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> 
 /// The same for frames of one size, which become equally large.
 fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part: Option<Rect>) -> Result<(), String> {
     let mut left = frames.len() as u64;
+    let at_once = left.min(rayon::current_num_threads() as u64);
     for (frame, _) in frames {
         // whoever else has the frame keeps it, for example to undo the change
         let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
         let picture = Arc::make_mut(frame);
         ops.iter().try_for_each(|op| op.run(picture, part))?;
         left -= 1;
-        if !is_room_for(left.saturating_mul(picture.len().saturating_sub(freed) as u64)) {
+        let more = left.saturating_mul(picture.len().saturating_sub(freed) as u64);
+        // one is shown or saved, and a GIF has a byte for each pixel of those that are packed at once
+        let beside = img::memory_to_change(picture.dimensions(), &[]) + at_once * (picture.len() / 4) as u64;
+        if more > 0 && !is_room_for(more.saturating_add(beside)) {
             return Err(tr(img::TOO_LARGE).into());
         }
     }
@@ -734,7 +738,7 @@ fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part:
 
 fn is_room_for(bytes: u64) -> bool {
     // Linux promises more than there is, and ends the program later
-    let free = if cfg!(windows) || bytes == 0 { None } else { crate::sys::free_memory() };
+    let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
     free.is_none_or(|free| bytes <= free) && img::can_be_had(bytes)
 }
 
@@ -1194,6 +1198,38 @@ mod tests {
         frames.push((Arc::new(image::RgbaImage::new(1500, 1500)), 70));
         apply_ops(&mut frames, &resize, None).unwrap();
         assert!(frames.iter().all(|(frame, _)| frame.dimensions() == (1500, 1500)));
+    }
+
+    /// The memory of all tests would be limited, so another process does this one.
+    #[test]
+    fn changes_and_animations_leave_room_to_undo_show_and_save() {
+        const INSIDE: &str = "PIXEL_PANEL_LITTLE_MEMORY";
+        if std::env::var_os(INSIDE).is_none() {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command.args([
+                "--exact",
+                "batch::tests::changes_and_animations_leave_room_to_undo_show_and_save",
+                "--nocapture",
+            ]);
+            let done = command.env(INSIDE, "").output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            return;
+        }
+        crate::sys::limit_memory(1 << 30).unwrap();
+        let flip = |mut frames: crate::Frames| apply_ops(&mut frames, &[Op::FlipH], None);
+        // 80 megabytes, which the frames share until they are changed
+        let shared = |count| vec![(Arc::new(image::RgbaImage::new(5000, 4000)), 70); count];
+        assert_eq!(flip(shared(3)), Ok(()));
+        // the frames alone would fit
+        assert_eq!(flip(shared(9)), Err(img::TOO_LARGE.into()));
+        // what stays as large as it is needs nothing more
+        assert_eq!(flip(vec![(Arc::new(image::RgbaImage::new(10_000, 6000)), 0)]), Ok(()));
+        // 200 frames of 64 megabytes in a few kilobytes
+        let film = tempfile::Builder::new().suffix(".gif").tempfile().unwrap();
+        let frame = b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02D\x01\0";
+        std::fs::write(film.path(), [&b"GIF89a\0\x10\0\x10\0\0\0"[..], &frame.repeat(200), b";"].concat()).unwrap();
+        let film = img::load(film.path(), 0, true).unwrap();
+        assert!(film.cut_off && film.frames.len() > 1 && img::can_be_had(256 << 20), "{}", film.frames.len());
     }
 
     #[test]

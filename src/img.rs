@@ -33,6 +33,8 @@ const DECODER_LIMIT: u64 = 2 * LIMIT;
 /// The most that a colour profile and the like may unpack to. Those of printers have a few megabytes, and `moxcms`
 /// takes none above 10.
 const SIDE_DATA: u64 = 64 << 20;
+/// What an animation leaves free when it fills the memory: showing or saving pictures takes some as well.
+const LEFT_FREE: u64 = 256 << 20;
 /// How many bytes of the pages of a file are worked on at once.
 const PAGES_AT_ONCE: u64 = 512 << 20;
 
@@ -631,7 +633,7 @@ pub fn memory_to_work(path: &Path, ops: Option<&[Op]>) -> Option<u64> {
 }
 
 /// What a picture takes while it is changed and saved: up to 16 bytes for a pixel.
-fn memory_to_change(size: (u32, u32), ops: &[Op]) -> u64 {
+pub fn memory_to_change(size: (u32, u32), ops: &[Op]) -> u64 {
     let pixels = |(width, height)| u64::from(width) * u64::from(height);
     let (mut now, mut most) = (size, 0);
     for op in ops {
@@ -806,11 +808,12 @@ fn with_limits<D: ImageDecoder>(mut decoder: D, format: ImageFormat) -> image::I
 
 /// Fails when the next frame, for which the decoder needs so many bytes, has no room beside those that are `kept`.
 fn check_next_frame(kept: u64, bytes: u64, budget: u64) -> image::ImageResult<()> {
-    if kept > 0 {
-        // the same proportion as between the two limits
-        limits(budget * 2).reserve(kept + bytes)?;
+    if kept == 0 {
+        return check_room_for(bytes);
     }
-    check_room_for(bytes)
+    // the same proportion as between the two limits
+    limits(budget * 2).reserve(kept + bytes)?;
+    check_room_for((bytes + LEFT_FREE).min(DECODER_LIMIT))
 }
 
 /// The frames of an animated file, None for a picture that stands still. True: `budget` lets in no more, and the file
