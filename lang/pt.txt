@@ -521,3 +521,5 @@ Draw a selection=Desenhar uma seleção
 Fit it to the window=Ajustá-la à janela
 Remove the selection=Remover a seleção
 Nothing=Nada
+A {} picture can have at most 65535 × 65535 pixels.=Uma imagem {} pode ter no máximo 65535 × 65535 pixels.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=O recorte fica fora da imagem: {} × {} em {}, {}, mas a imagem tem {} × {}.

@@ -521,3 +521,5 @@ Draw a selection=Selectie tekenen
 Fit it to the window=Aanpassen aan het venster
 Remove the selection=Selectie opheffen
 Nothing=Niets
+A {} picture can have at most 65535 × 65535 pixels.=Een {}-afbeelding kan hoogstens 65535 × 65535 pixels hebben.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=De uitsnede ligt buiten de afbeelding: {} × {} op {}, {}, maar de afbeelding is {} × {}.

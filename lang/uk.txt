@@ -521,3 +521,5 @@ Draw a selection=Виділити область
 Fit it to the window=Припасувати до вікна
 Remove the selection=Зняти виділення
 Nothing=Нічого
+A {} picture can have at most 65535 × 65535 pixels.=Зображення {} може мати щонайбільше 65535 × 65535 пікселів.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=Область обрізання лежить поза зображенням: {} × {} у точці {}, {}, а розмір зображення {} × {}.

@@ -521,3 +521,5 @@ Draw a selection=Выделить область
 Fit it to the window=Подогнать к окну
 Remove the selection=Снять выделение
 Nothing=Ничего
+A {} picture can have at most 65535 × 65535 pixels.=Изображение {} может иметь не более 65535 × 65535 пикселей.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=Область обрезки лежит за пределами изображения: {} × {} в точке {}, {}, а размер изображения {} × {}.

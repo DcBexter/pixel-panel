@@ -1,5 +1,5 @@
 //! Everything that changes a picture.
-use crate::lang::{mark, tr};
+use crate::lang::{mark, tf, tr};
 use ab_glyph::{Font, FontArc, Glyph, PxScale, ScaleFont, point};
 use fast_image_resize as fir;
 use image::{Rgba, RgbaImage, imageops};
@@ -352,7 +352,10 @@ impl Op {
                 let (Some((x, w)), Some((y, h))) = (inside(x, *width, img.width()), inside(y, *height, img.height()))
                 else {
                     let (w, h) = img.dimensions();
-                    return Err(format!("{}: {width} x {height} ({x}, {y}) / {w} x {h}", tr("Crop")));
+                    return Err(tf(
+                        "The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.",
+                        &[width, height, &x, &y, &w, &h],
+                    ));
                 };
                 *img = imageops::crop_imm(img, x, y, w, h).to_image();
             }
@@ -1631,6 +1634,13 @@ mod tests {
         let mut img = sample(100, 80);
         Op::CropAt { size: [30, 20], at: [0, 0], corner: 3 }.run(&mut img, None).unwrap();
         assert_eq!((img.dimensions(), img[(0, 0)]), ((30, 20), sample(100, 80)[(70, 60)]));
+        let outside = Op::CropAt { size: [30, 20], at: [500, 90], corner: 0 }.run(&mut img, None);
+        let _language = crate::tests::LANGUAGE.lock();
+        let told = tf(
+            "The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.",
+            &[&30, &20, &500, &90, &30, &20],
+        );
+        assert_eq!(outside, Err(told));
         let mut img = RgbaImage::from_pixel(200, 60, Rgba([0, 0, 0, 255]));
         Op::Text(Text { text: "Äж g".into(), size: 30.0, offset: [0, 0], ..Default::default() })
             .run(&mut img, None)

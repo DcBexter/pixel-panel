@@ -521,3 +521,5 @@ Draw a selection=Zaznacz obszar
 Fit it to the window=Dopasuj je do okna
 Remove the selection=Usuń zaznaczenie
 Nothing=Nic
+A {} picture can have at most 65535 × 65535 pixels.=Obraz {} może mieć najwyżej 65535 × 65535 pikseli.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=Kadr leży poza obrazem: {} × {} w miejscu {}, {}, a obraz ma {} × {}.

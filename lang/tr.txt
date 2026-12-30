@@ -521,3 +521,5 @@ Draw a selection=Seçim çiz
 Fit it to the window=Pencereye sığdır
 Remove the selection=Seçimi kaldır
 Nothing=Hiçbir şey
+A {} picture can have at most 65535 × 65535 pixels.=Bir {} resmi en fazla 65535 × 65535 piksel olabilir.
+The part to crop to lies outside of the picture: {} × {} at {}, {}, but the picture has {} × {}.=Kırpılacak bölüm resmin dışında kalıyor: {} × {}, konum {}, {}; resim ise {} × {}.

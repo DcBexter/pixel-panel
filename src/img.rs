@@ -881,7 +881,7 @@ pub fn encode(
 fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
     use jpeg_encoder::{ColorType, Encoder, PixelDensity, SamplingFactor};
     let (Ok(width), Ok(height)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
-        return Err("a JPEG can be 65535 × 65535 pixels at most".into());
+        return Err(tf("A {} picture can have at most 65535 × 65535 pixels.", &[&"JPEG"]));
     };
     let mut out = Vec::new();
     let mut encoder = Encoder::new(&mut out, opt.quality.clamp(1, 100));
@@ -908,7 +908,7 @@ fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
     let most = |side: fn(&RgbaImage) -> u32| frames.iter().map(|(img, _)| side(img)).max().unwrap_or(0);
     let (Ok(width), Ok(height)) = (u16::try_from(most(RgbaImage::width)), u16::try_from(most(RgbaImage::height)))
     else {
-        return Err("a GIF can be 65535 × 65535 pixels at most".into());
+        return Err(tf("A {} picture can have at most 65535 × 65535 pixels.", &[&"GIF"]));
     };
     // where a frame can be seen through, the one before it must be gone
     let see_through = frames.iter().any(|(img, _)| !is_opaque(img));
@@ -1165,6 +1165,16 @@ mod tests {
             let saved = encode(&picture, &ending, &SaveOptions::default(), None);
             assert_eq!(crate::can_be_saved(&name), saved.is_ok(), "{ending}");
             assert!(saved.is_err() || decode(&saved.unwrap(), &name, 0, true).is_ok(), "{ending}");
+        }
+    }
+
+    #[test]
+    fn a_picture_too_large_for_its_format_is_told() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let wide = [(Arc::new(RgbaImage::new(65_536, 1)), 0)];
+        for (ending, name) in [("jpg", "JPEG"), ("gif", "GIF")] {
+            let told = tf("A {} picture can have at most 65535 × 65535 pixels.", &[&name]);
+            assert_eq!(encode(&wide, ending, &SaveOptions::default(), None), Err(told));
         }
     }
 
