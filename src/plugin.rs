@@ -288,6 +288,9 @@ mod tests {
     #[test]
     fn a_process_draws_the_same_picture() {
         let plugin = svg();
+        // other tests have processes too: with so many threads there is room to keep the ones here as well
+        let many_threads = rayon::ThreadPoolBuilder::new().num_threads(64).build().unwrap();
+        let draw = |data: &[u8]| many_threads.install(|| plugin.workers.draw(data));
         let here = |data: &[u8]| {
             // SAFETY: the pointer and the length belong together, `out` is there during the call
             let fill = |out| unsafe { plugin.load.unwrap()(data.as_ptr(), data.len(), out) };
@@ -300,16 +303,16 @@ mod tests {
             packed(&drawing(r#"<circle cx="20" cy="20" r="15" fill="teal" opacity="0.4"/>"#)),
         ];
         for data in &files {
-            let drawn = plugin.workers.draw(data).unwrap();
+            let drawn = draw(data).unwrap();
             assert_eq!((drawn.page, drawn.pages), (0, 1));
             assert!(drawn.picture == here(data));
         }
         assert_eq!(processes(&plugin.workers), 1, "one for all of them");
         // the first thread of a program does not have room for that many groups in each other
         let deep = ["<g opacity='0.9'>".repeat(1000), "<path d='M0 0h9v9z'/>".into(), "</g>".repeat(1000)].concat();
-        assert!(plugin.workers.draw(&drawing(&deep)).is_ok());
+        assert!(draw(&drawing(&deep)).is_ok());
         stop_idle(&plugin.workers);
-        assert!(plugin.workers.draw(&files[0]).is_ok());
+        assert!(draw(&files[0]).is_ok());
         assert_eq!(processes(&plugin.workers), 1);
     }
 
