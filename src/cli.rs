@@ -630,16 +630,17 @@ impl Args {
             && self.extract.is_none()
             && self.multitif.is_none()
             && self.append.is_none();
-        // what the beginning of a file tells needs no memory, so all of them at once
+        // what a file tells without its pixels needs no memory, so all of them at once
         let from_header = |file: &PathBuf| {
             // a mistake of the program at one file does not keep the others from their turn
             let header = caught(|| img::read_header(file, job.rotate)).ok().flatten()?;
-            Some(Collected { infos: describe_picture(file, &header, 1), ..Default::default() })
+            Some(Collected { infos: describe_picture(file, &header), ..Default::default() })
         };
         let known: Vec<_> = files.par_iter().map(|file| only_info.then(|| from_header(file)).flatten()).collect();
         let unknown = files.iter().enumerate().zip(&known).filter(|(_, known)| known.is_none());
         let (places, rest): (Vec<_>, Vec<_>) = unknown.map(|((place, file), _)| (place, file.clone())).unzip();
-        let run = |(&index, file): (&usize, &PathBuf)| {
+        let run = |place: usize| {
+            let (index, file) = (places[place], &rest[place]);
             let told = |error: String| batch::with_name(file, &error);
             let doc = batch::load(file, self.page, job.rotate).and_then(|doc| self.pick_page(doc));
             let doc = doc.map_err(|error| (1, told(error)))?;
@@ -647,9 +648,8 @@ impl Args {
         };
         // the others as many at once as fit; what all of them have to say comes in the order of the files
         let mut known = known.into_iter();
-        let size = batch::group_size(&rest);
-        for (places, files) in places.chunks(size).zip(rest.chunks(size)) {
-            let results: Vec<_> = places.par_iter().zip(files).with_max_len(1).map(run).collect();
+        for group in batch::groups(&rest, only_info) {
+            let results: Vec<_> = group.into_par_iter().with_max_len(1).map(run).collect();
             for result in results {
                 // up to the gap that this one fills
                 known.by_ref().map_while(|known| known).for_each(|known| take(Ok(known)));
@@ -662,9 +662,11 @@ impl Args {
 
     /// The page or frame that was asked for. Reading gives the last one instead of one that is not there.
     fn pick_page(&self, mut doc: img::Doc) -> Result<img::Doc, String> {
-        let count = doc.pages.max(doc.frames.len());
-        if self.page >= count {
-            return Err(tf("There is no page {}, the file has {}.", &[&(self.page + 1), &count]));
+        if self.page >= doc.pages.max(doc.frames.len()) {
+            let count = pages_in_file(&doc);
+            let is_there = self.page < count;
+            let no_page = || tf("There is no page {}, the file has {}.", &[&(self.page + 1), &count]);
+            return Err(if is_there { tr(img::TOO_LARGE).into() } else { no_page() });
         }
         if self.one_page && doc.frames.len() > 1 {
             doc.frames = vec![doc.frames.swap_remove(self.page)];
@@ -682,12 +684,13 @@ impl Args {
         }
         if self.info.is_some() {
             let header = img::Header {
+                pages: pages_in_file(&doc),
                 format: doc.format.clone(),
                 size: doc.frames[0].0.dimensions(),
                 bpp: doc.bpp,
                 bytes: doc.bytes,
             };
-            found.infos = describe_picture(&doc.path, &header, doc.pages.max(doc.frames.len()));
+            found.infos = describe_picture(&doc.path, &header);
         }
         if let Some((dir, end)) = &self.extract {
             self.extract_to(dir, end, &doc, job)?;
@@ -755,8 +758,14 @@ struct Collected {
     notes: String,
 }
 
-fn describe_picture(path: &Path, header: &img::Header, pages: usize) -> String {
-    let img::Header { format, size: (width, height), bpp, bytes } = header;
+/// The pages of the file, or its frames, also those that found no room in the memory.
+fn pages_in_file(doc: &img::Doc) -> usize {
+    let counted = if doc.cut_off { img::read_header(&doc.path, false) } else { None };
+    counted.map_or(doc.pages.max(doc.frames.len()), |header| header.pages)
+}
+
+fn describe_picture(path: &Path, header: &img::Header) -> String {
+    let img::Header { format, size: (width, height), bpp, bytes, pages } = header;
     format!(
         "[{}]\nFormat = {format}\nSize = {width} x {height}, {bpp} BPP\nPages = {pages}\nBytes = {bytes}\n\n",
         path.display()
@@ -791,7 +800,7 @@ pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<Rgba
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
         .map(|file| {
-            let mut doc = batch::load(file, 0, rotate).map_err(|error| batch::with_name(file, &error))?;
+            let mut doc = batch::load_first(file, rotate).map_err(|error| batch::with_name(file, &error))?;
             Ok(Arc::unwrap_or_clone(doc.frames.swap_remove(0).0))
         })
         .collect();
@@ -1170,6 +1179,14 @@ mod tests {
         run([both.to_vec(), vec![opt("info", format!("{folder}/order.txt"))]].concat());
         let text = std::fs::read_to_string(at("order.txt")).unwrap();
         assert!(text.find("a.png").unwrap() < text.find("a.jpg").unwrap());
+        // an animation that found no room as a whole still tells how long it is
+        let frames: Vec<_> = (0..5).map(|_| (Arc::new(RgbaImage::new(9, 9)), 70)).collect();
+        img::save(&frames, &at("film.gif"), &SaveOptions::default(), None).unwrap();
+        let mut film = page("film.gif", 0);
+        assert_eq!((film.frames.len(), pages_in_file(&film)), (5, 5));
+        film.frames.truncate(2);
+        film.cut_off = true;
+        assert_eq!(pages_in_file(&film), 5);
         // also when some of them have to be read as a whole, as those with pages, and one cannot be read
         std::fs::write(at("bad.png"), "bad").unwrap();
         let names = ["m.tif", "a.png", "bad.png", "one/m.tif", "two/m.tif", "a.jpg", "same.bmp"];

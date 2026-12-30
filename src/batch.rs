@@ -1,6 +1,6 @@
 //! Many files at once: converting and renaming, and the patterns for names and texts.
 use crate::caught;
-use crate::img::{self, Doc, SaveOptions, pictures_at_once};
+use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Op, Resize, Text};
 use crate::worker::lock;
@@ -8,7 +8,9 @@ use jiff::ZonedDateTime;
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -333,16 +335,45 @@ impl Progress {
     }
 }
 
-/// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
-/// are cores would not fit into the memory.
-pub fn group_size(files: &[PathBuf]) -> usize {
+/// The files in groups, each of which is worked on at once before the next one follows. All are in a single one, unless
+/// as many as there are cores would not fit into the memory. `only_read`: nothing is changed and saved.
+pub fn groups(files: &[PathBuf], only_read: bool) -> Vec<Range<usize>> {
     // a file at which the program fails is told when its turn comes
-    let size = |file: &PathBuf| caught(|| img::size_in_file(file)).ok().flatten();
-    let pixels = |file: &PathBuf| size(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
-    let largest = files.par_iter().map(pixels).max().unwrap_or(0);
+    let need = |file: &PathBuf| caught(|| img::memory_to_work(file, only_read)).ok().flatten().unwrap_or(0);
+    let needs: Vec<_> = files.par_iter().map(need).collect();
     let threads = rayon::current_num_threads();
-    let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));
-    if at_once < threads { at_once } else { files.len().max(1) }
+    let mut largest = needs.clone();
+    largest.sort_unstable_by(|a, b| b.cmp(a));
+    let all = largest.iter().take(threads).fold(0, |sum: u64, need| sum.saturating_add(*need));
+    let mut room = crate::sys::free_memory().map_or(all, |free| all.min(free / 2));
+    // the system may give this process less than is free
+    while !img::can_be_had(room) {
+        room /= 2;
+    }
+    groups_within(room, &needs, threads)
+}
+
+/// `room`: what may be taken by those that are worked on at the same time, no more than there are threads.
+fn groups_within(room: u64, needs: &[u64], threads: usize) -> Vec<Range<usize>> {
+    let (mut groups, mut start) = (Vec::new(), 0);
+    // the largest of the group, the smallest of them on top
+    let (mut largest, mut sum) = (BinaryHeap::new(), 0_u64);
+    for (place, &need) in needs.iter().enumerate() {
+        let beside =
+            if largest.len() < threads { 0 } else { largest.peek().map_or(0, |smallest: &Reverse<u64>| smallest.0) };
+        if place > start && sum.saturating_add(need.saturating_sub(beside)) > room {
+            groups.push(start..place);
+            (start, sum) = (place, 0);
+            largest.clear();
+        }
+        largest.push(Reverse(need));
+        sum = sum.saturating_add(need);
+        if largest.len() > threads {
+            sum -= largest.pop().map_or(0, |smallest| smallest.0);
+        }
+    }
+    groups.push(start..needs.len());
+    groups
 }
 
 /// What stays the same for all files of one run.
@@ -369,6 +400,11 @@ pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
 /// Reads a picture. What goes wrong is told in the words of the window, with those of the library behind them.
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     caught(|| img::load(path, page, rotate))?.map_err(|error| img::in_plain_words(path, &error))
+}
+
+/// The same for the first frame of an animation only.
+pub fn load_first(path: &Path, rotate: bool) -> Result<Doc, String> {
+    caught(|| img::load_first(path, rotate))?.map_err(|error| img::in_plain_words(path, &error))
 }
 
 /// The error with the file it is about, which some name themselves.
@@ -448,12 +484,12 @@ impl Batch {
         if self.mode == Mode::Rename {
             return self.rename_all(files, &run, progress, tell);
         }
-        let size = group_size(files);
-        for (group, some) in files.chunks(size).enumerate() {
-            some.par_iter().enumerate().with_max_len(1).for_each(|(place, file)| {
+        for group in groups(files, false) {
+            group.into_par_iter().with_max_len(1).for_each(|place| {
                 if !progress.stop.load(Relaxed) {
+                    let file = &files[place];
                     // a mistake of the program at one file does not keep the others from their turn
-                    tell(file, caught(|| self.convert_file(file, group * size + place, &run)).flatten());
+                    tell(file, caught(|| self.convert_file(file, place, &run)).flatten());
                 }
             });
         }
@@ -1123,13 +1159,22 @@ mod tests {
     }
 
     #[test]
-    fn large_pictures_take_turns() {
-        const GB: u64 = 1 << 30;
-        assert_eq!(pictures_at_once(16 * GB, 12_000_000, 16), 16);
-        assert_eq!(pictures_at_once(4 * GB, 50_000_000, 16), 2);
-        assert_eq!([pictures_at_once(0, 50_000_000, 16), pictures_at_once(GB, 0, 8)], [1, 8]);
-        // a header can claim 2^31 by 2^31 pixels: 2^62 times 16 bytes is more than a u64 holds
-        assert_eq!(pictures_at_once(GB, 1 << 62, 8), 1);
-        assert!(crate::sys::free_memory().is_some_and(|bytes| bytes > 1 << 20));
+    fn files_wait_when_those_before_them_fill_the_memory() {
+        let sizes = |groups: Vec<Range<usize>>| groups.iter().map(ExactSizeIterator::len).collect::<Vec<_>>();
+        let within = |room, needs: &[u64]| {
+            let groups = groups_within(room, needs, 3);
+            assert!(groups.iter().cloned().flatten().eq(0..needs.len()), "each one once, in their order");
+            sizes(groups)
+        };
+        assert_eq!(within(10, &[1; 50]), [50]);
+        assert_eq!(within(10, &[4; 5]), [2, 2, 1]);
+        // only as many as there are threads are worked on at once
+        assert_eq!(within(12, &[4; 50]), [50]);
+        // a large one does not hold up small ones, unless it leaves them no room
+        assert_eq!(within(10, &[1, 1, 1, 8, 1, 1, 1]), [7]);
+        assert_eq!(within(10, &[1, 1, 9, 1, 1, 1, 99, 1, 1]), [2, 2, 2, 1, 2]);
+        assert_eq!(within(0, &[0, 0, 1, 0]), [2, 1, 1]);
+        assert_eq!((within(u64::MAX, &[u64::MAX; 4]), within(5, &[])), (vec![4], vec![0]));
+        assert_eq!(sizes(groups(&["gone.png".into(), "gone.gif".into()], false)), [2]);
     }
 }

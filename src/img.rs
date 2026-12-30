@@ -33,6 +33,8 @@ const DECODER_LIMIT: u64 = 2 * LIMIT;
 /// The most that a colour profile and the like may unpack to. Those of printers have a few megabytes, and `moxcms`
 /// takes none above 10.
 const SIDE_DATA: u64 = 64 << 20;
+/// How many bytes of the pages of a file are worked on at once.
+const PAGES_AT_ONCE: u64 = 512 << 20;
 
 fn limits(bytes: u64) -> image::Limits {
     let mut limits = image::Limits::no_limits();
@@ -63,11 +65,17 @@ fn check_decoder(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
 /// Fails when reading may not take so much memory, or when it is not there: a decoder would end the program then.
 fn check_room_for(bytes: u64) -> image::ImageResult<()> {
     limits(DECODER_LIMIT).reserve(bytes)?;
+    let error = || ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory));
+    can_be_had(bytes).then_some(()).ok_or_else(error)
+}
+
+/// Whether the system gives this process so much memory right now.
+pub fn can_be_had(bytes: u64) -> bool {
     let mut room = Vec::<u8>::new();
     let got = room.try_reserve_exact(bytes as usize);
     // or else the compiler leaves out memory that nobody uses
     std::hint::black_box(&room);
-    got.map_err(|_| ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)))
+    got.is_ok()
 }
 
 /// The words about a picture that goes beyond a limit.
@@ -211,6 +219,11 @@ pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     load_up_to(LIMIT, path, page, rotate)
 }
 
+/// Only the first frame of an animation.
+pub fn load_first(path: &Path, rotate: bool) -> Result<Doc, String> {
+    load_up_to(0, path, 0, rotate)
+}
+
 /// All pages of a file with several, or the frames of an animation. Fails when there is not enough memory for them.
 pub fn all_pages(doc: &Doc, rotate: bool) -> Result<crate::Frames, String> {
     if doc.pages < 2 {
@@ -281,9 +294,9 @@ fn pages_in_parts<T: Send>(
     let unreadable = |error: String| in_plain_words(&doc.path, &error);
     let reader = PageReader::new(&doc.path, rotate).map_err(unreadable)?;
     let sizes = reader.page_sizes(doc);
-    // several at once, but no more than half a gigabyte of them
+    // several at once, but no more than fit there
     let largest = sizes.iter().copied().max().unwrap_or(0).max(doc.frames[0].0.len() as u64);
-    let at_once = ((512 << 20) / largest.max(1)).clamp(1, rayon::current_num_threads() as u64) as usize;
+    let at_once = (PAGES_AT_ONCE / largest.max(1)).clamp(1, rayon::current_num_threads() as u64) as usize;
     // the pages of a PDF can be smaller than they count, so there only the next ones have to fit
     let ahead = if reader.pdf.is_some() { at_once } else { doc.pages };
     let part = move |first: usize| {
@@ -588,23 +601,129 @@ pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
     Some(open_decoder(reader.into_inner(), format).ok()?.dimensions())
 }
 
-/// What the beginning of a file tells about the picture, without reading its pixels.
+/// The bytes that it may take to read a file, and to change what is in it and to save that unless it is `only_read`. None
+/// when nothing can be told without reading it.
+pub fn memory_to_work(path: &Path, only_read: bool) -> Option<u64> {
+    let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let format = reader.format()?;
+    let mut source = reader.into_inner();
+    if format == ImageFormat::Jpeg {
+        let decoder = jpeg_start(source)?;
+        let size = jpeg_size(&decoder)?;
+        let reading = memory_for(size, ColorType::Rgb8).max(jpeg_coefficients(&decoder, 3));
+        return Some(if only_read { reading } else { reading.max(memory_to_change(size)) });
+    }
+    let frames = count_frames(&mut source, format).map_or(0, |frames| frames.0 as u64);
+    source.rewind().ok()?;
+    if format == ImageFormat::Tiff && !only_read {
+        return memory_for_pages(source);
+    }
+    let decoder = open_decoder(source, format).ok()?;
+    let changing = memory_to_change(decoder.dimensions());
+    // an animation keeps its frames, and what its decoder needs beside them is no more than for a change
+    let kept = (changing / 4).saturating_mul(frames).min(LIMIT);
+    let reading = memory_for(decoder.dimensions(), decoder.color_type());
+    Some(if only_read && frames == 0 { reading } else { reading.max(changing).saturating_add(kept) })
+}
+
+/// What a picture takes while it is changed and saved.
+fn memory_to_change((width, height): (u32, u32)) -> u64 {
+    (u64::from(width) * u64::from(height)).saturating_mul(16)
+}
+
+/// The same for a TIFF, of which several pages are worked on at once. They can be larger than the first one.
+fn memory_for_pages(source: impl BufRead + Seek) -> Option<u64> {
+    let mut decoder = tiff::decoder::Decoder::new(source).ok()?;
+    let (mut largest, mut all) = (0, 0_u64);
+    for _ in 0..MOST_PAGES {
+        let page = memory_to_change(decoder.dimensions().ok()?);
+        (largest, all) = (page.max(largest), all.saturating_add(page));
+        if !decoder.more_images() || decoder.next_image().is_err() {
+            break;
+        }
+    }
+    Some(largest.max(all.min(PAGES_AT_ONCE * 4)))
+}
+
+/// How many frames an animation has, and whether the file has all of them. Nothing is unpacked, so damage inside a frame
+/// goes unnoticed. None for a picture that stands still, though every GIF counts as an animation.
+fn count_frames(source: impl BufRead + Seek, format: ImageFormat) -> Option<(usize, bool)> {
+    match format {
+        ImageFormat::Gif => {
+            let mut options = ::gif::DecodeOptions::new();
+            options.skip_frame_decoding(true);
+            let mut decoder = options.read_info(source).ok()?;
+            let mut count = 0;
+            loop {
+                match decoder.next_frame_info() {
+                    Ok(Some(_)) => count += 1,
+                    end => return Some((count, end.is_ok())),
+                }
+            }
+        }
+        ImageFormat::WebP => {
+            let decoder = image_webp::WebPDecoder::new(source).ok()?;
+            decoder.is_animated().then(|| (decoder.num_frames() as usize, true))
+        }
+        ImageFormat::Png => count_png_frames(source),
+        _ => None,
+    }
+}
+
+/// The library believes the number at the beginning, but there are no more frames than have a head.
+fn count_png_frames(mut source: impl BufRead + Seek) -> Option<(usize, bool)> {
+    source.seek(SeekFrom::Start(8)).ok()?;
+    let (mut told, mut found) = (None, 0);
+    let mut head = [0; 12];
+    while source.read_exact(&mut head[..8]).is_ok() {
+        let length = read_number(&head, 0, 4, false)? as i64;
+        let mut rest = length + 4;
+        match &head[4..8] {
+            b"acTL" if told.is_none() => {
+                source.read_exact(&mut head[8..]).ok()?;
+                told = read_number(&head, 8, 4, false);
+                rest -= 4;
+            }
+            b"fcTL" => found += 1,
+            b"IDAT" if told.is_none() => return None,
+            b"IEND" => break,
+            _ => {}
+        }
+        source.seek_relative(rest).ok()?;
+    }
+    let told = told? as usize;
+    Some((found.min(told), found == told))
+}
+
+/// What a file tells about its picture without reading the pixels.
 pub struct Header {
     pub format: String,
     pub size: (u32, u32),
     pub bpp: u32,
     pub bytes: u64,
+    /// or the frames of an animation
+    pub pages: usize,
 }
 
-/// None for files with several pictures, for those of plugins and for those whose beginning is damaged or whose end is
-/// missing: they have to be read. Damage in between goes unnoticed.
+/// None for files with pages, for those of plugins and for those whose beginning is damaged or whose end is missing:
+/// they have to be read. Damage in between goes unnoticed.
 pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     // opened once: with a virus scanner that takes longer than all the reading
     let file = File::open(path).ok()?;
     let bytes = file.metadata().ok()?.len();
     let format = ImageReader::new(from_start(&file)?).with_guessed_format().ok()?.format()?;
-    if !is_one_and_whole(&file, bytes, format)? {
+    let frames = count_frames(from_start(&file)?, format);
+    if !is_whole(&file, bytes, format)? || frames.is_some_and(|(count, whole)| count == 0 || !whole) {
         return None;
+    }
+    if let Some((pages, _)) = frames {
+        let (decoder, needed) = with_limits(open_decoder(from_start(&file)?, format).ok()?, format).ok()?;
+        check_room_for(needed).ok()?;
+        let color = decoder.color_type();
+        // the library takes no animation with deep colours
+        let is_deep = color.bytes_per_pixel() > color.channel_count();
+        let format = format_name(format);
+        return (!is_deep).then(|| Header { format, size: decoder.dimensions(), bpp: 32, bytes, pages });
     }
     let ((width, height), bpp, turn) = if format == ImageFormat::Jpeg {
         let decoder = jpeg_start(from_start(&file)?)?;
@@ -619,7 +738,7 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
     check_size(width, height).ok()?;
     let on_its_side = rotate && turn.to_exif() > 4;
     let size = if on_its_side { (height, width) } else { (width, height) };
-    Some(Header { format: format_name(format), size, bpp, bytes })
+    Some(Header { format: format_name(format), size, bpp, bytes, pages: 1 })
 }
 
 fn from_start(mut file: &File) -> Option<std::io::BufReader<&File>> {
@@ -627,8 +746,8 @@ fn from_start(mut file: &File) -> Option<std::io::BufReader<&File>> {
     Some(std::io::BufReader::new(file))
 }
 
-/// Whether the file has a single picture and all of it, as far as its first and last bytes tell.
-fn is_one_and_whole(mut file: &File, bytes: u64, format: ImageFormat) -> Option<bool> {
+/// Whether all of the file is there, as far as its first and last bytes tell. No for formats where they do not.
+fn is_whole(mut file: &File, bytes: u64, format: ImageFormat) -> Option<bool> {
     let mut eight_at = |place: SeekFrom| {
         let mut eight = [0; 8];
         file.seek(place).and_then(|_| file.read_exact(&mut eight)).ok()?;
@@ -636,18 +755,12 @@ fn is_one_and_whole(mut file: &File, bytes: u64, format: ImageFormat) -> Option<
     };
     let (start, end) = (eight_at(SeekFrom::Start(0))?, eight_at(SeekFrom::End(-8))?);
     Some(match format {
-        ImageFormat::Jpeg => true,
+        // where the frames of a GIF are counted a missing end shows
+        ImageFormat::Jpeg | ImageFormat::Gif => true,
         ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
         ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
-        ImageFormat::Png => {
-            let mut source = from_start(file)?;
-            let most = png_limits(&mut source).ok()?;
-            end == *b"IEND\xaeB`\x82" && !png::PngDecoder::with_limits(source, most).ok()?.is_apng().ok()?
-        }
-        ImageFormat::WebP => {
-            read_number(&start, 4, 4, true)? + 8 <= bytes
-                && !webp::WebPDecoder::new(from_start(file)?).ok()?.has_animation()
-        }
+        ImageFormat::Png => end == *b"IEND\xaeB`\x82",
+        ImageFormat::WebP => read_number(&start, 4, 4, true)? + 8 <= bytes,
         _ => false,
     })
 }
@@ -663,11 +776,13 @@ fn with_alpha(img: &image::RgbImage) -> RgbaImage {
     out
 }
 
-/// The decoder of an animation, and the bytes it needs for a frame: so many copies of the whole picture.
-fn with_limits<D: ImageDecoder>(mut decoder: D, copies: u64) -> image::ImageResult<(D, u64)> {
+/// The decoder of an animation, and the bytes it needs for a frame: several copies of the whole picture.
+fn with_limits<D: ImageDecoder>(mut decoder: D, format: ImageFormat) -> image::ImageResult<(D, u64)> {
     let (width, height) = decoder.dimensions();
     check_size(width, height)?;
-    let bytes = u64::from(width) * u64::from(height) * 4 * copies;
+    let copy = u64::from(width) * u64::from(height) * 4;
+    // of a GIF two are enough for a frame that fills the picture, and the decoder counts them itself
+    let bytes = if format == ImageFormat::Gif { (3 * copy).min(DECODER_LIMIT) } else { 4 * copy };
     // a frame can claim to be larger than the picture
     decoder.set_limits(limits((bytes + SIDE_DATA).min(DECODER_LIMIT)))?;
     Ok((decoder, bytes))
@@ -688,16 +803,15 @@ fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResul
     let mut cursor = Cursor::new(data);
     let (mut frames, bytes) = match format {
         ImageFormat::Gif => {
-            let (decoder, bytes) = with_limits(gif::GifDecoder::new(cursor)?, 3)?;
-            // two are enough for a frame that fills the picture, and the decoder counts them itself
-            (decoder.into_frames(), bytes.min(DECODER_LIMIT))
+            let (decoder, bytes) = with_limits(gif::GifDecoder::new(cursor)?, format)?;
+            (decoder.into_frames(), bytes)
         }
         ImageFormat::WebP => {
             let decoder = webp::WebPDecoder::new(cursor)?;
             if !decoder.has_animation() {
                 return Ok(None);
             }
-            let (decoder, bytes) = with_limits(decoder, 4)?;
+            let (decoder, bytes) = with_limits(decoder, format)?;
             (decoder.into_frames(), bytes)
         }
         ImageFormat::Png => {
@@ -706,7 +820,7 @@ fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResul
             if !decoder.is_apng()? {
                 return Ok(None);
             }
-            let (decoder, bytes) = with_limits(decoder, 4)?;
+            let (decoder, bytes) = with_limits(decoder, format)?;
             (decoder.apng()?.into_frames(), bytes)
         }
         _ => return Ok(None),
@@ -762,6 +876,9 @@ fn read_number(data: &[u8], at: u64, len: usize, little: bool) -> Option<u64> {
     Some(if little { bytes.iter().rev().fold(0, add) } else { bytes.iter().fold(0, add) })
 }
 
+/// More pages than any file has: the end of one whose pages lead in a circle.
+const MOST_PAGES: usize = 10_000;
+
 /// Where the pages of a TIFF file begin.
 fn tiff_page_offsets(data: &[u8]) -> Vec<u64> {
     let (little, big) = (data.starts_with(b"II"), read_number(data, 2, 2, data.starts_with(b"II")) == Some(43));
@@ -769,7 +886,9 @@ fn tiff_page_offsets(data: &[u8]) -> Vec<u64> {
     let (first, count, entry, next) = if big { (8, 8, 20, 8) } else { (4, 2, 12, 4) };
     let mut pages = Vec::new();
     let mut at = read_number(data, first, next, little);
-    while let Some(page_offset) = at.filter(|&offset| offset != 0 && !pages.contains(&offset) && pages.len() < 10_000) {
+    while let Some(page_offset) =
+        at.filter(|&offset| offset != 0 && !pages.contains(&offset) && pages.len() < MOST_PAGES)
+    {
         let Some(entry_count) = read_number(data, page_offset, count, little) else { break };
         pages.push(page_offset);
         at = entry_count
@@ -2055,6 +2174,94 @@ pub mod tests {
         assert_eq!((needs(&with_size(false, 23_168)), needs(&with_size(true, 100))), (0, 90_000));
         // 100 megapixels, as cameras have them
         assert!(needs(&with_size(true, 10_000)) < LIMIT / 2);
+    }
+
+    #[test]
+    fn large_pictures_take_turns() {
+        const GB: u64 = 1 << 30;
+        assert_eq!(pictures_at_once(16 * GB, 12_000_000, 16), 16);
+        assert_eq!(pictures_at_once(4 * GB, 50_000_000, 16), 2);
+        assert_eq!([pictures_at_once(0, 50_000_000, 16), pictures_at_once(GB, 0, 8)], [1, 8]);
+        // a header can claim 2^31 by 2^31 pixels: 2^62 times 16 bytes is more than a u64 holds
+        assert_eq!(pictures_at_once(GB, 1 << 62, 8), 1);
+        assert!(crate::sys::free_memory().is_some_and(|bytes| bytes > 1 << 20));
+    }
+
+    #[test]
+    fn frames_count_for_the_memory_and_for_the_header_without_being_read() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let look = |name: &str, data: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            let header = read_header(&path, true);
+            (
+                memory_to_work(&path, false),
+                header.map(|header| (header.size, header.bpp, header.pages, header.format)),
+                path,
+            )
+        };
+        let frame = 100 * 80 * 4;
+        let frames: Vec<_> = (0..7).map(|_| (Arc::new(sample(100, 80)), 70)).collect();
+        let gif = encode(&frames, "gif", &SaveOptions::default(), None).unwrap();
+        for (name, data, count, frame) in [
+            ("a.gif", &gif, 7, frame),
+            ("a.webp", &animated_webp(100, 6), 6, 40_000),
+            ("a.png", &animated_png(5), 5, 256),
+        ] {
+            let (memory, header, path) = look(name, data);
+            assert_eq!(memory, Some(count * frame + 4 * frame), "{name}");
+            // the same as reading all of it tells
+            let doc = load(&path, 0, true).unwrap();
+            let read = (doc.frames[0].0.dimensions(), doc.bpp, doc.frames.len(), doc.format);
+            assert_eq!(header, Some(read), "{name}");
+            assert_eq!(doc.frames.len() as u64, count, "{name}");
+            // one without its end has to be read
+            assert!(look(name, &data[..data.len() - 9]).1.is_none(), "{name}");
+        }
+        // 200 frames of 64 megabytes in a few kilobytes: they count up to the limit, but all of them are told
+        let mut large = b"GIF89a\0\x10\0\x10\0\0\0".to_vec();
+        large.extend(b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02D\x01\0".repeat(200));
+        large.push(b';');
+        assert_eq!(look("large.gif", &large).0, Some(LIMIT + 4 * 4096 * 4096 * 4));
+        assert_eq!(look("large.gif", &large).1, Some(((4096, 4096), 32, 200, "GIF".into())));
+        // pages that are larger than the first one
+        let pages: Vec<_> = [10, 200, 30].map(|side| (Arc::new(sample(side, side)), 0)).into();
+        let tiff = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
+        assert_eq!(look("a.tif", &tiff).0, Some((10 * 10 + 200 * 200 + 30 * 30) * 16));
+        let only_read = |name: &str| memory_to_work(&dir.path().join(name), true);
+        assert_eq!([only_read("a.tif"), only_read("a.gif")], [Some(10 * 10 * 7), Some((7 + 4) * 100 * 80 * 4)]);
+        // the colours of our own files come one after the other, which takes more
+        let photo = encode(&pages[1..2], "jpg", &SaveOptions::default(), None).unwrap();
+        assert_eq!((look("a.jpg", &photo).0, only_read("a.jpg")), (Some(200 * 200 * 16), Some(200 * 200 * 15)));
+        assert_eq!(look("a.txt", b"nothing").0, None);
+    }
+
+    /// An animated PNG with 8 x 8 pixels, whose frames change one of them.
+    fn animated_png(frames: u32) -> Vec<u8> {
+        let mut img = sample(8, 8);
+        img.get_pixel_mut(0, 0).0[3] = 9;
+        let still = encode(&[(Arc::new(img), 0)], "png", &SaveOptions::default(), None).unwrap();
+        let chunk = |name: &[u8], parts: &[&[u8]]| {
+            let content = [name, &parts.concat()].concat();
+            let mut sum = flate2::Crc::new();
+            sum.update(&content);
+            [&(content.len() as u32 - 4).to_be_bytes()[..], &content, &sum.sum().to_be_bytes()].concat()
+        };
+        let head = |number: u32, side: u32| {
+            let place = [number, side, side, 0, 0].map(u32::to_be_bytes).concat();
+            chunk(b"fcTL", &[&place, &[0, 1, 0, 10, 0, 0]])
+        };
+        let mut pixel = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        pixel.write_all(&[0; 5]).unwrap();
+        let pixel = pixel.finish().unwrap();
+        let later = (1..frames).flat_map(|frame| {
+            let number = (frame * 2).to_be_bytes();
+            [head(frame * 2 - 1, 1), chunk(b"fdAT", &[&number, &pixel])].concat()
+        });
+        let begin = [chunk(b"acTL", &[&frames.to_be_bytes(), &[0; 4]]), head(0, 8)].concat();
+        [&still[..33], &begin, &still[33..still.len() - 12], &later.collect::<Vec<_>>(), &still[still.len() - 12..]]
+            .concat()
     }
 
     #[test]
