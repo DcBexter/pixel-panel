@@ -80,6 +80,13 @@ pub fn can_be_had(bytes: u64) -> bool {
     got.is_ok()
 }
 
+/// The same, with what else the computer has to do.
+pub fn is_room_for(bytes: u64) -> bool {
+    // Linux promises more than there is, and ends the program later
+    let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
+    free.is_none_or(|free| bytes <= free) && can_be_had(bytes)
+}
+
 /// The words about a picture that goes beyond a limit.
 pub const TOO_LARGE: &str = mark("The picture is too large: it needs too much memory.");
 
@@ -1001,11 +1008,16 @@ pub fn save_and_wait(
     exif: Option<&[u8]>,
     wait: bool,
 ) -> Result<(), String> {
-    let saved = if is_tiff(path) && !frames.is_empty() {
-        save_tiff(path, opt, wait, std::iter::once(Ok(frames)))
-    } else {
-        let data = encode(frames, &ending(path), opt, exif)?;
-        write_keeping_date(path, opt.keep_date, wait, |part| std::fs::write(part, data))
+    let saved = match format_to_save(&ending(path)) {
+        Some("tif") if !frames.is_empty() => save_tiff(path, opt, wait, std::iter::once(Ok(frames))),
+        Some("gif") if !frames.is_empty() => {
+            check_sides(frames, "gif")?;
+            save_in_parts(path, opt, wait, |out| write_gif(out, frames))
+        }
+        _ => {
+            let data = encode(frames, &ending(path), opt, exif)?;
+            write_keeping_date(path, opt.keep_date, wait, |part| std::fs::write(part, data))
+        }
     };
     saved.map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -1037,9 +1049,19 @@ fn save_tiff<F: AsRef<[(Arc<RgbaImage>, u32)]>>(
     wait: bool,
     parts: impl Iterator<Item = std::io::Result<F>>,
 ) -> std::io::Result<()> {
+    save_in_parts(path, opt, wait, |out| write_tiff(out, opt, parts))
+}
+
+/// Saves what `write` makes, without having all of the file in the memory.
+fn save_in_parts(
+    path: &Path,
+    opt: &SaveOptions,
+    wait: bool,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     write_keeping_date(path, opt.keep_date, wait, |part| {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(part)?);
-        write_tiff(&mut out, opt, parts)?;
+        write(&mut out)?;
         out.flush()
     })
 }
@@ -1325,7 +1347,10 @@ pub fn encode(
             let (data, kind) = raw();
             encoder.write_image(&data, width, height, kind)
         }
-        "gif" => return gif_file(frames),
+        "gif" => {
+            write_gif(&mut out, frames).map_err(|error| error.to_string())?;
+            return Ok(out.into_inner());
+        }
         "tif" => {
             write_tiff(&mut out, opt, std::iter::once(Ok(frames))).map_err(|error| error.to_string())?;
             return Ok(out.into_inner());
@@ -1381,35 +1406,70 @@ fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Resul
     Ok(out)
 }
 
-fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
+fn write_gif(out: &mut impl Write, frames: &[(Arc<RgbaImage>, u32)]) -> std::io::Result<()> {
     // the pages of a file can have different sizes
     let most = |side: fn(&RgbaImage) -> u32| frames.iter().map(|(img, _)| side(img)).max().unwrap_or(0) as u16;
     let (width, height) = (most(RgbaImage::width), most(RgbaImage::height));
     // where a frame can be seen through, the one before it must be gone
     let see_through = frames.iter().any(|(img, _)| !is_opaque(img));
-    let write = || -> Result<Vec<u8>, ::gif::EncodingError> {
-        let mut encoder = ::gif::Encoder::new(Vec::new(), width, height, &[])?;
+    let write = || -> Result<(), ::gif::EncodingError> {
+        let mut encoder = ::gif::Encoder::new(out, width, height, &[])?;
         if frames.len() > 1 {
             encoder.set_repeat(::gif::Repeat::Infinite)?;
         }
-        // as many at once as there are cores, so that a long animation does not lie in memory twice
-        for batch in frames.chunks(rayon::current_num_threads()) {
-            let packed: Vec<_> = batch.par_iter().map(|(img, millis)| gif_frame(img, *millis, see_through)).collect();
-            for frame in &packed {
+        let mut left = frames;
+        while !left.is_empty() {
+            let (batch, others) = left.split_at(gif_frames_at_once(left)?);
+            let packed: std::io::Result<Vec<_>> =
+                batch.par_iter().map(|(img, millis)| gif_frame(img, *millis, see_through)).collect();
+            for frame in &packed? {
                 encoder.write_lzw_pre_encoded_frame(frame)?;
             }
+            left = others;
         }
-        encoder.into_inner()
+        encoder.into_inner().map(|_| ())
     };
-    write().map_err(|error| error.to_string())
+    write().map_err(|error| match error {
+        ::gif::EncodingError::Io(error) if error.kind() == ErrorKind::OutOfMemory => {
+            std::io::Error::other(tr(TOO_LARGE))
+        }
+        ::gif::EncodingError::Io(error) => error,
+        error => std::io::Error::other(error),
+    })
 }
 
-fn gif_frame(img: &RgbaImage, millis: u32, see_through: bool) -> ::gif::Frame<'static> {
+/// How many of the next frames are packed at once: one for each core, or as many as there is memory for.
+fn gif_frames_at_once(frames: &[(Arc<RgbaImage>, u32)]) -> std::io::Result<usize> {
+    // the tables for the colours are largest when these are hardly different
+    const TABLES: u64 = 16 << 20;
+    let mut count = frames.len().min(rayon::current_num_threads());
+    loop {
+        let pixels = |(img, _): &(Arc<RgbaImage>, u32)| img.len() / 4;
+        let needed = frames[..count].iter().map(|frame| (pixels(frame) + most_packed(pixels(frame))) as u64 + TABLES);
+        if is_room_for(needed.sum()) {
+            return Ok(count);
+        }
+        if count == 1 {
+            return Err(ErrorKind::OutOfMemory.into());
+        }
+        count /= 2;
+    }
+}
+
+/// The most bytes that so many can become with the LZW of a GIF: a code has up to 12 bits and stands for one byte or
+/// more, and every few thousand of them there is one to start anew.
+fn most_packed(bytes: usize) -> usize {
+    bytes + bytes / 2 + bytes / 1024 + 16
+}
+
+fn gif_frame(img: &RgbaImage, millis: u32, see_through: bool) -> std::io::Result<::gif::Frame<'static>> {
     // the last place is for pixels that cannot be seen
     let most = 256 - see_through as usize;
     let palette = few_colors(img, most).map_or_else(|| Palette::of_picture(img, most), Palette::new);
     let clear = palette.colors.len() as u8;
-    let mut places = vec![0; img.len() / 4];
+    let mut places = Vec::new();
+    places.try_reserve_exact(img.len() / 4)?;
+    places.resize(img.len() / 4, 0);
     places.par_chunks_mut(1 << 16).zip(img.par_chunks(4 << 16)).for_each(|(places, source)| {
         for (place, [r, g, b, a]) in places.iter_mut().zip(source.as_chunks::<4>().0) {
             *place = if *a == 0 { clear } else { palette.nearest([*r, *g, *b]) };
@@ -1419,18 +1479,30 @@ fn gif_frame(img: &RgbaImage, millis: u32, see_through: bool) -> ::gif::Frame<'s
     if see_through {
         colors.extend([0; 3]);
     }
-    let mut frame = ::gif::Frame {
+    Ok(::gif::Frame {
         width: img.width() as u16,
         height: img.height() as u16,
         delay: (millis / 10).min(u16::MAX as u32) as u16,
         dispose: if see_through { ::gif::DisposalMethod::Background } else { ::gif::DisposalMethod::Keep },
         transparent: see_through.then_some(clear),
         palette: Some(colors),
-        buffer: places.into(),
+        buffer: packed_places(&places)?.into(),
         ..Default::default()
-    };
-    frame.make_lzw_pre_encoded();
-    frame
+    })
+}
+
+/// The same bytes as those of `make_lzw_pre_encoded`, which ends the program when the memory is not enough.
+fn packed_places(places: &[u8]) -> std::io::Result<Vec<u8>> {
+    use weezl::{BitOrder, encode::Encoder};
+    let colors = places.iter().max().map_or(0, |&place| u32::from(place) + 1);
+    // the format has no codes with fewer than 2 bits
+    let bits = colors.max(4).next_power_of_two().trailing_zeros() as u8;
+    let mut packed = Vec::new();
+    // the encoder takes 4 KB more for its last bytes
+    packed.try_reserve_exact(1 + most_packed(places.len()) + (4 << 10))?;
+    packed.push(bits);
+    Encoder::new(BitOrder::Lsb, bits).into_vec(&mut packed).encode_all(places).status.map_err(std::io::Error::other)?;
+    Ok(packed)
 }
 
 /// All colours of a picture that has no more than `most`.
@@ -2051,6 +2123,27 @@ pub mod tests {
         // no pixel can be seen at all
         let clear = [(Arc::new(RgbaImage::new(3, 3)), 0)];
         assert!(encode(&clear, "gif", &SaveOptions::default(), None).is_ok());
+    }
+
+    #[test]
+    fn a_gif_is_packed_like_by_the_library_and_in_the_memory_counted_for_it() {
+        // each value follows from the one before, but nothing repeats soon
+        let noise = |colors: u32, count: usize| -> Vec<u8> {
+            let mut value = 1_u32;
+            let mut next = || {
+                value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (value >> 16) % colors
+            };
+            (0..count).map(|_| next() as u8).collect()
+        };
+        for (colors, count) in [(1, 0), (1, 1), (1, 100_000), (2, 50_000), (5, 4096), (128, 9999), (256, 1_000_000)] {
+            let places = noise(colors, count);
+            let packed = packed_places(&places).unwrap();
+            assert!(packed.len() <= 1 + most_packed(count), "{colors} {count}: {}", packed.len());
+            let mut frame = ::gif::Frame { buffer: places.into(), ..Default::default() };
+            frame.make_lzw_pre_encoded();
+            assert!(packed == *frame.buffer, "{colors} {count}");
+        }
     }
 
     #[test]
