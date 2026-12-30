@@ -364,11 +364,18 @@ pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
 
 /// Reads a picture. What goes wrong is told in the words of the window, with those of the library behind them.
 pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
-    caught(|| img::load(path, page, rotate))?.map_err(|error| {
-        let words = if path.exists() { view::NO_PICTURE } else { view::NO_FILE };
-        // some of these end with a line break
-        format!("{} ({})", tr(words), error.trim_end())
-    })
+    caught(|| img::load(path, page, rotate))?.map_err(|error| in_plain_words(path, &error))
+}
+
+/// Why this file, or a page of it, cannot be read.
+pub fn in_plain_words(path: &Path, error: &str) -> String {
+    // some of these end with a line break
+    let error = error.trim_end();
+    if error.starts_with(tr(img::TOO_LARGE)) {
+        return error.into();
+    }
+    let words = if path.exists() { view::NO_PICTURE } else { view::NO_FILE };
+    format!("{} ({error})", tr(words))
 }
 
 /// The error with the file it is about, which some name themselves.

@@ -1,5 +1,5 @@
 //! Reading and writing pictures. Everything is worked on as 8 bit RGBA.
-use crate::lang::{tf, tr};
+use crate::lang::{mark, tf, tr};
 use crate::ops::{Palette, quarter_turn, shrink, shrink_part_way};
 use image::codecs::{bmp, gif, ico, png, webp};
 use image::error::{LimitError, LimitErrorKind};
@@ -60,6 +60,17 @@ fn check_decoder(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
     // or else the compiler leaves out memory that nobody uses
     std::hint::black_box(&room);
     got.map_err(|_| ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)))
+}
+
+/// The words about a picture that goes beyond a limit.
+pub const TOO_LARGE: &str = mark("The picture is too large: it needs too much memory.");
+
+/// What the library says about a picture. About its limits it has few words, which go behind those for people.
+fn text(error: ImageError) -> String {
+    match error {
+        ImageError::Limits(_) => format!("{} ({error})", tr(TOO_LARGE)),
+        _ => error.to_string(),
+    }
 }
 
 /// Ending and name of the formats to save in.
@@ -298,7 +309,7 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
         .or_else(|| ImageFormat::from_path(path).ok())
         .ok_or_else(|| tr("This file is no picture the program knows.").to_string())?;
     doc.format = format_name(format);
-    if let Some((frames, cut_off)) = animation(data, format, budget).map_err(|error| error.to_string())? {
+    if let Some((frames, cut_off)) = animation(data, format, budget).map_err(text)? {
         (doc.frames, doc.cut_off) = (frames, cut_off);
         return Ok(doc);
     }
@@ -331,7 +342,6 @@ fn format_name(format: ImageFormat) -> String {
 
 /// Reads a picture that stands still into `doc`.
 fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc, rotate: bool) -> Result<(), String> {
-    let text = |error: ImageError| error.to_string();
     let mut reader = ImageReader::with_format(source, format);
     reader.limits(limits(LIMIT));
     let mut decoder = reader.into_decoder().map_err(text)?;
@@ -904,7 +914,9 @@ pub fn encode(
         }
     };
     let exif = exif.filter(|_| opt.keep_exif).map(without_previews);
-    match format_to_save(ending).unwrap_or_default() {
+    let format = format_to_save(ending).unwrap_or_default();
+    check_sides(frames, format)?;
+    match format {
         "jpg" => return jpeg_file(img, opt, exif),
         "png" => {
             use png::CompressionType::{Best, Default, Fast};
@@ -936,15 +948,27 @@ pub fn encode(
         }
         _ => return Err(tf("The program cannot save {} files.", &[&ending.to_uppercase()])),
     }
-    .map_err(|error| error.to_string())?;
+    .map_err(text)?;
     Ok(out.into_inner())
+}
+
+/// Fails when a side is longer than the format has numbers for.
+fn check_sides(frames: &[(Arc<RgbaImage>, u32)], format: &str) -> Result<(), String> {
+    let most = match format {
+        "jpg" | "gif" | "tga" => u16::MAX.into(),
+        "webp" => 1 << 14,
+        _ => u32::MAX,
+    };
+    if frames.iter().all(|(img, _)| img.width().max(img.height()) <= most) {
+        return Ok(());
+    }
+    let name = FORMATS.iter().find(|entry| entry.0 == format).map_or(format, |entry| entry.1);
+    Err(tf("A {} picture can have at most {} × {} pixels.", &[&name, &most, &most]))
 }
 
 fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
     use jpeg_encoder::{ColorType, Encoder, PixelDensity, SamplingFactor};
-    let (Ok(width), Ok(height)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
-        return Err(tf("A {} picture can have at most 65535 × 65535 pixels.", &[&"JPEG"]));
-    };
+    let (width, height) = (img.width() as u16, img.height() as u16);
     let mut out = Vec::new();
     let mut encoder = Encoder::new(&mut out, opt.quality.clamp(1, 100));
     encoder.set_density(PixelDensity::dpi(opt.dpi));
@@ -967,11 +991,8 @@ fn jpeg_file(img: &RgbaImage, opt: &SaveOptions, exif: Option<Vec<u8>>) -> Resul
 
 fn gif_file(frames: &[(Arc<RgbaImage>, u32)]) -> Result<Vec<u8>, String> {
     // the pages of a file can have different sizes
-    let most = |side: fn(&RgbaImage) -> u32| frames.iter().map(|(img, _)| side(img)).max().unwrap_or(0);
-    let (Ok(width), Ok(height)) = (u16::try_from(most(RgbaImage::width)), u16::try_from(most(RgbaImage::height)))
-    else {
-        return Err(tf("A {} picture can have at most 65535 × 65535 pixels.", &[&"GIF"]));
-    };
+    let most = |side: fn(&RgbaImage) -> u32| frames.iter().map(|(img, _)| side(img)).max().unwrap_or(0) as u16;
+    let (width, height) = (most(RgbaImage::width), most(RgbaImage::height));
     // where a frame can be seen through, the one before it must be gone
     let see_through = frames.iter().any(|(img, _)| !is_opaque(img));
     let write = || -> Result<Vec<u8>, ::gif::EncodingError> {
@@ -1340,10 +1361,15 @@ mod tests {
     #[test]
     fn a_picture_too_large_for_its_format_is_told() {
         let _language = crate::tests::LANGUAGE.lock();
-        let wide = [(Arc::new(RgbaImage::new(65_536, 1)), 0)];
-        for (ending, name) in [("jpg", "JPEG"), ("gif", "GIF")] {
-            let told = tf("A {} picture can have at most 65535 × 65535 pixels.", &[&name]);
-            assert_eq!(encode(&wide, ending, &SaveOptions::default(), None), Err(told));
+        for (ending, name, most) in
+            [("jpg", "JPEG", 65_535), ("gif", "GIF", 65_535), ("tga", "TGA", 65_535), ("webp", "WebP", 16_384)]
+        {
+            let saved = |width, height| {
+                encode(&[(Arc::new(RgbaImage::new(width, height)), 0)], ending, &SaveOptions::default(), None)
+            };
+            assert!(saved(most, 1).is_ok(), "{ending}");
+            let told = format!("A {name} picture can have at most {most} × {most} pixels.");
+            assert_eq!([saved(most + 1, 1), saved(1, most + 1)], [Err(told.clone()), Err(told)]);
         }
     }
 
@@ -1546,6 +1572,7 @@ mod tests {
 
     #[test]
     fn deep_colors_count_as_what_they_are() {
+        let _language = crate::tests::LANGUAGE.lock();
         // as 8 bit RGBA these would just fit
         let side = 23_000_u32;
         let hdr = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {side} +X {side}\n").into_bytes();
@@ -1562,8 +1589,9 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, &data).unwrap();
             // it is told before the missing pixels are, so nothing was put into the memory
-            let too_large = Some("Memory limit exceeded".to_string());
+            let too_large = Some(format!("{TOO_LARGE} (Memory limit exceeded)"));
             assert_eq!(decode(&data, &path, 0, true).err(), too_large, "{name}");
+            assert_eq!(crate::batch::load(&path, 0, true).err(), too_large, "not said to be damaged: {name}");
             assert_eq!(thumbnail(&path, 64, true).err(), too_large, "{name}");
         }
         // what people have still opens
