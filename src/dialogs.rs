@@ -513,7 +513,9 @@ struct Files {
     list: Vec<PathBuf>,
     current: Option<usize>,
     /// what was added, while the folders in it are being read
-    coming: Vec<Receiver<Vec<PathBuf>>>,
+    coming: Vec<Receiver<Vec<Found>>>,
+    /// why folders cannot be read
+    unreadable: Vec<String>,
     /// stands in the list while it is empty
     empty_text: &'static str,
 }
@@ -525,12 +527,21 @@ impl Files {
 
     /// Adds files, and the pictures of folders. They are read on a thread: a network folder takes long.
     fn add(&mut self, ctx: &egui::Context, files: Vec<PathBuf>) {
+        self.unreadable.clear();
         self.coming.push(crate::in_back(ctx, move || {
-            files
-                .into_iter()
-                .flat_map(|file| if file.is_dir() { crate::list_folder(&file).unwrap_or_default() } else { vec![file] })
-                .collect()
+            let found = |file: PathBuf| {
+                let listing = if file.is_dir() { crate::list_folder(&file) } else { Ok(vec![file]) };
+                listing.map_or_else(|error| vec![Err(error)], |files| files.into_iter().map(Ok).collect())
+            };
+            files.into_iter().flat_map(found).collect()
         }));
+    }
+
+    fn take(&mut self, found: Found) {
+        match found {
+            Ok(file) => self.list.push(file),
+            Err(error) => self.unreadable.push(error),
+        }
     }
 
     /// Why nothing can start yet: too few files, or some are still being read.
@@ -542,7 +553,7 @@ impl Files {
         // in the order in which they were added
         while let Some(result) = self.coming.first().map(Receiver::try_recv) {
             match result {
-                Ok(files) => self.list.extend(files),
+                Ok(found) => found.into_iter().for_each(|one| self.take(one)),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {}
             }
@@ -554,6 +565,9 @@ impl Files {
                 ui.spinner();
             }
         });
+        for error in &self.unreadable {
+            ui.label(error);
+        }
         egui::Frame::group(ui.style()).inner_margin(step::XS).show(ui, |ui| {
             ui.set_width(ui.available_width());
             // in a low window the buttons below come into sight sooner
@@ -596,6 +610,7 @@ impl Files {
             self.edit_ui(ui);
             if ui.button(tr("Remove all")).clicked() {
                 self.list.clear();
+                self.unreadable.clear();
             }
         });
     }
@@ -1094,22 +1109,12 @@ pub struct Search {
     with_subfolders: bool,
     fresh: bool,
     found: Files,
-    /// why the folder cannot be read
-    unreadable: Option<String>,
     running: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<Found>)>,
 }
 
 impl Search {
     pub fn new(folder: PathBuf) -> Self {
-        Self {
-            folder,
-            text: String::new(),
-            with_subfolders: true,
-            fresh: true,
-            found: Files::default(),
-            unreadable: None,
-            running: None,
-        }
+        Self { folder, text: String::new(), with_subfolders: true, fresh: true, found: Files::default(), running: None }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -1120,7 +1125,6 @@ impl Search {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.found = Files::default();
-        self.unreadable = None;
         self.running = Some((stop.clone(), rx));
         let (folder, text, deep, ctx) =
             (self.folder.clone(), self.text.to_lowercase(), self.with_subfolders, ctx.clone());
@@ -1145,12 +1149,14 @@ impl Search {
         if let Some((_, rx)) = &self.running {
             loop {
                 match rx.try_recv() {
-                    Ok(Ok(path)) => self.found.list.push(path),
-                    Ok(Err(error)) => self.unreadable = Some(error),
+                    Ok(found) => self.found.take(found),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.running = None;
-                        self.found.empty_text = tr("Nothing found");
+                        // where nobody could look, nobody knows
+                        if self.found.unreadable.is_empty() {
+                            self.found.empty_text = tr("Nothing found");
+                        }
                         break;
                     }
                 }
@@ -1238,9 +1244,6 @@ impl Dialog for Search {
         ui.checkbox(&mut self.with_subfolders, tr("Also in the folders inside"));
         if go {
             self.start(&app.ctx.clone());
-        }
-        if let Some(error) = &self.unreadable {
-            ui.label(error);
         }
         self.found.show(ui, 220.0);
     }
@@ -2907,9 +2910,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_search_stops_the_one_before() {
-        let dir = tempfile::tempdir().unwrap();
-    #[test]
     fn a_file_that_cannot_be_joined_is_named() {
         let _language = crate::tests::LANGUAGE.lock();
         let dir = tempfile::tempdir().unwrap();
@@ -2927,6 +2927,9 @@ mod tests {
         assert_eq!(img::load(&at("all.tif"), 0, true).unwrap().pages, 4);
     }
 
+    #[test]
+    fn a_new_search_stops_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
         let mut search = Search::new(dir.path().to_path_buf());
         search.start(&egui::Context::default());
         let before = search.running.as_ref().unwrap().0.clone();

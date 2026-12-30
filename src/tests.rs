@@ -2269,6 +2269,30 @@ fn a_folder_that_is_added_is_read_in_the_background() {
     }
 }
 
+#[test]
+fn a_folder_that_is_added_and_cannot_be_read_is_named() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let (locked, folder) = (rig.file("locked"), rig.dir.path().to_path_buf());
+    std::fs::create_dir(&locked).unwrap();
+    if !lock_folder(&locked, true) {
+        return;
+    }
+    rig.app().open_dialog(dialogs::Join::default());
+    rig.h.run_steps(2);
+    rig.h.input_mut().dropped_files.extend([&locked, &folder].map(|path| Arc::new(Dropped(path.clone())) as _));
+    rig.wait_for_label("Files: 2");
+    lock_folder(&locked, false);
+    let error = format!("The folder cannot be read: {}: ", locked.display());
+    let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
+    assert_eq!(told(&rig), 1);
+    // the next thing that is added can be read
+    rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
+    rig.wait_for_label("Files: 4");
+    assert_eq!(told(&rig), 0);
+}
+
 /// One that is gone stands for all that cannot be read.
 #[test]
 fn a_folder_that_cannot_be_read_does_not_look_empty() {
@@ -2298,6 +2322,12 @@ fn a_folder_that_cannot_be_read_does_not_look_empty() {
         rig.h.step();
         assert!(begin.elapsed() < Duration::from_secs(20));
     }
+    // nobody has looked, so nobody can say that there is nothing
+    for _ in 0..50 {
+        rig.h.step();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(told(&rig) == 1 && rig.h.query_by_label("Nothing found").is_none());
 }
 
 #[test]
