@@ -630,24 +630,33 @@ impl Args {
             && self.extract.is_none()
             && self.multitif.is_none()
             && self.append.is_none();
-        // a mistake of the program at one file does not keep the others from their turn
-        let run = |(index, file): (usize, &PathBuf)| {
-            let header = || only_info.then(|| img::read_header(file, job.rotate)).flatten();
-            if let Ok(Some(header)) = caught(header) {
-                return Ok(Collected { infos: describe_picture(file, &header, 1), ..Default::default() });
-            }
+        // what the beginning of a file tells needs no memory, so all of them at once
+        let from_header = |file: &PathBuf| {
+            // a mistake of the program at one file does not keep the others from their turn
+            let header = caught(|| img::read_header(file, job.rotate)).ok().flatten()?;
+            Some(Collected { infos: describe_picture(file, &header, 1), ..Default::default() })
+        };
+        let known: Vec<_> = files.par_iter().map(|file| only_info.then(|| from_header(file)).flatten()).collect();
+        let unknown = files.iter().enumerate().zip(&known).filter(|(_, known)| known.is_none());
+        let (places, rest): (Vec<_>, Vec<_>) = unknown.map(|((place, file), _)| (place, file.clone())).unzip();
+        let run = |(&index, file): (&usize, &PathBuf)| {
             let told = |error: String| batch::with_name(file, &error);
             let doc = batch::load(file, self.page, job.rotate).and_then(|doc| self.pick_page(doc));
             let doc = doc.map_err(|error| (1, told(error)))?;
             caught(|| self.run_one(index, doc, job)).flatten().map_err(|error| (2, told(error)))
         };
-        // all at once, but what they have to say comes in the order of the files
-        let size = if only_info { files.len().max(1) } else { batch::group_size(files) };
-        for (group, some) in files.chunks(size).enumerate() {
-            let numbered = some.par_iter().enumerate().with_max_len(1);
-            let results: Vec<_> = numbered.map(|(place, file)| run((group * size + place, file))).collect();
-            results.into_iter().for_each(&mut take);
+        // the others as many at once as fit; what all of them have to say comes in the order of the files
+        let mut known = known.into_iter();
+        let size = batch::group_size(&rest);
+        for (places, files) in places.chunks(size).zip(rest.chunks(size)) {
+            let results: Vec<_> = places.par_iter().zip(files).with_max_len(1).map(run).collect();
+            for result in results {
+                // up to the gap that this one fills
+                known.by_ref().map_while(|known| known).for_each(|known| take(Ok(known)));
+                take(result);
+            }
         }
+        known.flatten().for_each(|known| take(Ok(known)));
         (code, all)
     }
 
@@ -1161,6 +1170,18 @@ mod tests {
         run([both.to_vec(), vec![opt("info", format!("{folder}/order.txt"))]].concat());
         let text = std::fs::read_to_string(at("order.txt")).unwrap();
         assert!(text.find("a.png").unwrap() < text.find("a.jpg").unwrap());
+        // also when some of them have to be read as a whole, as those with pages, and one cannot be read
+        std::fs::write(at("bad.png"), "bad").unwrap();
+        let names = ["m.tif", "a.png", "bad.png", "one/m.tif", "two/m.tif", "a.jpg", "same.bmp"];
+        let mixed = names.map(|name| at(name).display().to_string());
+        assert_eq!(
+            run([mixed.to_vec(), vec!["--silent".into(), opt("info", format!("{folder}/i.txt"))]].concat()),
+            Some(1)
+        );
+        let text = std::fs::read_to_string(at("i.txt")).unwrap();
+        let told: Vec<_> = text.lines().filter(|line| line.starts_with('[')).collect();
+        let expected = names.iter().filter(|name| **name != "bad.png").map(|name| format!("[{}]", at(name).display()));
+        assert_eq!(told, expected.collect::<Vec<_>>());
         // what is read from the beginning of a file is what reading all of it tells
         for file in ["a.png", "a.jpg", "same.bmp"] {
             let (header, doc) = (img::read_header(&at(file), true).unwrap(), page(file, 0));
