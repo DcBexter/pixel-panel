@@ -188,8 +188,7 @@ impl App {
             }
             Err(Some(error)) => self.error = Some((path.to_path_buf(), error)),
             Err(None) => {
-                let error = tf("This needs something that is not installed: {}", &[&NEEDED]);
-                self.error = Some((path.to_path_buf(), error));
+                self.error = Some((path.to_path_buf(), crate::scan::missing(NEEDED)));
                 self.extension = cfg!(windows).then_some(FEATURES);
                 self.unplayable = cfg!(windows);
             }
