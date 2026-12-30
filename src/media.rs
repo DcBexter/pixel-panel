@@ -839,7 +839,7 @@ mod mpv {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::time::Instant;
 
@@ -850,7 +850,7 @@ mod tests {
         assert!(!crate::img::is_picture(Path::new("a.mp4")));
     }
 
-    /// Only missing parts may end a test early. Past the capture of the tests, or a green one would hide it.
+    /// Only missing parts may end a test early.
     fn skipped(error: Option<String>) {
         use std::io::Write;
         assert_eq!(error, None);
@@ -865,6 +865,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // letters that mean something in an address
         let path = dir.path().join("50% ä #1.wav");
+        nothing_checked(&format!("{NEEDED} or libmpv"));
+    }
+
+    /// Past the capture of the tests, or a green one would hide it.
+    pub fn nothing_checked(missing: &str) {
+        use std::io::Write;
         std::fs::write(&path, crate::tests::silence()).unwrap();
         let player = match Player::open(&path, 0.0, 0) {
             Ok(player) => player,
