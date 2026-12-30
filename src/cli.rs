@@ -39,7 +39,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /noexif              without the camera information (EXIF), which often has the place (GPS)
 /tifc=0..3           0 not compressed, 1 LZW, 2 Deflate, 3 PackBits
 /info=list.txt       size and format of all files; without a name to the screen
-/extract=(folder,ending)   all pages or frames as single files
+/extract=(folder,ending)   all pages or frames as single files; replaces files that are there
 /multitif=(out.tif,files...)  /append=out.tif
 /panorama=(1|2,files...)   1 side by side, 2 below each other
 /capture=0..3        screen, screen with the pointer, window in front, choose an area
@@ -49,7 +49,7 @@ pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    
 /silent              no messages
 /cmdexit             never opens the window
 
-Ends with 0 when everything worked, 1 when an option is wrong or a file cannot be read,
+Ends with 0 when everything worked, 1 when an option is wrong or a file or folder cannot be read,
 2 when one cannot be changed or saved. In PowerShell this waits for the program and shows its
 messages: pixel-panel [...] | Out-Host";
 
