@@ -114,7 +114,8 @@ fn within(range: RangeInclusive<u64>, bytes: u64) -> u64 {
     bytes.clamp(*range.start(), *range.end())
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Also when a thread failed while it held the lock: what the locks here guard is whole at every moment.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

@@ -3,6 +3,9 @@ use crate::batch::{self, FileFacts, fill_pattern};
 use crate::img::{self, SaveOptions};
 use crate::lang::{mark, tf, tr};
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
+use crate::view::NO_FILE;
+use crate::worker::lock;
+use crate::{Frames, caught};
 use image::RgbaImage;
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -480,7 +483,10 @@ fn add_folder_or_list(args: &mut Args, value: &str) -> Result<(), String> {
         args.files.push(path.into());
         return Ok(());
     }
-    args.files.extend(read_file_list(path).map_err(|error| format!("{value}: {error}"))?);
+    let list = read_file_list(path).map_err(|error| {
+        if path.exists() { format!("{value}: {error}") } else { format!("{value}: {} ({error})", tr(NO_FILE)) }
+    });
+    args.files.extend(list?);
     args.listed = true;
     Ok(())
 }
@@ -567,13 +573,13 @@ impl Args {
     }
 
     /// Writes the collected pages into one file. An error means that the file to add to cannot be read.
-    fn write_pages(&self, collected: &crate::Frames) -> Result<i32, String> {
+    fn write_pages(&self, collected: &Frames) -> Result<i32, String> {
         let mut code = 0;
         for (to, append) in [(&self.multitif, false), (&self.append, true)] {
             let Some(to) = to else { continue };
             let mut pages = Vec::new();
             if append && to.exists() {
-                let read = img::load(to, 0, false).and_then(|doc| img::all_pages(&doc, false));
+                let read = batch::load(to, 0, false).and_then(|doc| img::all_pages(&doc, false));
                 pages = read.map_err(|error| format!("{}: {error}", to.display()))?;
             }
             // both files get them
@@ -602,12 +608,9 @@ impl Args {
             Err((worse, text)) => code = code.max(exit_code(self.silent, Err(text)) * worse),
         };
         if let Some(down) = self.panorama {
-            let joined = load_and_join(files, down, job.rotate);
-            take(
-                joined
-                    .and_then(|img| self.run_one(0, doc_without_file(img, "panorama"), job))
-                    .map_err(|error| (1, error)),
-            );
+            let joined = || load_and_join(files, down, job.rotate);
+            let result = caught(|| self.run_one(0, doc_without_file(joined()?, "panorama"), job));
+            take(result.flatten().map_err(|error| (1, error)));
             return (code, all);
         }
         let only_info = self.info.is_some()
@@ -617,13 +620,16 @@ impl Args {
             && self.extract.is_none()
             && self.multitif.is_none()
             && self.append.is_none();
+        // a mistake of the program at one file does not keep the others from their turn
         let run = |(index, file): (usize, &PathBuf)| {
-            if let Some(header) = only_info.then_some(file).and_then(|file| img::read_header(file, job.rotate)) {
+            let header = || only_info.then(|| img::read_header(file, job.rotate)).flatten();
+            if let Ok(Some(header)) = caught(header) {
                 return Ok(Collected { infos: describe_picture(file, &header, 1), ..Default::default() });
             }
             let told = |error: String| batch::with_name(file, &error);
-            let doc = img::load(file, self.page, job.rotate).and_then(|doc| self.pick_page(doc));
-            self.run_one(index, doc.map_err(|error| (1, told(error)))?, job).map_err(|error| (2, told(error)))
+            let doc = batch::load(file, self.page, job.rotate).and_then(|doc| self.pick_page(doc));
+            let doc = doc.map_err(|error| (1, told(error)))?;
+            caught(|| self.run_one(index, doc, job)).flatten().map_err(|error| (2, told(error)))
         };
         // all at once, but what they have to say comes in the order of the files
         let size = if only_info { files.len().max(1) } else { batch::group_size(files) };
@@ -724,7 +730,7 @@ impl Job {
         let (ids, own): (Vec<_>, Vec<_>) = (batch::same_files(to).collect(), batch::same_files(source).collect());
         // a.png must not become a.jpg when that one is still to be converted itself
         let is_source = ids.iter().any(|id| !own.contains(id) && self.sources.contains(id));
-        let mut written = self.written.lock().unwrap();
+        let mut written = lock(&self.written);
         // a.png and a.gif would both become a.jpg
         let is_written = ids.iter().any(|id| written.contains(id));
         written.extend(ids);
@@ -738,7 +744,7 @@ impl Job {
 /// What is collected from the pictures before it is written.
 #[derive(Default)]
 struct Collected {
-    pages: crate::Frames,
+    pages: Frames,
     infos: String,
     /// what is worth knowing although it worked
     notes: String,
@@ -780,7 +786,7 @@ pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<Rgba
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
         .map(|file| {
-            let mut doc = img::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?;
+            let mut doc = batch::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?;
             Ok(Arc::unwrap_or_clone(doc.frames.swap_remove(0).0))
         })
         .collect();
@@ -1042,6 +1048,19 @@ mod tests {
                 assert_eq!(img::load(&to, 0, true).unwrap().exif.is_some(), kept, "{name}.{ending}");
             }
         }
+    }
+
+    #[test]
+    fn a_mistake_of_the_program_ends_the_file_and_not_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.png");
+        img::save(&[(Arc::new(RgbaImage::new(9, 9)), 0)], &file, &SaveOptions::default(), None).unwrap();
+        let to = dir.path().join("b.png").display().to_string();
+        // a pixel has no tenth value
+        let ops = vec![Op::Swap([9; 3])];
+        let args = Args { files: vec![file], ops, convert: Some(to), silent: true, ..Default::default() };
+        assert_eq!(args.run(true), Some(2));
+        assert_eq!(Args { panorama: Some(true), ..args }.run(true), Some(1));
     }
 
     #[test]

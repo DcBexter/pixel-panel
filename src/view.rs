@@ -879,6 +879,10 @@ fn text_format(size: f32, color: Color32) -> egui::TextFormat {
 /// The words about a file that is not there.
 pub const NO_FILE: &str = mark("The file was not found. It may have been moved, renamed or deleted.");
 
+/// The words about a picture that cannot be read.
+pub const NO_PICTURE: &str =
+    mark("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
+
 /// What the window says about a file that cannot be shown.
 pub fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
     let (mut text, mut details) = (error, path.display().to_string());
@@ -889,8 +893,7 @@ pub fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
             return LayoutJob::single_section(details, text_format(15.0, color));
         }
         // what happened first; the words of the library about it stay small below
-        text =
-            crate::tr("The picture cannot be shown. The file may be damaged or in a format Pixel Panel cannot read.");
+        text = crate::tr(NO_PICTURE);
     }
     let mut job = LayoutJob::single_section(format!("{text}\n"), text_format(15.0, color));
     job.append(&details, 0.0, text_format(12.0, color));

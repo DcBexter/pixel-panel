@@ -2,6 +2,8 @@
 use crate::img::{self, Doc, SaveOptions};
 use crate::lang::{tf, tr};
 use crate::ops::{Colors, Effect, Op, Resize, Text};
+use crate::worker::lock;
+use crate::{caught, view};
 use jiff::ZonedDateTime;
 use jiff::fmt::strtime::{BrokenDownTime, Config, PosixCustom};
 use rayon::prelude::*;
@@ -309,7 +311,9 @@ pub fn pictures_at_once(free: u64, largest_pixels: u64, threads: usize) -> usize
 /// How many of these files to work on before the next ones follow: all, unless they are so large that as many as there
 /// are cores would not fit into the memory.
 pub fn group_size(files: &[PathBuf]) -> usize {
-    let pixels = |file: &PathBuf| img::size_in_file(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
+    // a file at which the program fails is told when its turn comes
+    let size = |file: &PathBuf| caught(|| img::size_in_file(file)).ok().flatten();
+    let pixels = |file: &PathBuf| size(file).map_or(0, |size| size.0 as u64 * size.1 as u64);
     let largest = files.par_iter().map(pixels).max().unwrap_or(0);
     let threads = rayon::current_num_threads();
     let at_once = crate::sys::free_memory().map_or(threads, |free| pictures_at_once(free, largest, threads));
@@ -335,6 +339,14 @@ fn same_file(path: &Path) -> PathBuf {
 /// The file under its name and, where a link leads to another one, that one too: writing to the link changes both.
 pub fn same_files(path: &Path) -> impl Iterator<Item = PathBuf> {
     std::iter::once(same_file(path)).chain(std::fs::canonicalize(path).ok().map(|real| same_file(&real)))
+}
+
+/// Reads a picture. What goes wrong is told in the words of the window, with those of the library behind them.
+pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
+    caught(|| img::load(path, page, rotate))?.map_err(|error| {
+        let words = if path.exists() { view::NO_PICTURE } else { view::NO_FILE };
+        format!("{} ({error})", tr(words))
+    })
 }
 
 /// The error with the file it is about, which some name themselves.
@@ -407,7 +419,7 @@ impl Batch {
                     format!("{} {}", tr("Error:"), with_name(file, &error))
                 }
             };
-            progress.report.lock().unwrap().push(line);
+            lock(&progress.report).push(line);
             progress.done.fetch_add(1, Relaxed);
         };
         if self.mode == Mode::Rename {
@@ -417,7 +429,8 @@ impl Batch {
         for (group, some) in files.chunks(size).enumerate() {
             some.par_iter().enumerate().with_max_len(1).for_each(|(place, file)| {
                 if !progress.stop.load(Relaxed) {
-                    tell(file, self.convert_file(file, group * size + place, &run));
+                    // a mistake of the program at one file does not keep the others from their turn
+                    tell(file, caught(|| self.convert_file(file, group * size + place, &run)).flatten());
                 }
             });
         }
@@ -470,7 +483,7 @@ impl Batch {
         // one after the other, or numbers could be given out in the wrong order
         let one = |(index, file): (usize, &PathBuf)| {
             progress.done.store(index, Relaxed);
-            (!progress.stop.load(Relaxed)).then(|| new_name(index, file))
+            (!progress.stop.load(Relaxed)).then(|| caught(|| new_name(index, file)).flatten())
         };
         files.iter().enumerate().map(one).collect()
     }
@@ -478,7 +491,7 @@ impl Batch {
     /// The name itself, or with a number behind it when a file or another picture of this run has it.
     fn free_name(&self, file: &Path, plain: PathBuf, run: &Run) -> PathBuf {
         let own: Vec<_> = same_files(file).collect();
-        let mut taken = run.used_names.lock().unwrap();
+        let mut taken = lock(&run.used_names);
         let mut is_free = |to: &PathBuf| {
             let (exists, ids): (_, Vec<_>) = (name_exists(to), same_files(to).collect());
             let free = if self.mode == Mode::Rename {
@@ -500,7 +513,7 @@ impl Batch {
 
     /// Returns where the picture is now, and what is missing in it.
     fn convert_file(&self, file: &Path, index: usize, run: &Run) -> Result<String, String> {
-        let mut picture = img::load(file, 0, run.rotate)?;
+        let mut picture = load(file, 0, run.rotate)?;
         apply_ops(&mut picture.frames, &run.ops)?;
         let size = picture.frames[0].0.dimensions();
         let to = self.free_name(file, self.target(file, Some(&picture), size, index, run.count), run);
@@ -536,7 +549,7 @@ fn size_and_bpp(file: &Path, rotate: bool) -> Result<((u32, u32), u32), String> 
     if let Some(header) = img::read_header(file, rotate) {
         return Ok((header.size, header.bpp));
     }
-    let picture = img::load(file, 0, rotate)?;
+    let picture = load(file, 0, rotate)?;
     Ok((picture.frames[0].0.dimensions(), picture.bpp))
 }
 
@@ -683,6 +696,37 @@ mod tests {
         batch.pattern = "../same".into();
         batch.run(&files, true, &progress);
         assert!(dir.path().join("out/deep/_/same (5).jpg").exists());
+    }
+
+    #[test]
+    #[cfg_attr(not(debug_assertions), ignore = "too large a number is a mistake only where it is checked")]
+    fn a_mistake_of_the_program_at_one_file_leaves_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = pictures(dir.path(), 2);
+        for mode in [Mode::ConvertRename, Mode::Rename] {
+            // there is no number for the second file
+            let batch = Batch { mode, pattern: format!("{mode:?} #"), first_number: i64::MAX, ..Default::default() };
+            let progress = Progress::default();
+            batch.run(&files, true, &progress);
+            assert_eq!((progress.done.load(Relaxed), progress.failed.load(Relaxed)), (2, 1), "{mode:?}");
+            let report = progress.report.lock().unwrap().join("\n");
+            assert!(report.contains(&format!("{}: ", files[1].display())) && report.contains("overflow"), "{report}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_told_in_plain_words_with_the_details_behind() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let [damaged, gone] = ["damaged.png", "gone.png"].map(|name| dir.path().join(name));
+        std::fs::write(&damaged, "damaged").unwrap();
+        for (file, words) in [(&damaged, view::NO_PICTURE), (&gone, view::NO_FILE)] {
+            let details = img::load(file, 0, true).err().unwrap();
+            let progress = Progress::default();
+            Batch::default().run(std::slice::from_ref(file), true, &progress);
+            let line = format!("Error: {}: {words} ({details})", file.display());
+            assert_eq!(*progress.report.lock().unwrap(), [line]);
+        }
     }
 
     #[test]
