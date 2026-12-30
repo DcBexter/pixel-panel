@@ -1212,6 +1212,31 @@ fn a_list_of_its_own_is_sorted_in_the_background() {
     assert!(rig.app().files.is_empty());
 }
 
+/// Loading and drawing wait for the threads of rayon. Sorting opens every file and must not keep them: it gets ready even
+/// when it can have none.
+#[test]
+fn pictures_load_while_a_list_is_sorted_by_date_taken() {
+    let gate = Arc::new(std::sync::Mutex::new(()));
+    let closed = gate.lock().unwrap();
+    let (tx, rx) = channel();
+    let at_gate = gate.clone();
+    rayon::spawn_broadcast(move |_| {
+        let _ = tx.send(());
+        drop(at_gate.lock());
+    });
+    // other tests may still have some of them
+    let most = Duration::from_secs(20);
+    assert!((0..rayon::current_num_threads()).all(|_| rx.recv_timeout(most).is_ok()));
+    let mut files: Vec<_> = (0..500).map(|number| PathBuf::from(format!("{number}.jpg"))).collect();
+    let sorted = in_back(&egui::Context::default(), move || {
+        sort(&mut files, Sort::Taken, true);
+        files.len()
+    });
+    let count = sorted.recv_timeout(most);
+    drop(closed);
+    assert_eq!(count, Ok(500));
+}
+
 #[test]
 fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

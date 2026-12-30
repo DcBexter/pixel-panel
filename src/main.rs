@@ -424,6 +424,19 @@ fn list_viewable(dir: &Path, key: Sort, down: bool) -> Listing {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
 }
 
+/// Long work split for several threads gets some of its own here: loading and drawing wait for those of rayon, and this
+/// would keep them.
+fn beside_the_window<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    static THREADS: std::sync::LazyLock<Option<rayon::ThreadPool>> = std::sync::LazyLock::new(|| {
+        let count = (rayon::current_num_threads() / 4).max(1);
+        rayon::ThreadPoolBuilder::new().num_threads(count).build().ok()
+    });
+    match &*THREADS {
+        Some(threads) => threads.install(work),
+        None => work(),
+    }
+}
+
 /// Does what may take long on a thread, and wakes the window when the answer is there.
 pub fn in_back<T: Send + 'static>(ctx: &egui::Context, work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
     let ((tx, rx), ctx) = (channel(), ctx.clone());
@@ -498,7 +511,7 @@ fn sort_with(list: &mut [PathBuf], key: Sort, down: bool, mut meta: impl FnMut(&
         Sort::Date => list.sort_by_cached_key(|path| meta(path).and_then(|metadata| metadata.modified().ok())),
         Sort::Size => list.sort_by_cached_key(|path| meta(path).map(|metadata| metadata.len())),
         // each file has to be opened
-        Sort::Taken => list.par_sort_by_cached_key(|path| img::date_taken(path)),
+        Sort::Taken => beside_the_window(|| list.par_sort_by_cached_key(|path| img::date_taken(path))),
         Sort::Ending => list.sort_by_cached_key(|path| (img::ending(path), name(path))),
     }
     if down {
