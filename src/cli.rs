@@ -1,7 +1,7 @@
 //! The command line: `/convert=…` or `--convert=…`. What needs no window is done here.
 use crate::batch::{self, FileFacts, fill_pattern};
 use crate::img::{self, SaveOptions};
-use crate::lang::{tf, tr};
+use crate::lang::{mark, tf, tr};
 use crate::ops::{Colors, Effect, Filter, Op, Resize, Side};
 use image::RgbaImage;
 use rayon::prelude::*;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 pub const HELP: &str = "Pixel Panel: pixel-panel [files or folder] [options]    (/option or --option)
 
-/help or -h  /version
+/help or -h  /version or -V
 /fs  /thumbs  /title=text  /pos=(x,y,w,h)     how the window opens
 /slideshow=folder or list.txt  /closeslideshow
 /filelist=list.txt  /file=name  /page=N
@@ -85,7 +85,6 @@ pub struct Args {
     pub version: bool,
     pub register: Option<bool>,
     pub defaults: bool,
-    pub updated: bool,
     pub screenshot: Option<PathBuf>,
     /// for pictures of a state of the window
     pub show_command: Option<String>,
@@ -106,6 +105,11 @@ fn whole(text: &str, range: &RangeInclusive<i32>) -> Option<i32> {
         .then_some(number as i32)
 }
 
+/// The words for a number that `whole` takes.
+fn whole_from(range: &RangeInclusive<i32>) -> String {
+    tf("a whole number from {} to {}", &[range.start(), range.end()])
+}
+
 /// An option as it was given, and what stands behind its `=`.
 struct Value<'a> {
     option: &'a str,
@@ -114,7 +118,7 @@ struct Value<'a> {
 
 impl Value<'_> {
     fn bad(&self, expected: impl Display) -> String {
-        format!("{}: this needs {expected}", self.option)
+        format!("{}: {}", self.option, tf("Expected: {}", &[&expected]))
     }
 
     fn text(&self, expected: &str) -> Result<&str, String> {
@@ -124,12 +128,12 @@ impl Value<'_> {
     fn number(&self, range: RangeInclusive<f32>) -> Result<f32, String> {
         // Rust also reads "nan" and "inf" as numbers
         let number = self.text.as_deref().and_then(|text| text.parse().ok()).filter(|number| range.contains(number));
-        number.ok_or_else(|| self.bad(format!("a number from {} to {}", range.start(), range.end())))
+        number.ok_or_else(|| self.bad(tf("a number from {} to {}", &[range.start(), range.end()])))
     }
 
     fn whole(&self, range: RangeInclusive<i32>) -> Result<i32, String> {
         let number = self.text.as_deref().and_then(|text| whole(text, &range));
-        number.ok_or_else(|| self.bad(format!("a whole number from {} to {}", range.start(), range.end())))
+        number.ok_or_else(|| self.bad(whole_from(&range)))
     }
 
     /// Exactly as many whole numbers as there are places.
@@ -159,14 +163,8 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
                 continue;
             }
         };
-        if arg == "-h" {
-            parsed.help = true;
-            continue;
-        }
-        // on Linux a slash begins a path
-        let opt = arg.strip_prefix("--").or_else(|| arg.strip_prefix('/').filter(|_| cfg!(windows) || !is_path(&arg)));
-        let Some(opt) = opt else {
-            parsed.files.extend(expand_wildcards(Path::new(&arg)));
+        let Some(opt) = option_text(&arg) else {
+            parsed.files.extend(named_files(&arg)?);
             continue;
         };
         let (name, text) = opt.split_once('=').map_or((opt, None), |(name, text)| (name, Some(text)));
@@ -174,25 +172,25 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
         match name.to_lowercase().as_str() {
             "fs" | "one_fs" => parsed.fullscreen = true,
             "thumbs" => parsed.thumbs = true,
-            "title" => parsed.title = Some(value.text("a text")?.into()),
+            "title" => parsed.title = Some(value.text(tr("a text"))?.into()),
             "pos" => parsed.window_rect = Some(window_rect(&value)?),
             "slideshow" => {
                 parsed.slideshow = true;
-                add_folder_or_list(&mut parsed, value.text("a folder or a list")?)?;
+                add_folder_or_list(&mut parsed, value.text(tr("a folder or a list"))?)?;
             }
-            "filelist" => add_folder_or_list(&mut parsed, value.text("a list")?)?,
-            "file" => parsed.files.push(value.text("a file")?.into()),
+            "filelist" => add_folder_or_list(&mut parsed, value.text(tr("a folder or a list"))?)?,
+            "file" => parsed.files.push(value.text(tr("a file"))?.into()),
             "closeslideshow" => parsed.close_after = true,
             "page" => (parsed.page, parsed.one_page) = (value.whole(1..=i32::MAX)? as usize - 1, true),
-            "convert" => parsed.convert = Some(value.text("a file name such as *.png")?.into()),
+            "convert" => parsed.convert = Some(value.text(tr("a file name such as *.png"))?.into()),
             "info" => parsed.info = Some(value.text.unwrap_or_default()),
             "extract" => parsed.extract = Some(extract_option(&value)?),
             "multitif" => {
-                let to = first_and_files(&mut parsed.files, value.text(PAGES)?);
+                let to = first_and_files(&mut parsed.files, value.text(tr(PAGES))?);
                 parsed.multitif = Some(file_for_pages(&value, &to)?);
             }
             "panorama" => parsed.panorama = panorama_option(&mut parsed.files, &value)?,
-            "append" => parsed.append = Some(file_for_pages(&value, value.text(PAGES)?)?),
+            "append" => parsed.append = Some(file_for_pages(&value, value.text(tr(PAGES))?)?),
             "aspectratio" => aspect = true,
             "resample" => nearest = false,
             "noresample" => nearest = true,
@@ -213,16 +211,16 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             "wall" => parsed.wallpaper = Some(value.whole(0..=4)? as u8),
             "silent" => parsed.silent = true,
             "cmdexit" | "killmesoftly" => parsed.exit = true,
-            "one" => {}
+            // the program starts itself with the second one after an update
+            "one" | "updated" => {}
             "?" | "help" => parsed.help = true,
             "version" => parsed.version = true,
             "register" => parsed.register = Some(true),
             "unregister" => parsed.register = Some(false),
             "defaults" => parsed.defaults = true,
-            "updated" => parsed.updated = true,
             "screenshot" => {
                 let file = value.text.clone().map(OsString::from).or_else(|| args.next());
-                parsed.screenshot = Some(file.ok_or_else(|| value.bad("a file"))?.into());
+                parsed.screenshot = Some(file.ok_or_else(|| value.bad(tr("a file")))?.into());
             }
             "show" => parsed.show_command = value.text,
             name if add_change(&mut parsed.ops, name, &value)? => {}
@@ -230,7 +228,7 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
             _ if is_root_file(&arg) => {
                 parsed.files.extend(expand_wildcards(Path::new(&arg)));
             }
-            _ => return Err(format!("{arg}: this option is not known")),
+            _ => return Err(unknown_option(&arg)),
         }
     }
     if colors != Colors::NONE {
@@ -240,20 +238,43 @@ pub fn parse(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Args
     Ok(parsed)
 }
 
+/// What stands behind the signs of an option. None: the argument is a file.
+fn option_text(arg: &str) -> Option<&str> {
+    match arg {
+        "-h" => Some("help"),
+        "-V" => Some("version"),
+        // on Linux a slash begins a path
+        _ => arg.strip_prefix("--").or_else(|| arg.strip_prefix('/').filter(|_| cfg!(windows) || !is_path(arg))),
+    }
+}
+
+/// The files an argument stands for. When it begins with `-` and none is there, it was meant as an option.
+fn named_files(arg: &str) -> Result<Vec<PathBuf>, String> {
+    let files = expand_wildcards(Path::new(arg));
+    if arg.starts_with('-') && !files.iter().any(|file| file.exists()) {
+        return Err(unknown_option(arg));
+    }
+    Ok(files)
+}
+
+fn unknown_option(arg: &str) -> String {
+    format!("{arg}: {}", tr("This option is not known."))
+}
+
 /// A file name that is no proper text. An option cannot be like that, so one that looks like an option is an error.
 fn non_text_file(name: OsString) -> Result<OsString, String> {
     let text = name.to_string_lossy().into_owned();
     if text.starts_with("--") || cfg!(windows) && text.starts_with('/') {
-        return Err(format!("{text}: this is no text"));
+        return Err(format!("{text}: {}", tr("This is not valid text.")));
     }
     Ok(name)
 }
 
 /// The window position and size: x, y, width and height, the size at least 1.
 fn window_rect(value: &Value) -> Result<[f32; 4], String> {
-    let rect: [i32; 4] = value.numbers("(x,y,width,height)", FAR)?;
+    let rect: [i32; 4] = value.numbers("(x,y,w,h)", FAR)?;
     if rect[2] < 1 || rect[3] < 1 {
-        return Err(value.bad("a width and a height"));
+        return Err(value.bad("(x,y,w,h), w > 0, h > 0"));
     }
     Ok(rect.map(|number| number as f32))
 }
@@ -270,7 +291,7 @@ fn extract_option(value: &Value) -> Result<(PathBuf, String), String> {
 
 /// The arrangement of the pictures: "1" beside each other, "2" one below the other. The list comes first.
 fn panorama_option(files: &mut Vec<PathBuf>, value: &Value) -> Result<Option<bool>, String> {
-    let expected = "(1,files) or (2,files)";
+    let expected = "(1|2,files...)";
     match first_and_files(files, value.text(expected)?).as_str() {
         "1" => Ok(Some(false)),
         "2" => Ok(Some(true)),
@@ -294,11 +315,11 @@ fn is_root_file(arg: &str) -> bool {
     Path::new(arg).exists() || cfg!(not(windows)) && arg.starts_with('/')
 }
 
-const PAGES: &str = "a file for several pages: .tif or .gif";
+const PAGES: &str = mark("a file for several pages: .tif or .gif");
 
 /// The file that gets many pictures. In another format only the first would be left.
 fn file_for_pages(value: &Value, file: &str) -> Result<PathBuf, String> {
-    Some(PathBuf::from(file)).filter(|path| img::can_hold_several(path)).ok_or_else(|| value.bad(PAGES))
+    Some(PathBuf::from(file)).filter(|path| img::can_hold_several(path)).ok_or_else(|| value.bad(tr(PAGES)))
 }
 
 /// Adds a change to the pictures. False: no option for one has this name.
@@ -310,7 +331,7 @@ fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, Stri
         "resize_long" => side(Side::Long)?,
         "resize_short" => side(Side::Short)?,
         "crop" => {
-            let expected = "(x,y,width,height) and perhaps a corner from 0 to 4";
+            let expected = "(x,y,w,h) / (x,y,w,h,0..4)";
             let with_corner = || value.numbers::<4>(expected, FAR).map(|[x, y, w, h]| [x, y, w, h, 0]);
             let [x, y, width, height, corner] = with_corner().or_else(|_| value.numbers(expected, FAR))?;
             if width < 1 || height < 1 || !(0..=4).contains(&corner) {
@@ -322,9 +343,10 @@ fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, Stri
         "autocrop" => Op::Trim(8),
         "rotate_r" => Op::Right,
         "rotate_l" => Op::Left,
-        "rotate" => {
-            Op::Turn { degrees: value.number(f32::MIN..=f32::MAX).map_err(|_| value.bad("degrees"))?, back: [255; 4] }
-        }
+        "rotate" => Op::Turn {
+            degrees: value.number(f32::MIN..=f32::MAX).map_err(|_| value.bad(tr("a number of degrees")))?,
+            back: [255; 4],
+        },
         "hflip" => Op::FlipH,
         "vflip" => Op::FlipV,
         "gray" => Op::Gray,
@@ -337,7 +359,7 @@ fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, Stri
             bits @ (1 | 4 | 8) => Op::Depth { colors: 1 << bits, dither: true, gray: false },
             // what pictures have anyway
             24 | 32 => return Ok(true),
-            _ => return Err(value.bad("1, 4 or 8")),
+            _ => return Err(value.bad("1|4|8")),
         },
         _ => return Ok(false),
     });
@@ -346,12 +368,12 @@ fn add_change(ops: &mut Vec<Op>, name: &str, value: &Value) -> Result<bool, Stri
 
 /// Name and strength, such as "Emboss,60".
 fn effect(value: &Value) -> Result<Op, String> {
-    let text = value.text("a name and a strength")?;
+    let text = value.text("Name,N")?;
     let (name, strength) = text.split_once(',').map_or((text, None), |(name, rest)| (name, Some(rest)));
     // the window has red eyes in another place
     let mut known = crate::ops::EFFECTS.iter().map(|effect| effect.0).chain([Effect::RedEye]);
     let found = known.find(|effect| format!("{effect:?}").eq_ignore_ascii_case(name.trim()));
-    let effect = found.ok_or_else(|| value.bad("the name of an effect, see --help"))?;
+    let effect = found.ok_or_else(|| value.bad(tr("the name of an effect, see --help")))?;
     // what each of them makes a difference of; the window offers only the usual part of it
     let range = match effect {
         Effect::Sharpen | Effect::Blur => 1..=99,
@@ -361,12 +383,13 @@ fn effect(value: &Value) -> Result<Op, String> {
         Effect::Emboss | Effect::RedEye => -LONGEST..=LONGEST,
         Effect::Explosion | Effect::Button3d | Effect::RainDrops => 1..=LONGEST,
         Effect::Pixelize => 2..=LONGEST,
-        Effect::Sepia if strength.is_some() => return Err(format!("{}: this effect has no strength", value.option)),
+        Effect::Sepia if strength.is_some() => {
+            return Err(format!("{}: {}", value.option, tr("This effect has no strength.")));
+        }
         Effect::Sepia => 1..=1,
     };
     let strength = match strength {
-        Some(text) => whole(text.trim(), &range)
-            .ok_or_else(|| value.bad(format!("a strength from {} to {}", range.start(), range.end())))?,
+        Some(text) => whole(text.trim(), &range).ok_or_else(|| value.bad(whole_from(&range)))?,
         None => 20.clamp(*range.start(), *range.end()),
     };
     Ok(Op::Effect(effect, strength))
@@ -374,7 +397,7 @@ fn effect(value: &Value) -> Result<Op, String> {
 
 /// "(800,600)" or "(50p,50p)"
 fn resize_to(value: &Value) -> Result<Op, String> {
-    let expected = "(width,height) up to 60000 pixels, or percent such as (50p,50p)";
+    let expected = tr("(w,h) up to 60000 pixels, or percent such as (50p,50p)");
     let parts = split_list(value.text(expected)?);
     let percent = parts.iter().any(|part| part.ends_with('p'));
     let number = |part: &&str| {
@@ -534,7 +557,7 @@ impl Args {
             Some("") => print(&found.infos),
             Some(path) => {
                 let written = std::fs::write(path, found.infos).map_err(|error| format!("{path}: {error}"));
-                code = code.max(exit_code(self.silent, written));
+                code = code.max(exit_code(self.silent, written) * 2);
             }
             None => {}
         }
@@ -887,6 +910,38 @@ mod tests {
     }
 
     #[test]
+    fn what_begins_with_a_minus_is_a_file_only_when_it_is_there() {
+        for arg in ["-x", "-", "-gone.png", "-gone*.png"] {
+            let error = parse([arg]).err();
+            assert!(error.as_ref().is_some_and(|text| text.starts_with(&format!("{arg}: "))), "{arg} {error:?}");
+        }
+        assert!(p(&["-V"]).version && p(&["--updated"]) == Args::default());
+        // a name without a folder is looked for where the program was started
+        let file = tempfile::Builder::new().prefix("-").suffix(".png").tempfile_in(".").unwrap();
+        let name = file.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(p(&[name]).files, [Path::new(name)]);
+        assert_eq!(p(&["gone.png"]).files, [Path::new("gone.png")]);
+        #[cfg(not(windows))]
+        assert_eq!(p(&["/home/me/-x.png"]).files, [Path::new("/home/me/-x.png")]);
+    }
+
+    #[test]
+    fn errors_are_told_in_the_language_of_the_person() {
+        let _language = crate::tests::LANGUAGE.lock();
+        crate::lang::set_language("de");
+        let told = [
+            ("--jpgq=200", "--jpgq=200: Erwartet wird: eine ganze Zahl von 1 bis 100"),
+            ("--gamma=9", "--gamma=9: Erwartet wird: eine Zahl von 0.01 bis 6.99"),
+            ("--effect=Edges,9", "--effect=Edges,9: Erwartet wird: eine ganze Zahl von 0 bis 5"),
+            ("--append=a.jpg", "--append=a.jpg: Erwartet wird: eine Datei für mehrere Seiten: .tif oder .gif"),
+            ("--quatsch", "--quatsch: Diese Option gibt es nicht."),
+        ]
+        .map(|(arg, wanted)| (parse([arg]).unwrap_err(), wanted));
+        crate::lang::set_language("en");
+        assert!(told.iter().all(|(error, wanted)| error == wanted), "{told:?}");
+    }
+
+    #[test]
     fn the_help_fits_into_its_window() {
         let long: Vec<_> = HELP.lines().filter(|line| line.chars().count() > 97).collect();
         assert!(long.is_empty(), "{long:#?}");
@@ -1005,6 +1060,11 @@ mod tests {
         assert_eq!(image::image_dimensions(at("p.png")).unwrap(), (70, 20));
         assert_eq!(run(vec!["gone.png".into(), "--silent".into(), opt("info", format!("{folder}/i.txt"))]), Some(1));
         assert_eq!(run(vec!["a.png".into()]), None);
+        // a list that cannot be written is something that cannot be saved
+        assert_eq!(
+            run(vec![at("a.png").display().to_string(), "--silent".into(), opt("info", folder.clone())]),
+            Some(2)
+        );
         // a.png would replace a.jpg before that one is read
         img::save(&[(Arc::new(RgbaImage::new(50, 20)), 0)], &at("a.jpg"), &SaveOptions::default(), None).unwrap();
         let both = ["a.png", "a.jpg"].map(|name| at(name).display().to_string());
