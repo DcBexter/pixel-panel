@@ -883,6 +883,45 @@ fn a_page_saved_as_a_picture_has_no_other_pages() {
     assert_eq!(rig.app().page_and_count(), (0, 1));
 }
 
+/// Not all pages are in the memory while the file they come from is written again.
+#[test]
+fn a_file_with_pages_is_saved_over_itself_a_few_at_a_time() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    // more than there are cores, so that they come in several parts
+    let count = rayon::current_num_threads() as u32 * 2 + 3;
+    let color = |page: u32| image::Rgba([page as u8, 200, 9, 255]);
+    let frames: Frames =
+        (0..count).map(|page| (Arc::new(RgbaImage::from_pixel(20 + page, 30, color(page))), 0)).collect();
+    std::fs::create_dir(rig.file("scans")).unwrap();
+    let path = rig.file("scans/many.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    rig.app().set_page(count as usize - 2);
+    rig.wait(|app| !app.loading());
+    rig.key(NONE, Key::R);
+    rig.key(CTRL, Key::S);
+    assert!(rig.app().message.is_none() && !rig.app().dirty);
+    for page in 0..count {
+        let img = img::load(&path, page as usize, false).unwrap().frames[0].0.clone();
+        let size = if page == count - 2 { (30, 20 + page) } else { (20 + page, 30) };
+        assert_eq!((img.dimensions(), *img.get_pixel(5, 5)), (size, color(page)), "page {page}");
+    }
+
+    // nothing is lost when a page cannot be read; this one would never fit into the memory
+    let (_, data) = img::tests::pages_with(&rig.file("scans"), &[0x101, 0x116], 4_000_000_000);
+    let path = rig.file("scans/pages.tif");
+    rig.app().open(&path);
+    rig.wait(|app| app.path() == Some(&path) && app.has_pages());
+    rig.key(NONE, Key::R);
+    rig.key(CTRL, Key::S);
+    let told = rig.app().message.take().unwrap().1;
+    assert!(told.starts_with(img::TOO_LARGE), "{told}");
+    assert!(rig.app().dirty && std::fs::read(&path).unwrap() == data);
+    assert_eq!(std::fs::read_dir(rig.file("scans")).unwrap().count(), 2);
+}
+
 #[test]
 fn another_page_does_not_lose_changes() {
     use egui_kittest::kittest::Queryable;

@@ -1177,10 +1177,8 @@ impl App {
             let result = if let Err(error) = doc.check_whole(&path) {
                 Err(error)
             } else if doc.pages > 1 && img::is_tiff(&path) {
-                img::all_pages(&doc, false).and_then(|mut all| {
-                    all[doc.page] = frames[0].clone();
-                    img::save(&all, &path, &options, None)
-                })
+                let page = |index, img, millis| Ok(if index == doc.page { frames[0].clone() } else { (img, millis) });
+                img::save_pages(&doc, false, &path, &options, true, page)
             } else {
                 img::save(&frames, &path, &options, doc.exif.as_deref())
             };

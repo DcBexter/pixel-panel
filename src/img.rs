@@ -1398,7 +1398,7 @@ pub fn date_taken(path: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use moxcms::ColorProfile;
 
@@ -1720,7 +1720,7 @@ mod tests {
     }
 
     /// A TIFF file with three pages. These entries of the second one get this value.
-    fn pages_with(dir: &Path, tags: &[u64], value: u32) -> (Doc, Vec<u8>) {
+    pub fn pages_with(dir: &Path, tags: &[u64], value: u32) -> (Doc, Vec<u8>) {
         let pages: Vec<_> = (20..23).map(|width| (Arc::new(sample(width, 15)), 0)).collect();
         let mut data = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
         let second = tiff_page_offsets(&data)[1];
