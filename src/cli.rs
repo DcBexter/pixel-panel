@@ -443,9 +443,9 @@ fn expand_wildcards(path: &Path) -> Vec<PathBuf> {
         return vec![path.to_path_buf()];
     }
     let dir = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+    // a folder that cannot be read is told where the files are read
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![dir.to_path_buf()] };
+    let mut files: Vec<PathBuf> = entries
         .flatten()
         .map(|entry| entry.path())
         .filter(|file| {
@@ -544,19 +544,17 @@ impl Args {
         if !self.needs_no_window() {
             return None;
         }
-        let files: Vec<PathBuf> = self
-            .files
-            .iter()
-            .flat_map(|file| if file.is_dir() { crate::list_folder(file) } else { vec![file.clone()] })
-            .collect();
+        let (files, folder_code) = self.all_files();
         if files.is_empty() && !self.exit {
-            return Some(exit_code(self.silent, Err(tr("No picture was found.").into())));
+            let found = if folder_code == 0 { Err(tr("No picture was found.").into()) } else { Ok(()) };
+            return Some(folder_code.max(exit_code(self.silent, found)));
         }
         // where nothing is written, nothing can be overwritten: that saves opening each file for it
         let writes = self.convert.is_some() || self.extract.is_some();
         let sources = files.par_iter().filter(|_| writes).flat_map_iter(|file| batch::same_files(file)).collect();
         let job = Job { rotate, sources, count: files.len(), written: Mutex::default() };
-        let (mut code, found) = self.run_all(&files, &job);
+        let (files_code, found) = self.run_all(&files, &job);
+        let mut code = folder_code.max(files_code);
         match self.write_pages(&found.pages) {
             Ok(pages_code) => code = code.max(pages_code),
             Err(error) => return Some(exit_code(self.silent, Err(error))),
@@ -570,6 +568,19 @@ impl Args {
             None => {}
         }
         Some(code)
+    }
+
+    /// The files given and those of the folders given, and the exit code: 1 when a folder cannot be read.
+    fn all_files(&self) -> (Vec<PathBuf>, i32) {
+        let (mut files, mut code) = (Vec::new(), 0);
+        for file in &self.files {
+            let found = if file.is_dir() { crate::list_folder(file) } else { Ok(vec![file.clone()]) };
+            match found {
+                Ok(mut found) => files.append(&mut found),
+                Err(error) => code = exit_code(self.silent, Err(error)),
+            }
+        }
+        (files, code)
     }
 
     /// Writes the collected pages into one file. An error means that the file to add to cannot be read.
@@ -1048,6 +1059,33 @@ mod tests {
                 assert_eq!(img::load(&to, 0, true).unwrap().exif.is_some(), kept, "{name}.{ending}");
             }
         }
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        for name in ["open", "locked"] {
+            std::fs::create_dir(at(name)).unwrap();
+            RgbaImage::new(9, 9).save(at(name).join("a.png")).unwrap();
+        }
+        if !crate::tests::lock_folder(&at("locked"), true) {
+            return;
+        }
+        let list = at("list.txt");
+        let info = format!("--info={}", list.display());
+        let run = |files: &[PathBuf]| {
+            let files = files.iter().map(|file| file.display().to_string());
+            parse(files.chain([info.clone(), "--silent".into()])).unwrap().run(true)
+        };
+        // what can be read is still worked on
+        let both = run(&[at("locked"), at("open")]);
+        let found = std::fs::read_to_string(&list).unwrap_or_default();
+        let _ = std::fs::remove_file(&list);
+        let alone = [run(&[at("locked")]), run(&[at("locked/*.png")])];
+        crate::tests::lock_folder(&at("locked"), false);
+        assert_eq!((both, alone), (Some(1), [Some(1); 2]));
+        assert!(found.contains("Size = 9 x 9") && !list.exists(), "{found}");
     }
 
     #[test]

@@ -486,7 +486,7 @@ impl Files {
         self.coming.push(crate::in_back(ctx, move || {
             files
                 .into_iter()
-                .flat_map(|file| if file.is_dir() { crate::list_folder(&file) } else { vec![file] })
+                .flat_map(|file| if file.is_dir() { crate::list_folder(&file).unwrap_or_default() } else { vec![file] })
                 .collect()
         }));
     }
@@ -1041,18 +1041,31 @@ impl Dialog for Join {
     }
 }
 
+/// A file the search has found, or why the folder cannot be read.
+type Found = Result<PathBuf, String>;
+
 pub struct Search {
     folder: PathBuf,
     text: String,
     with_subfolders: bool,
     fresh: bool,
     found: Files,
-    running: Option<(Arc<std::sync::atomic::AtomicBool>, std::sync::mpsc::Receiver<PathBuf>)>,
+    /// why the folder cannot be read
+    unreadable: Option<String>,
+    running: Option<(Arc<std::sync::atomic::AtomicBool>, Receiver<Found>)>,
 }
 
 impl Search {
     pub fn new(folder: PathBuf) -> Self {
-        Self { folder, text: String::new(), with_subfolders: true, fresh: true, found: Files::default(), running: None }
+        Self {
+            folder,
+            text: String::new(),
+            with_subfolders: true,
+            fresh: true,
+            found: Files::default(),
+            unreadable: None,
+            running: None,
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -1063,10 +1076,14 @@ impl Search {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.found = Files::default();
+        self.unreadable = None;
         self.running = Some((stop.clone(), rx));
         let (folder, text, deep, ctx) =
             (self.folder.clone(), self.text.to_lowercase(), self.with_subfolders, ctx.clone());
         std::thread::spawn(move || {
+            if let Err(error) = std::fs::read_dir(&folder) {
+                let _ = tx.send(Err(crate::folder_error(&folder, &error)));
+            }
             let mut folders = vec![folder];
             while let Some(current_folder) = folders.pop() {
                 if !search_folder(&current_folder, &text, deep, &stop, &tx, &mut folders) {
@@ -1084,7 +1101,8 @@ impl Search {
         if let Some((_, rx)) = &self.running {
             loop {
                 match rx.try_recv() {
-                    Ok(path) => self.found.list.push(path),
+                    Ok(Ok(path)) => self.found.list.push(path),
+                    Ok(Err(error)) => self.unreadable = Some(error),
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.running = None;
@@ -1122,7 +1140,7 @@ fn search_folder(
     text: &str,
     deep: bool,
     stop: &std::sync::atomic::AtomicBool,
-    tx: &std::sync::mpsc::Sender<PathBuf>,
+    tx: &std::sync::mpsc::Sender<Found>,
     folders: &mut Vec<PathBuf>,
 ) -> bool {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -1136,7 +1154,7 @@ fn search_folder(
         } else if !is_folder
             && (img::is_picture(&path) || crate::media::is_media(&path))
             && file_name(&path).to_lowercase().contains(text)
-            && tx.send(path).is_err()
+            && tx.send(Ok(path)).is_err()
         {
             return false;
         }
@@ -1175,6 +1193,9 @@ impl Dialog for Search {
         ui.checkbox(&mut self.with_subfolders, tr("Also in the folders inside"));
         if go {
             self.start(&app.ctx.clone());
+        }
+        if let Some(error) = &self.unreadable {
+            ui.label(error);
         }
         self.found.show(ui, 220.0);
     }

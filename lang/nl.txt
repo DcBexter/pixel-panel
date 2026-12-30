@@ -537,3 +537,4 @@ the name of an effect, see --help=de naam van een effect, zie --help
 This effect has no strength.=Dit effect heeft geen sterkte.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) tot 60000 pixels, of procenten zoals (50p,50p)
 a file=een bestand
+The folder cannot be read: {}=De map kan niet worden gelezen: {}

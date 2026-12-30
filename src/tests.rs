@@ -100,6 +100,26 @@ pub fn link_file(from: &Path, to: &Path) -> bool {
     made.is_ok()
 }
 
+/// Takes away the right to read what is in a folder, or gives it back. False: the person can read it all the same.
+pub fn lock_folder(folder: &Path, lock: bool) -> bool {
+    #[cfg(windows)]
+    {
+        // everybody, whatever that is called in the language of the system
+        let right: &[&str] = if lock { &["/deny", "*S-1-1-0:(RD)"] } else { &["/remove:d", "*S-1-1-0"] };
+        assert!(std::process::Command::new("icacls").arg(folder).args(right).output().unwrap().status.success());
+    }
+    #[cfg(not(windows))]
+    {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(if lock { 0o000 } else { 0o700 });
+        std::fs::set_permissions(folder, mode).unwrap();
+    }
+    let locked = std::fs::read_dir(folder).is_err();
+    if lock && !locked {
+        eprintln!("nothing checked, the folder can be read");
+    }
+    locked
+}
+
 const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::CTRL;
 
@@ -1057,7 +1077,7 @@ fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     let linked = link_file(&at("link.png"), &target);
     assert!(linked || cfg!(windows));
     let sorted = |key, down| {
-        let list = list_viewable(dir.path(), key, down);
+        let list = list_viewable(dir.path(), key, down).unwrap();
         list.iter().map(|path| ui::file_name(path)).collect::<Vec<_>>()
     };
     let wanted = |names: &[&str]| {
@@ -1068,9 +1088,9 @@ fn a_folder_sorted_by_date_or_size_counts_what_a_link_leads_to() {
     assert_eq!(sorted(Sort::Date, false), wanted(&["c9.png", "c10.png", "a.png", "b.png", "link.png"]));
     assert_eq!(sorted(Sort::Name, true), wanted(&["link.png", "c10.png", "c9.png", "b.png", "a.png"]));
     // a list of its own is sorted the same way
-    let mut list = list_viewable(dir.path(), Sort::Name, false);
+    let mut list = list_viewable(dir.path(), Sort::Name, false).unwrap();
     sort(&mut list, Sort::Date, true);
-    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true));
+    assert_eq!(list, list_viewable(dir.path(), Sort::Date, true).unwrap());
 }
 
 #[test]
@@ -1218,10 +1238,10 @@ fn a_late_list_finds_the_picture_shown_by_now() {
     let mut rig = Rig::new(3);
     let (tx, rx) = channel();
     let folder = rig.dir.path().to_path_buf();
-    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect());
+    let (first, list) = (rig.file("p1.png"), rig.app().files.iter().rev().cloned().collect::<Vec<_>>());
     rig.app().list_rx = Some((folder, Some(first), rx));
     rig.key(CTRL, Key::End);
-    tx.send(list).unwrap();
+    tx.send(Ok(list)).unwrap();
     rig.wait(|app| app.list_rx.is_none());
     assert_eq!((rig.app().position, rig.size()), (0, (120, 80)));
 }
@@ -1328,7 +1348,7 @@ fn a_list_on_its_way_is_read_again_after_renaming() {
     let mut rig = Rig::new(2);
     let (first, old, new) = (rig.file("p1.png"), rig.file("p2.png"), rig.file("q.png"));
     let (tx, rx) = channel();
-    tx.send(rig.app().files.clone()).unwrap();
+    tx.send(Ok(rig.app().files.clone())).unwrap();
     let folder = rig.dir.path().to_path_buf();
     rig.app().list_rx = Some((folder, Some(first.clone()), rx));
     std::fs::rename(&old, &new).unwrap();
@@ -1486,7 +1506,7 @@ fn windows_opened_while_the_folder_is_read_show_the_whole_folder() {
         rig.h.run_steps(2);
         let count = |rig: &Rig| rig.h.query_all_by_label_contains(text).count();
         assert_eq!(count(&rig), 0, "{command:?}");
-        tx.send(files.clone()).unwrap();
+        tx.send(Ok(files.clone())).unwrap();
         rig.h.run_steps(3);
         assert_eq!(count(&rig), times, "{command:?}");
         rig.app().close_dialog();
@@ -1876,6 +1896,37 @@ fn a_folder_that_is_added_is_read_in_the_background() {
     rig.h.input_mut().dropped_files.push(Arc::new(Dropped(folder)));
     let begin = Instant::now();
     while rig.h.query_by_label("Files: 3").is_none() {
+        rig.h.step();
+        assert!(begin.elapsed() < Duration::from_secs(20));
+    }
+}
+
+/// One that is gone stands for all that cannot be read.
+#[test]
+fn a_folder_that_cannot_be_read_does_not_look_empty() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let gone = rig.file("gone");
+    let error = format!("The folder cannot be read: {}: ", gone.display());
+    let told = |rig: &Rig| rig.h.query_all_by_label_contains(&error).count();
+    rig.key(NONE, Key::T);
+    rig.app().thumbs.open(&gone);
+    rig.wait(|app| !app.thumbs.loading());
+    rig.h.run_steps(2);
+    assert_eq!(told(&rig), 1);
+    // the next folder can be read
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().thumbs.open(&folder);
+    rig.wait(|app| app.thumbs.files.len() == 1);
+    rig.h.run_steps(2);
+    assert_eq!(told(&rig), 0);
+
+    rig.app().open_dialog(dialogs::Search::new(gone));
+    rig.h.run_steps(2);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Search").click();
+    let begin = Instant::now();
+    while told(&rig) == 0 {
         rig.h.step();
         assert!(begin.elapsed() < Duration::from_secs(20));
     }

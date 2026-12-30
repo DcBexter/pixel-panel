@@ -44,6 +44,8 @@ pub const ICON: &[u8] = include_bytes!("../packaging/icon.png");
 
 pub type Frames = Vec<(Arc<RgbaImage>, u32)>;
 type Loaded = (PathBuf, usize, Result<Arc<img::Doc>, String>);
+/// The files of a folder, or why it cannot be read.
+pub type Listing = Result<Vec<PathBuf>, String>;
 /// What a job in the background leaves to do in the window.
 pub type Then = Box<dyn FnOnce(&mut App) + Send>;
 
@@ -219,7 +221,7 @@ pub struct App {
     tx: Sender<Loaded>,
     rx: Receiver<Loaded>,
     /// a folder, the file in it that was opened, and the listing on its way
-    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Vec<PathBuf>>)>,
+    list_rx: Option<(PathBuf, Option<PathBuf>, Receiver<Listing>)>,
     /// dropped on the window, but not opened yet
     dropped: Vec<PathBuf>,
     closing: bool,
@@ -410,12 +412,12 @@ impl PartialEq for NaturalName {
 impl Eq for NaturalName {}
 
 /// The pictures of a folder.
-pub fn list_folder(dir: &Path) -> Vec<PathBuf> {
+pub fn list_folder(dir: &Path) -> Listing {
     list_files(dir, img::is_picture, Sort::Name, false)
 }
 
 /// Everything in a folder that can be shown: pictures, video and sound.
-fn list_viewable(dir: &Path, key: Sort, down: bool) -> Vec<PathBuf> {
+fn list_viewable(dir: &Path, key: Sort, down: bool) -> Listing {
     list_files(dir, |path| img::is_picture(path) || media::is_media(path), key, down)
 }
 
@@ -437,21 +439,25 @@ pub fn list_sorted_in_back(
     key: Sort,
     down: bool,
     ctx: egui::Context,
-) -> Receiver<Vec<PathBuf>> {
+) -> Receiver<Listing> {
     in_back(&ctx, move || {
-        let mut list = list_viewable(&dir, key, down);
+        let mut list = list_viewable(&dir, key, down)?;
         if let Some(path) = shown.filter(|path| !list.contains(path) && path.exists()) {
             list.insert(0, path);
         }
-        list
+        Ok(list)
     })
 }
 
-fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Vec<PathBuf> {
+/// What to say about a folder that cannot be read.
+pub fn folder_error(dir: &Path, error: &std::io::Error) -> String {
+    tf("The folder cannot be read: {}", &[&format!("{}: {error}", dir.display())])
+}
+
+fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool) -> Listing {
     let mut known = HashMap::new();
     let mut list: Vec<PathBuf> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+        .map_err(|error| folder_error(dir, &error))?
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
@@ -473,7 +479,7 @@ fn list_files(dir: &Path, wanted: impl Fn(&Path) -> bool, key: Sort, down: bool)
     if key != Sort::Name {
         sort_with(&mut list, key, down, |path| known.remove(path));
     }
-    list
+    Ok(list)
 }
 
 fn sort(list: &mut [PathBuf], key: Sort, down: bool) {
@@ -620,7 +626,7 @@ impl App {
             }
             [folder] if folder.is_dir() => {
                 // a slideshow needs the list before it starts
-                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending);
+                self.files = list_viewable(folder, self.conf.sort, self.conf.sort_descending).unwrap_or_default();
                 if self.files.is_empty() {
                     self.thumbs.open(folder);
                     self.in_thumbs = true;
@@ -922,7 +928,9 @@ impl App {
     /// Takes in the folder listing once the background has read it.
     fn take_listing(&mut self) {
         let Some((_, opened, rx)) = &self.list_rx else { return };
-        let Ok(list) = rx.try_recv() else { return };
+        let Ok(listing) = rx.try_recv() else { return };
+        // a folder that cannot be read leaves the list as it is; the overview says why
+        let list = listing.unwrap_or_default();
         // nothing when only a folder was opened
         let now = self.current().or(opened.as_deref());
         let place = now.map(|now| list.iter().position(|file| file == now));

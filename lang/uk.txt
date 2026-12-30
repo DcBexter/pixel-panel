@@ -537,3 +537,4 @@ the name of an effect, see --help=назва ефекту, див. --help
 This effect has no strength.=Цей ефект не має інтенсивності.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) до 60000 пікселів або відсотки, наприклад (50p,50p)
 a file=файл
+The folder cannot be read: {}=Не вдається прочитати папку: {}

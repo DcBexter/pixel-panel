@@ -537,3 +537,4 @@ the name of an effect, see --help=il nome di un effetto, vedere --help
 This effect has no strength.=Questo effetto non ha intensità.
 (w,h) up to 60000 pixels, or percent such as (50p,50p)=(w,h) fino a 60000 pixel, o percentuali come (50p,50p)
 a file=un file
+The folder cannot be read: {}=Impossibile leggere la cartella: {}
