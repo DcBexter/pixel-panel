@@ -1617,6 +1617,21 @@ pub mod tests {
     }
 
     #[test]
+    fn other_endings_of_a_format_count_like_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.jpg", "a.jpeg", "a.jpe", "a.jfif", "a.JFIF", "a.tiff", "a.dib", "a.pnm"] {
+            let path = dir.path().join(name);
+            let jpeg = name.starts_with("a.j") || name == "a.JFIF";
+            assert!(is_picture(&path) && is_jpeg(&path) == jpeg && is_tiff(&path) == (name == "a.tiff"), "{name}");
+            save(&[(Arc::new(sample(16, 8)), 0)], &path, &SaveOptions::default(), None).unwrap();
+            assert_eq!(turn_jpeg(&path, JpegTurn::Right, false).is_ok(), jpeg, "{name}");
+            let size = if jpeg { (8, 16) } else { (16, 8) };
+            assert_eq!(load(&path, 0, true).unwrap().frames[0].0.dimensions(), size, "{name}");
+        }
+        assert!(!is_jpeg(Path::new("a.png")) && !is_jpeg(Path::new("jfif")) && format_to_save("jp2").is_none());
+    }
+
+    #[test]
     fn only_the_beginning_of_a_pdf_is_read() {
         let dir = tempfile::tempdir().unwrap();
         for (name, content, read) in
