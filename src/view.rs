@@ -966,6 +966,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pinch_zooms_whatever_the_wheel_does() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(&egui::Context::default(), Default::default(), Default::default(), tx, rx);
+        let size = Vec2::splat(100.0);
+        let mut meaning = |wheel, ctrl, lines| {
+            app.conf.set_wheel(wheel);
+            app.conf.mouse.ctrl_wheel = wheel;
+            let turn = WheelTurn {
+                lines,
+                ctrl,
+                shift: false,
+                delta: Vec2::ZERO,
+                pinch: 1.5,
+                scrolling: false,
+                events: Vec::new(),
+            };
+            app.meaning_of(&turn, size, size)
+        };
+        for wheel in [Wheel::Browse, Wheel::Zoom, Wheel::Move] {
+            assert!(matches!(meaning(wheel, false, 0.0), WheelMeaning::Pinch), "{wheel:?}");
+        }
+        assert!(matches!(meaning(Wheel::Move, true, 0.0), WheelMeaning::Pinch));
+        // the wheel with ctrl zooms by steps only, and egui makes a pinch of it too
+        assert!(matches!(meaning(Wheel::Zoom, true, 1.0), WheelMeaning::ZoomStep));
+        assert!(matches!(meaning(Wheel::Zoom, true, 0.0), WheelMeaning::Nothing));
+    }
+
+    #[test]
     fn text_can_be_read_on_every_background() {
         for gray in 0..=255 {
             let back = Color32::from_gray(gray);

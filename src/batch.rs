@@ -812,6 +812,55 @@ mod tests {
         }
     }
 
+    /// Its frames are 20 x 10, 20 x 10 …
+    fn read_film(folder: &Path) -> Doc {
+        let film = folder.join("film.gif");
+        let frames: Vec<_> = [1, 2]
+            .map(|gray| (Arc::new(image::RgbaImage::from_pixel(20, 10, image::Rgba([gray * 90, 0, 0, 255]))), 100))
+            .into();
+        img::save(&frames, &film, &SaveOptions::default(), None).unwrap();
+        img::load(&film, 0, true).unwrap()
+    }
+
+    #[test]
+    fn an_animation_without_its_end_takes_no_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let mut doc = Doc { cut_off: true, ..read_film(dir.path()) };
+        let save = |doc: &Doc, name: &str| save_from(doc, None, &at(name), &SaveOptions::default(), false);
+        std::fs::write(at("mine.gif"), "mine").unwrap();
+        for name in ["mine.gif", "new.gif", "new.tif"] {
+            assert!(save(&doc, name).is_err(), "{name}");
+        }
+        assert_eq!(std::fs::read(at("mine.gif")).unwrap(), b"mine");
+        assert!(!at("new.gif").exists() && !at("new.tif").exists());
+        assert!(all_frames(&doc, &[], true).is_err());
+        // one picture of it is no less than usual, and a whole one is saved
+        assert!(save(&doc, "one.png").is_ok_and(|missing| missing.is_some()));
+        doc.cut_off = false;
+        assert_eq!(save(&doc, "mine.gif"), Ok(None));
+        assert_eq!(img::load(&at("mine.gif"), 0, true).unwrap().frames.len(), 2);
+    }
+
+    /// Those to an animation are made in the memory, those to the pages of a file when each is read.
+    #[test]
+    fn changes_are_made_once_to_frames_and_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let ops = [Op::Right];
+        let mut film = read_film(dir.path());
+        let pages = dir.path().join("pages.tif");
+        img::save(&film.frames, &pages, &SaveOptions::default(), None).unwrap();
+        apply_ops(&mut film.frames, &ops).unwrap();
+        for (doc, stem) in [(film, "film"), (img::load(&pages, 0, true).unwrap(), "pages")] {
+            let sizes: Vec<_> =
+                all_frames(&doc, &ops, true).unwrap().iter().map(|(frame, _)| frame.dimensions()).collect();
+            assert_eq!(sizes, [(10, 20); 2], "{stem}");
+            extract_pages(&doc, dir.path(), "png", &SaveOptions::default(), &ops, true, Ok).unwrap();
+            let size = |page| image::image_dimensions(dir.path().join(format!("{stem}_00{page}.png"))).unwrap();
+            assert_eq!([1, 2].map(size), [(10, 20); 2], "{stem}");
+        }
+    }
+
     #[test]
     fn overwriting_spares_the_other_pictures() {
         let dir = tempfile::tempdir().unwrap();

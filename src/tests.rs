@@ -696,6 +696,43 @@ fn the_wheel_goes_through_pages() {
     assert_eq!((page(&mut rig), rig.app().view.zoom), (1, view::next_zoom(1.0, true, 0.0)));
 }
 
+#[test]
+fn with_shift_the_wheel_goes_from_side_to_side() {
+    let mut rig = Rig::new(1);
+    rig.app().conf.pages_one_by_one = true;
+    let frames: Frames = (0..2).map(|index| (Arc::new(RgbaImage::new(3000 + index, 100)), 0)).collect();
+    let path = rig.file("wide.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(App::has_pages);
+    let point = rig.app().view.area.center();
+    mouse(&mut rig, point, None);
+    let turn = |rig: &mut Rig| {
+        let event = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::SHIFT,
+        };
+        rig.h.event_modifiers(event, Modifiers::SHIFT);
+        // the smooth scrolling goes on for some frames
+        rig.h.run_steps(20);
+        rig.wait(|app| app.job.is_none() && !app.loading());
+        (rig.app().page_and_count().0, rig.app().view.center.x)
+    };
+    // wider than the window, and its lower edge is in sight
+    rig.app().zoom_to(1.0, None);
+    rig.h.step();
+    let before = rig.app().view.center.x;
+    let (page, after) = turn(&mut rig);
+    assert!(page == 0 && after > before + 10.0, "{page} {before} {after}");
+    // there is no side to go to
+    rig.app().zoom_to(0.1, None);
+    rig.h.step();
+    assert_eq!(turn(&mut rig).0, 1);
+}
+
 /// The pages are one below the other, and the wheel moves them without a jump.
 #[test]
 fn pages_scroll_one_below_the_other() {
@@ -803,6 +840,27 @@ fn pages_scroll_one_below_the_other() {
     assert_eq!(page(&mut rig), now + 1);
     let edge = rig.app().to_screen(egui::Pos2::ZERO).y;
     assert!((edge - area.top()).abs() < 0.1, "{edge}");
+}
+
+/// Each is work that the window waits for.
+#[test]
+fn no_frame_makes_more_than_one_page_ready() {
+    let mut rig = Rig::new(1);
+    let frames: Frames = (0..9).map(|index| (Arc::new(RgbaImage::new(300 + index, 200)), 0)).collect();
+    let path = rig.file("pages.tif");
+    img::save(&frames, &path, &Default::default(), None).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.pages_flow() && app.loading.is_empty());
+    // the first ones are seen, and one more is made ready below the window
+    rig.app().zoom_to(0.5, None);
+    rig.wait(|app| app.loading.is_empty() && app.view.textures.len() > 3);
+    rig.h.run_steps(20);
+    let all = rig.app().view.textures.len();
+    rig.app().view.textures.clear();
+    for made in 1..=all {
+        rig.h.step();
+        assert_eq!(rig.app().view.textures.len(), made);
+    }
 }
 
 /// The small pages and the scroll bar lead to every page.
@@ -1326,6 +1384,26 @@ fn an_animation_is_not_saved_over_as_one_picture() {
     rig.app().frames = vec![(picture.clone(), 100), (picture, 100)];
     rig.key(CTRL, Key::S);
     assert!(rig.app().dialog.is_some(), "Save as opens instead of writing one frame");
+}
+
+#[test]
+fn an_animation_without_its_end_does_not_replace_the_file() {
+    let _language = LANGUAGE.lock();
+    let mut rig = Rig::new(1);
+    let picture = rig.app().image().unwrap().clone();
+    let path = rig.file("film.gif");
+    img::save(&[(picture.clone(), 100), (picture, 100)], &path, &Default::default(), None).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    rig.app().open(&path);
+    rig.wait(|app| app.path() == Some(&path));
+    // as if the rest did not fit into the memory
+    Arc::make_mut(rig.app().doc.as_mut().unwrap()).cut_off = true;
+    rig.app().frames.truncate(1);
+    rig.app().save_to(path.clone(), Default::default(), None);
+    rig.wait(|app| app.job.is_none());
+    let told = rig.app().message.take().map(|(_, text)| text);
+    assert!(told.as_ref().is_some_and(|text| text.contains("too long to be saved as a whole")), "{told:?}");
+    assert!(std::fs::read(&path).unwrap() == before);
 }
 
 #[test]
