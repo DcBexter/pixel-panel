@@ -1092,13 +1092,17 @@ fn rows_in_strip(img: &RgbaImage, solid: bool, packing: CompressionMethod) -> us
 }
 
 fn packed_strip(strip: &[u8], solid: bool, packing: CompressionMethod) -> std::io::Result<Cow<'_, [u8]>> {
-    use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Packbits};
+    use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Packbits};
     let pixels = if solid { Cow::Owned(rgb_on_white(strip)) } else { Cow::Borrowed(strip) };
     let mut out = Vec::new();
     match packing {
+        CompressionMethod::LZW => {
+            use weezl::{BitOrder, encode::Encoder};
+            let packed = Encoder::with_tiff_size_switch(BitOrder::Msb, 8).encode(&pixels);
+            return packed.map(Cow::Owned).map_err(std::io::Error::other);
+        }
         CompressionMethod::Deflate => Deflate::default().write_to(&mut out, &pixels)?,
         CompressionMethod::PackBits => Packbits.write_to(&mut out, &pixels)?,
-        CompressionMethod::LZW => Lzw.write_to(&mut out, &pixels)?,
         _ => return Ok(pixels),
     };
     Ok(out.into())
