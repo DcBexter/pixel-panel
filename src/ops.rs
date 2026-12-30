@@ -5,6 +5,7 @@ use fast_image_resize as fir;
 use image::{Rgba, RgbaImage, imageops};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1100,12 +1101,14 @@ fn bend_inside(
     (width, height): (i32, i32),
 ) {
     let scale = (radius as f64 * 0.4 + 1.0).ln() / radius as f64;
-    for (dx, dy) in (-radius..=radius).flat_map(|y| (-radius..=radius).map(move |x| (x, y))) {
+    // a drop can be much larger than the picture
+    let (columns, rows) =
+        ((-radius).max(-cx)..=radius.min(width - 1 - cx), (-radius).max(-cy)..=radius.min(height - 1 - cy));
+    for (dx, dy) in rows.flat_map(|y| columns.clone().map(move |x| (x, y))) {
         let (x, y, distance) = (cx + dx, cy + dy, ((dx * dx + dy * dy) as f64).sqrt());
         let far = ((distance * scale).exp() - 1.0) / 0.4 / distance.max(1.0);
         let (sx, sy) = (cx + (dx as f64 * far) as i32, cy + (dy as f64 * far) as i32);
-        let inside = |x: i32, y: i32| x >= 0 && y >= 0 && x < width && y < height;
-        if distance > radius as f64 || !inside(x, y) || !inside(sx, sy) {
+        if distance > radius as f64 || sx < 0 || sy < 0 || sx >= width || sy >= height {
             continue;
         }
         let angle = (-dy as f64).atan2(dx as f64);
@@ -1120,40 +1123,45 @@ fn bend_inside(
 /// Smooths the edge of a drop, a little beyond it as well: each pixel becomes the mean of the box of radius `margin` around it.
 fn soften_edge(img: &mut RgbaImage, (cx, cy, radius): (i32, i32, i32), margin: i32, (width, height): (i32, i32)) {
     let outer = radius as f64 * 1.1;
-    let patch = imageops::crop_imm(
-        img,
-        0.max(cx - radius - 2 * margin) as u32,
-        0.max(cy - radius - 2 * margin) as u32,
-        (2 * radius + 4 * margin + 1) as u32,
-        (2 * radius + 4 * margin + 1) as u32,
-    )
-    .to_image();
     let (x0, y0) = (0.max(cx - radius - 2 * margin), 0.max(cy - radius - 2 * margin));
-    for (dx, dy) in
-        (-radius - margin..=radius + margin).flat_map(|y| (-radius - margin..=radius + margin).map(move |x| (x, y)))
-    {
-        let (x, y) = (cx + dx, cy + dy);
-        if ((dx * dx + dy * dy) as f64).sqrt() > outer || x < 0 || y < 0 || x >= width || y >= height {
-            continue;
-        }
-        let mean = box_mean(&patch, (x, y), margin, (x0, y0));
-        let pixel = img.get_pixel_mut(x as u32, y as u32);
-        (0..3).for_each(|i| pixel[i] = mean[i]);
-    }
-}
-
-/// Mean colour of the box of radius `margin` around a place; `(x0, y0)` is where the part begins.
-fn box_mean(patch: &RgbaImage, (x, y): (i32, i32), margin: i32, (x0, y0): (i32, i32)) -> [u8; 3] {
-    let (mut sum, mut count) = ([0u32; 3], 0);
-    for y in y - margin..=y + margin {
-        for x in x - margin..=x + margin {
-            if let Some(pixel) = patch.get_pixel_checked((x - x0).max(-1) as u32, (y - y0).max(-1) as u32) {
-                (0..3).for_each(|i| sum[i] += pixel[i] as u32);
-                count += 1;
+    let side = (2 * radius + 4 * margin + 1) as u32;
+    let patch = imageops::crop_imm(img, x0 as u32, y0 as u32, side, side).to_image();
+    let (right, bottom) = (x0 + patch.width() as i32, y0 + patch.height() as i32);
+    let pixel_in_patch = |x: i32, y: i32| patch.get_pixel((x - x0) as u32, (y - y0) as u32).0;
+    // what is in the box: the sum of each column, and of those next to each other. From one pixel to the next only the
+    // edges of the box change, so that a wide one takes no longer
+    let mut columns = vec![[0; 3]; patch.width() as usize];
+    let mut rows = y0..y0;
+    for y in 0.max(cy - radius - margin)..=(height - 1).min(cy + radius + margin) {
+        slide(&mut rows, (y - margin).max(y0)..(y + margin + 1).min(bottom), |row, sign| {
+            for (x, column) in (x0..).zip(&mut columns) {
+                add(column, pixel_in_patch(x, row), sign);
+            }
+        });
+        let (mut sum, mut across) = ([0; 3], x0..x0);
+        for x in 0.max(cx - radius - margin)..=(width - 1).min(cx + radius + margin) {
+            slide(&mut across, (x - margin).max(x0)..(x + margin + 1).min(right), |x, sign| {
+                add(&mut sum, columns[(x - x0) as usize], sign);
+            });
+            let (dx, dy) = (x - cx, y - cy);
+            if ((dx * dx + dy * dy) as f64).sqrt() <= outer {
+                let count = (rows.len() * across.len()) as i64;
+                let pixel = img.get_pixel_mut(x as u32, y as u32);
+                (0..3).for_each(|i| pixel[i] = (sum[i] / count) as u8);
             }
         }
     }
-    sum.map(|total| (total / count) as u8)
+}
+
+/// Moves a window on: `change` gets what comes in with 1 and what falls out with -1.
+fn slide(window: &mut Range<i32>, to: Range<i32>, mut change: impl FnMut(i32, i64)) {
+    (window.end..to.end).for_each(|place| change(place, 1));
+    (window.start..to.start).for_each(|place| change(place, -1));
+    *window = to;
+}
+
+fn add<const N: usize>(sum: &mut [i64; 3], value: [impl Into<i64>; N], sign: i64) {
+    sum.iter_mut().zip(value).for_each(|(sum, value)| *sum += sign * value.into());
 }
 
 /// Turns to the right by any angle. The picture gets larger so that nothing is cut off.
@@ -1575,6 +1583,36 @@ mod tests {
         let mut img = sample(40, 40);
         Op::Fill([1, 2, 3, 4]).run(&mut img, Some([10, 10, 5, 5])).unwrap();
         assert_eq!((img[(10, 10)].0, img[(9, 9)]), ([1, 2, 3, 4], sample(40, 40)[(9, 9)]));
+    }
+
+    #[test]
+    fn the_edge_of_a_drop_is_the_mean_of_each_box() {
+        let (width, height) = (57, 41);
+        let noisy = RgbaImage::from_fn(57, 41, |x, y| Rgba(noise(x as i32, y as i32).to_le_bytes()));
+        for (cx, cy, radius) in [(28, 20, 9), (0, 0, 12), (56, 40, 30), (3, 38, 2), (30, 20, 100)] {
+            for margin in [1, 2, 7, 30] {
+                let box_around = |x: i32, y: i32| {
+                    let rows = 0.max(y - margin)..height.min(y + margin + 1);
+                    rows.flat_map(move |y| (0.max(x - margin)..width.min(x + margin + 1)).map(move |x| (x, y)))
+                };
+                let mean = |x: i32, y: i32, i: usize| {
+                    let sum: u32 = box_around(x, y).map(|(x, y)| noisy[(x as u32, y as u32)][i] as u32).sum();
+                    (sum / box_around(x, y).count() as u32) as u8
+                };
+                let expected = RgbaImage::from_fn(57, 41, |column, row| {
+                    let (x, y, old) = (column as i32, row as i32, noisy[(column, row)]);
+                    let distance = (((x - cx).pow(2) + (y - cy).pow(2)) as f64).sqrt();
+                    let reach = (x - cx).abs().max((y - cy).abs());
+                    if distance > radius as f64 * 1.1 || reach > radius + margin {
+                        return old;
+                    }
+                    Rgba([mean(x, y, 0), mean(x, y, 1), mean(x, y, 2), old[3]])
+                });
+                let mut img = noisy.clone();
+                soften_edge(&mut img, (cx, cy, radius), margin, (width, height));
+                assert!(img == expected && img != noisy, "{cx}, {cy}, {radius}, {margin}");
+            }
+        }
     }
 
     /// Values worked out by hand.
