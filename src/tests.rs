@@ -1634,6 +1634,45 @@ fn no_menu_covers_the_menu_bar_of_a_small_window() {
     }
 }
 
+/// In the smallest window and in every language, also beside the button for a new version.
+#[test]
+fn every_menu_is_in_reach_in_a_small_window() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(1);
+    let mut bad = Vec::new();
+    for new_version in [false, true] {
+        if new_version {
+            // a build of one's own has no newer one
+            let program = rust_bausteine::update::Program { version: "0.1.0", ..update::PROGRAM };
+            rig.app().update = rust_bausteine::update::Updater::new(program);
+            rig.app().conf.update.found = "0.2.0".into();
+        }
+        for (code, ..) in lang::BUILT_IN {
+            lang::set_language(code);
+            for size in [vec2(360.0, 240.0), vec2(480.0, 360.0), vec2(620.0, 400.0)] {
+                rig.h.set_size(size);
+                rig.h.run_steps(4);
+                let role = egui::accesskit::Role::MenuItem;
+                let mut rects = ["File", "Edit", "Image", "Options", "View", "Help"]
+                    .map(|name| rig.h.get_by_role_and_label(role, &lang::tr_any(name)).rect())
+                    .to_vec();
+                if new_version {
+                    let name = tf("Version {} is here", &[&"0.2.0"]);
+                    rects.push(rig.h.get_by_label(&name).rect());
+                }
+                let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let covered = |at: usize| rects[..at].iter().any(|rect| rect.shrink(1.0).intersects(rects[at]));
+                if (0..rects.len()).any(|at| !window.contains_rect(rects[at]) || covered(at)) {
+                    bad.push(format!("{code} in {size}, new version: {new_version}: {rects:?}"));
+                }
+            }
+        }
+    }
+    lang::set_language("en");
+    assert!(bad.is_empty(), "{} menu bars:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// The name of what has the focus, for programs that read the screen aloud.
 fn focused(rig: &Rig) -> Option<String> {
     use egui_kittest::kittest::NodeT;

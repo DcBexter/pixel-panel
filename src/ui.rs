@@ -391,24 +391,39 @@ impl App {
         }
     }
 
+    /// The menus take a second line in a narrow window: every one of them has to be in reach.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        look::menu_bar(ui, |ui| {
-            menu(ui, tr("File"), |ui| self.menu_file(ui));
-            menu(ui, tr("Edit"), |ui| self.menu_edit(ui));
-            menu(ui, tr("Image"), |ui| self.menu_image(ui));
-            menu(ui, tr("Options"), |ui| self.menu_options(ui));
-            menu(ui, tr("View"), |ui| self.menu_view(ui));
-            menu(ui, tr("Help"), |ui| {
-                ui.set_min_width(200.0);
-                self.entry(ui, Command::Help);
-                self.entry(ui, Command::CommandLine);
-                ui.separator();
-                self.entry(ui, Command::Update);
-                self.entry(ui, Command::WhatsNew);
-                self.entry(ui, Command::About);
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.update.button(ui, &self.conf.update));
+        look::menu_bar(ui, |ui| ui.horizontal_wrapped(|ui| self.menus(ui)));
+    }
+
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        menu(ui, tr("File"), |ui| self.menu_file(ui));
+        menu(ui, tr("Edit"), |ui| self.menu_edit(ui));
+        menu(ui, tr("Image"), |ui| self.menu_image(ui));
+        menu(ui, tr("Options"), |ui| self.menu_options(ui));
+        menu(ui, tr("View"), |ui| self.menu_view(ui));
+        menu(ui, tr("Help"), |ui| self.menu_help(ui));
+        // as wide as it was in the last frame: it must not stand on the menus
+        let id = ui.scope_id().with("update");
+        let width: f32 = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+        if ui.available_size_before_wrap().x < width {
+            ui.end_row();
+        }
+        let button = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            self.update.button(ui, &self.conf.update);
+            ui.min_rect().width()
         });
+        ui.data_mut(|data| data.insert_temp(id, button.inner));
+    }
+
+    fn menu_help(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(200.0);
+        self.entry(ui, Command::Help);
+        self.entry(ui, Command::CommandLine);
+        ui.separator();
+        self.entry(ui, Command::Update);
+        self.entry(ui, Command::WhatsNew);
+        self.entry(ui, Command::About);
     }
 
     fn recent(&mut self, ui: &mut egui::Ui, folders: bool) {
