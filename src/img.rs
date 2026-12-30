@@ -366,6 +366,12 @@ fn decode_up_to(budget: u64, data: &[u8], path: &Path, page: usize, rotate: bool
             return Ok(doc);
         }
     }
+    if format == ImageFormat::Jpeg
+        && let Some(decoder) = jpeg_start(ZCursor::new(data))
+    {
+        // while the scans are read the picture itself is there as well, with 3 bytes for a pixel
+        check_room_for(jpeg_coefficients(&decoder, 3)).map_err(text)?;
+    }
     decode_still(Cursor::new(data), format, &mut doc, rotate)?;
     Ok(doc)
 }
@@ -511,6 +517,19 @@ fn jpeg_size<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Option<(u32, u32)
 
 fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientation {
     decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms)
+}
+
+/// What a JPEG that brings its picture in several scans keeps in the memory until the last one, 0 for others. `beside`:
+/// more bytes for each pixel that are there at the same time.
+fn jpeg_coefficients<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>, beside: u64) -> u64 {
+    if decoder.buffers_all_coefficients() != Some(true) {
+        return 0;
+    }
+    let (width, height) = jpeg_size(decoder).unwrap_or_default();
+    // the library keeps them as i16 for progressive files and as i32 for others
+    let bytes = if decoder.decoded_scans().is_some() { 2 } else { 4 };
+    let colors = decoder.info().map_or(4, |info| u64::from(info.components));
+    u64::from(width) * u64::from(height) * (colors * bytes + beside)
 }
 
 /// Width and height as they are in the file, before it is turned.
@@ -1425,6 +1444,7 @@ fn small_jpeg(data: &[u8], path: &Path, side: u32, rotate: bool) -> Option<(Rgba
     let mut decoder = jpeg_start(ZCursor::new(data))?;
     let mut size = jpeg_size(&decoder)?;
     check_size(size.0, size.1).ok()?;
+    check_room_for(jpeg_coefficients(&decoder, 0)).ok()?;
     // twice what is wanted is left for `shrink`, so that it looks the same
     let scales = [JpegScale::Eighth, JpegScale::Quarter, JpegScale::Half];
     let (scale, (width, height)) = scales.into_iter().find_map(|scale| {
@@ -1939,6 +1959,26 @@ pub mod tests {
         raw.extend(entry.repeat(count.into()));
         raw.resize(raw.len() + 4 + length as usize, 0);
         assert!((1..100).contains(&exif_entries(&raw).len()));
+    }
+
+    #[test]
+    fn a_progressive_jpeg_counts_what_it_keeps() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let with_size = |progressive, side: u16| {
+            let mut data = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut data, 80);
+            encoder.set_progressive(progressive);
+            encoder.encode(&[90; 16 * 16 * 3], 16, 16, jpeg_encoder::ColorType::Rgb).unwrap();
+            let frame = data.windows(2).position(|mark| matches!(mark, [0xff, 0xc0 | 0xc2])).unwrap();
+            data[frame + 5..frame + 9].copy_from_slice(&[side.to_be_bytes(); 2].concat());
+            data
+        };
+        let error = decode(&with_size(true, 23_168), Path::new("x.jpg"), 0, true).err();
+        assert_eq!(error, Some(format!("{TOO_LARGE} (Memory limit exceeded)")));
+        let needs = |data: &[u8]| jpeg_coefficients(&jpeg_start(ZCursor::new(data)).unwrap(), 3);
+        assert_eq!((needs(&with_size(false, 23_168)), needs(&with_size(true, 100))), (0, 90_000));
+        // 100 megapixels, as cameras have them
+        assert!(needs(&with_size(true, 10_000)) < LIMIT / 2);
     }
 
     #[test]
