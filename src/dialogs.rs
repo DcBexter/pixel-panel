@@ -741,7 +741,7 @@ pub struct BatchDialog {
     batch: Batch,
     changes: bool,
     /// what became of each file, once the work is done
-    result: Option<Vec<String>>,
+    result: Option<String>,
 }
 
 impl BatchDialog {
@@ -784,7 +784,7 @@ impl BatchDialog {
                 let failed = progress.failed.load(Relaxed);
                 lines.insert(0, tf("Done: {}, not possible: {}", &[&(progress.done.load(Relaxed) - failed), &failed]));
                 let mut dialog = BatchDialog::new(Vec::new(), batch);
-                dialog.result = Some(lines);
+                dialog.result = Some(lines.join("\n"));
                 app.open_dialog(dialog);
             })
         });
@@ -899,8 +899,8 @@ impl Dialog for BatchDialog {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
-        if let Some(lines) = &self.result {
-            return report_ui(ui, lines);
+        if let Some(report) = &self.result {
+            return report_ui(ui, report);
         }
         ui.horizontal_wrapped(|ui| {
             for (mode, label) in [
@@ -941,19 +941,12 @@ impl Dialog for BatchDialog {
 }
 
 /// The result of a run.
-fn report_ui(ui: &mut Ui, lines: &[String]) {
-    ScrollArea::both().max_height(list_height(ui, 360.0, 150.0)).auto_shrink(false).show_rows(
-        ui,
-        18.0,
-        lines.len(),
-        |ui, rows| {
-            scroll_with_keys(ui);
-            for line in &lines[rows] {
-                // on two lines it would push the last ones out of reach
-                ui.add(egui::Label::new(line).extend());
-            }
-        },
-    );
+fn report_ui(ui: &mut Ui, report: &str) {
+    ScrollArea::vertical().max_height(list_height(ui, 360.0, 150.0)).auto_shrink(false).show(ui, |ui| {
+        scroll_with_keys(ui);
+        // one text: a line for a file can take several rows, and egui keeps the layout from frame to frame
+        ui.label(report);
+    });
 }
 
 /// The format and its settings.

@@ -1783,36 +1783,42 @@ fn bytes_and_reports_can_be_read_with_the_keys() {
     let files: Vec<_> = (0..60).map(|number| rig.file(&format!("{long} gone{number:02}.png"))).collect();
     rig.h.set_size(vec2(480.0, 360.0));
     rig.app().open_dialog(dialogs::Hex::new(&bytes));
-    let read = |rig: &mut Rig, first: &str, last: &str| {
+    // the keys to the end, back to the start, and the same again with the arrows
+    let read = |rig: &mut Rig, at_end: &dyn Fn(&Rig) -> bool, at_start: &dyn Fn(&Rig) -> bool| {
         rig.h.run_steps(5);
-        for (keys, line) in [
-            ([(Key::PageDown, 9), (Key::ArrowDown, 0)], last),
-            ([(Key::PageUp, 9), (Key::ArrowUp, 0)], first),
-            ([(Key::PageDown, 0), (Key::ArrowDown, 40)], last),
-            ([(Key::PageUp, 0), (Key::ArrowUp, 40)], first),
+        for (key, times, there) in [
+            (Key::PageDown, 40, at_end),
+            (Key::PageUp, 40, at_start),
+            (Key::ArrowDown, 150, at_end),
+            (Key::ArrowUp, 150, at_start),
         ] {
-            for (key, times) in keys {
-                for _ in 0..times {
-                    rig.h.key_press(key);
-                    rig.h.run_steps(20);
-                }
+            for _ in 0..times {
+                rig.h.key_press(key);
+                rig.h.run_steps(2);
             }
-            assert!(rig.h.query_by_label_contains(line).is_some(), "{keys:?}: {line} is not there");
+            rig.h.run_steps(20);
+            assert!(there(rig), "{key:?}");
         }
-        // to the side as well
-        let left = |rig: &Rig| rig.h.get_by_label_contains(first).rect().left();
-        let start = left(rig);
-        rig.h.key_press(Key::ArrowRight);
-        rig.h.run_steps(20);
-        assert!(left(rig) < start - 20.0, "{} and {start}", left(rig));
     };
-    read(&mut rig, "00000000", "000003B0");
+    let there = |rig: &Rig, line: &str| rig.h.query_by_label_contains(line).is_some();
+    read(&mut rig, &|rig| there(rig, "000003B0"), &|rig| there(rig, "00000000"));
+    // to the side as well
+    let left = |rig: &Rig| rig.h.get_by_label_contains("00000000").rect().left();
+    let start = left(&rig);
+    rig.h.key_press(Key::ArrowRight);
+    rig.h.run_steps(20);
+    assert!(left(&rig) < start - 20.0, "{} and {start}", left(&rig));
+
     rig.app().open_dialog(dialogs::BatchDialog::new(files, batch::Batch::default()));
     rig.h.run_steps(2);
     rig.h.get_by_label("Start").click();
     rig.h.run_steps(2);
     rig.wait(|app| app.job.is_none() && app.dialog.is_some());
-    read(&mut rig, "Done: 0, not possible: 60", "gone59.png: ");
+    let report = |rig: &Rig| rig.h.get_by_label_contains("Done: 0, not possible: 60").rect();
+    let close = |rig: &Rig| rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Close").rect();
+    rig.h.run_steps(5);
+    assert!(report(&rig).width() < 480.0, "{}", report(&rig));
+    read(&mut rig, &|rig| report(rig).bottom() < close(rig).top(), &|rig| report(rig).top() > 0.0);
 }
 
 /// Before and during a search the empty list says nothing, after it that there is nothing.
@@ -1976,7 +1982,7 @@ fn every_dialog_fits_into_a_small_window() {
     rig.app().conf.batch.changes =
         batch::Changes { on: true, resize: true, crop: true, canvas: true, text: true, ..Default::default() };
     let mut bad = Vec::new();
-    let mut check = |rig: &mut Rig, size: egui::Vec2, what: String| {
+    let fits = |rig: &mut Rig, size: egui::Vec2| {
         rig.h.run_steps(4);
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let id = ui::dialog_id(&**rig.app().dialog.as_ref().unwrap());
@@ -1990,8 +1996,12 @@ fn every_dialog_fits_into_a_small_window() {
             .max_by(|one, other| one.bottom().total_cmp(&other.bottom()));
         // half a point is lost to rounding
         let fits = window.expand(0.5).contains_rect(area) && end.is_some_and(|end| area.contains_rect(end));
-        if !fits {
-            bad.push(format!("{what} in {size}: {area}, {end:?}"));
+        if fits { Ok(()) } else { Err(format!("{area}, {end:?}")) }
+    };
+    let mut check = |rig: &mut Rig, size: egui::Vec2, what: String| {
+        // a list that has just come from a thread moves the window in the next frame
+        if let Err(place) = fits(rig, size).or_else(|_| fits(rig, size)) {
+            bad.push(format!("{what} in {size}: {place}"));
         }
     };
     for size in [vec2(787.0, 564.0), vec2(480.0, 360.0), vec2(360.0, 240.0)] {
