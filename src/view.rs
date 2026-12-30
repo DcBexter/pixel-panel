@@ -927,18 +927,17 @@ pub const NO_PICTURE: &str =
 
 /// What the window says about a file that cannot be shown.
 pub fn failure_text(path: &Path, error: &str, color: Color32) -> LayoutJob {
-    let (mut text, mut details) = (error, path.display().to_string());
     // these say already what is the matter
-    if error != crate::tr(NO_FILE) {
-        details = format!("{details}\n{error}");
-        if crate::media::is_media(path) {
-            return LayoutJob::single_section(details, text_format(15.0, color));
-        }
-        // what happened first; the words of the library about it stay small below
-        text = crate::tr(NO_PICTURE);
+    let known = [NO_FILE, crate::img::TOO_LARGE].map(crate::tr);
+    let told = known.into_iter().find_map(|words| Some((words, error.strip_prefix(words)?)));
+    if told.is_none() && crate::media::is_media(path) {
+        return LayoutJob::single_section(format!("{}\n{error}", path.display()), text_format(15.0, color));
     }
+    // what happened first; the words of the library about it stay small below
+    let (text, details) = told.unwrap_or((crate::tr(NO_PICTURE), error));
     let mut job = LayoutJob::single_section(format!("{text}\n"), text_format(15.0, color));
-    job.append(&details, 0.0, text_format(12.0, color));
+    let below = format!("{}\n{}", path.display(), details.trim_start());
+    job.append(below.trim_end(), 0.0, text_format(12.0, color));
     job
 }
 
@@ -991,6 +990,15 @@ mod tests {
         let picture = failure_text(Path::new("a.png"), "bad header", Color32::GRAY);
         assert!(picture.text.len() > 40 && picture.text.ends_with("\na.png\nbad header"));
         assert_eq!(sizes(&picture), [15.0, 12.0]);
+    }
+
+    #[test]
+    fn a_picture_that_is_too_large_is_not_called_damaged() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let error = format!("{} (Memory limit exceeded)", crate::img::TOO_LARGE);
+        let told = failure_text(Path::new("a.png"), &error, Color32::GRAY);
+        assert_eq!(told.text, format!("{}\na.png\n(Memory limit exceeded)", crate::img::TOO_LARGE));
+        assert_eq!(told.sections.iter().map(|part| part.format.font_id.size).collect::<Vec<_>>(), [15.0, 12.0]);
     }
 
     #[test]
