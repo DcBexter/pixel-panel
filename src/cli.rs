@@ -685,8 +685,7 @@ impl Args {
             self.extract_to(dir, end, &doc, job)?;
         }
         if self.multitif.is_some() || self.append.is_some() {
-            // all pages, whatever the name of the file they go into
-            found.pages = batch::frames_for("all.tif".as_ref(), &doc, &self.ops, job.rotate)?;
+            found.pages = batch::all_frames(&doc, &self.ops, job.rotate)?;
         }
         Ok(found)
     }
@@ -702,12 +701,8 @@ impl Args {
             create_folder(dir)?;
         }
         // a page that was asked for goes alone
-        let frames = if self.one_page {
-            doc.check_whole(&to).map(|()| doc.frames.clone())
-        } else {
-            batch::frames_for(&to, doc, &self.ops, job.rotate)
-        };
-        let missing = batch::save_from(doc, &frames?, &to, &self.save_options, false)?.filter(|_| !self.one_page);
+        let all = (!self.one_page).then_some((&*self.ops, job.rotate));
+        let missing = batch::save_from(doc, all, &to, &self.save_options, false)?.filter(|_| !self.one_page);
         Ok(missing.map_or(String::new(), |missing| format!("{}: {missing}", to.display())))
     }
 

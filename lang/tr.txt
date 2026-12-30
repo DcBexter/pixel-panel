@@ -545,3 +545,5 @@ Apply=Uygula
 Nothing found=Hiçbir şey bulunamadı
 Discard all changes to the keys? The mouse stays as it is.=Tuşlardaki tüm değişiklikler geri alınsın mı? Fare ayarları aynı kalır.
 The picture is too large: it needs too much memory.=Resim çok büyük: çok fazla bellek gerektiriyor.
+There is not enough free memory for all pages of the file at once.=Dosyanın tüm sayfaları için aynı anda yeterli boş bellek yok.
+A TIFF file can have at most 4 GB.=Bir TIFF dosyası en fazla 4 GB olabilir.

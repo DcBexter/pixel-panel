@@ -550,8 +550,7 @@ impl Batch {
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let frames = frames_for(&to, &picture, &run.ops, run.rotate)?;
-        let missing = save_from(&picture, &frames, &to, &self.save, self.delete_originals)?;
+        let missing = save_from(&picture, Some((&run.ops, run.rotate)), &to, &self.save, self.delete_originals)?;
         if let Some(time) = picture.modified.filter(|_| self.keep_date) {
             img::set_date(&to, time);
         }
@@ -627,20 +626,33 @@ fn rename(now: &Path, file: &Path, to: PathBuf) -> Result<PathBuf, String> {
     }
 }
 
-/// Saves what was made from the file of `doc`. Returns what of it is missing in the new file, which then must not take
-/// the place of the old one. `only`: the file of `doc` will be gone.
+/// Saves what was made from the file of `doc`: what is in it, where the changes are made already. `all`: a TIFF gets the
+/// other pages of the file too, with these changes and turned upright or not. Returns what of the file is missing in the
+/// new one, which then must not take the place of the old one. `only`: the file of `doc` will be gone.
 pub fn save_from(
     doc: &Doc,
-    frames: &crate::Frames,
+    all: Option<(&[Op], bool)>,
     to: &Path,
     options: &SaveOptions,
     only: bool,
 ) -> Result<Option<String>, String> {
-    let missing = doc.missing_in(if img::can_hold_several(to) { frames.len() } else { 1 });
+    doc.check_whole(to)?;
+    let all = all.filter(|_| doc.pages > 1 && img::is_tiff(to));
+    let written = match all {
+        Some(_) => doc.pages,
+        None if img::can_hold_several(to) => doc.frames.len(),
+        None => 1,
+    };
+    let missing = doc.missing_in(written);
     if let Some(missing) = missing.as_ref().filter(|_| is_same(to, &doc.path)) {
         return Err(format!("{} ({missing})", tf("There is already a file with the name {}.", &[&to.display()])));
     }
-    img::save_and_wait(frames, to, options, doc.exif.as_deref(), only).map(|()| missing)
+    let saved = if let Some((ops, rotate)) = all {
+        img::save_pages(doc, rotate, to, options, only, |_, img, millis| changed((img, millis), ops))
+    } else {
+        img::save_and_wait(&doc.frames, to, options, doc.exif.as_deref(), only)
+    };
+    saved.map(|()| missing)
 }
 
 /// Saves each page or frame of `doc` as a picture of its own: name_001.png, name_002.png … `place` makes the place of
@@ -659,9 +671,7 @@ pub fn extract_pages(
     let ops = if doc.pages > 1 { ops } else { &[] };
     let write = |page, img, millis| {
         let to = place(folder.join(format!("{stem}_{:03}.{ending}", page + 1)))?;
-        let mut frames = vec![(img, millis)];
-        apply_ops(&mut frames, ops)?;
-        img::save_and_wait(&frames, &to, options, None, false)
+        img::save_and_wait(&[changed((img, millis), ops)?], &to, options, None, false)
     };
     img::map_pages(doc, rotate, write).map(|_| ())
 }
@@ -677,15 +687,21 @@ pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op]) -> Result<(), String> {
     Ok(())
 }
 
-/// What a file with this name gets: a TIFF all pages with the changes, any other one what is in `doc`, where the changes
-/// are made already.
-pub fn frames_for(to: &Path, doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, String> {
-    doc.check_whole(to)?;
-    if doc.pages < 2 || !img::is_tiff(to) {
-        return Ok(doc.frames.clone());
-    }
+/// A page that was read just now, with the changes.
+fn changed(page: (Arc<image::RgbaImage>, u32), ops: &[Op]) -> Result<(Arc<image::RgbaImage>, u32), String> {
+    let mut frames = vec![page];
+    apply_ops(&mut frames, ops)?;
+    Ok(frames.swap_remove(0))
+}
+
+/// All pages of the file with the changes, or what is in `doc`, where the changes are made already.
+pub fn all_frames(doc: &Doc, ops: &[Op], rotate: bool) -> Result<crate::Frames, String> {
+    // whatever the name of the file they go into
+    doc.check_whole("all.tif".as_ref())?;
     let mut pages = img::all_pages(doc, rotate)?;
-    apply_ops(&mut pages, ops)?;
+    if doc.pages > 1 {
+        apply_ops(&mut pages, ops)?;
+    }
     Ok(pages)
 }
 

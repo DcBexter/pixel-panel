@@ -545,3 +545,5 @@ Apply=Toepassen
 Nothing found=Niets gevonden
 Discard all changes to the keys? The mouse stays as it is.=Alle wijzigingen van de toetsen ongedaan maken? De instellingen van de muis blijven.
 The picture is too large: it needs too much memory.=De afbeelding is te groot: ze heeft te veel geheugen nodig.
+There is not enough free memory for all pages of the file at once.=Er is niet genoeg vrij geheugen voor alle pagina's van het bestand tegelijk.
+A TIFF file can have at most 4 GB.=Een TIFF-bestand kan hoogstens 4 GB groot zijn.

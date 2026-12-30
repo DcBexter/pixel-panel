@@ -545,3 +545,5 @@ Apply=Použít
 Nothing found=Nic nenalezeno
 Discard all changes to the keys? The mouse stays as it is.=Zahodit všechny změny kláves? Nastavení myši zůstane beze změny.
 The picture is too large: it needs too much memory.=Obrázek je příliš velký: potřebuje příliš mnoho paměti.
+There is not enough free memory for all pages of the file at once.=Pro všechny stránky souboru najednou není dost volné paměti.
+A TIFF file can have at most 4 GB.=Soubor TIFF může mít nejvýše 4 GB.

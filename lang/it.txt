@@ -545,3 +545,5 @@ Apply=Applica
 Nothing found=Nessun risultato
 Discard all changes to the keys? The mouse stays as it is.=Annullare tutte le modifiche ai tasti? Le impostazioni del mouse restano invariate.
 The picture is too large: it needs too much memory.=L'immagine è troppo grande: richiede troppa memoria.
+There is not enough free memory for all pages of the file at once.=Non c'è abbastanza memoria libera per tutte le pagine del file insieme.
+A TIFF file can have at most 4 GB.=Un file TIFF può avere al massimo 4 GB.

@@ -13,11 +13,12 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs::{File, Metadata};
-use std::io::{BufRead, Cursor, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Instant, SystemTime};
+use tiff::TiffError;
 use tiff::encoder::{Predictor, Rational, TiffEncoder};
 use tiff::tags::{CompressionMethod, PhotometricInterpretation, ResolutionUnit, SampleFormat, Tag};
 use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
@@ -185,9 +186,13 @@ pub fn load(path: &Path, page: usize, rotate: bool) -> Result<Doc, String> {
     load_up_to(LIMIT, path, page, rotate)
 }
 
-/// All pages of a file with several, or the frames of an animation.
+/// All pages of a file with several, or the frames of an animation. Fails when there is not enough memory for them.
 pub fn all_pages(doc: &Doc, rotate: bool) -> Result<crate::Frames, String> {
-    map_pages(doc, rotate, |_, img, millis| Ok((img, millis)))
+    if doc.pages < 2 {
+        return Ok(doc.frames.clone());
+    }
+    let parts: Result<Vec<_>, _> = pages_in_parts(doc, rotate, true, |_, img, millis| Ok((img, millis)))?.collect();
+    Ok(parts?.concat())
 }
 
 /// A file with pages, read once for all of them.
@@ -212,14 +217,18 @@ impl PageReader {
         Ok(decode(&self.data, &self.path, index, self.rotate)?.frames.swap_remove(0))
     }
 
-    /// The bytes of the largest page of a TIFF file, as the beginnings of the pages tell it. Those of a PDF have a limit.
-    fn largest_page(&self) -> usize {
+    /// The bytes that each page takes in the memory, as its beginning tells them. How large those of a PDF are shows only
+    /// when they are drawn: each counts as much as the one that is known.
+    fn page_sizes(&self, doc: &Doc) -> Vec<u64> {
+        if self.pdf.is_some() {
+            return vec![doc.frames[0].0.len() as u64; doc.pages];
+        }
         let size = |page| {
             let page = TiffPage::new(&self.data, page);
-            ImageReader::with_format(page, ImageFormat::Tiff).into_dimensions().ok()
+            let size = ImageReader::with_format(page, ImageFormat::Tiff).into_dimensions().ok();
+            size.map_or(0, |(width, height)| (u64::from(width) * u64::from(height)).saturating_mul(4))
         };
-        let pages = if self.pdf.is_some() { Vec::new() } else { tiff_page_offsets(&self.data) };
-        pages.into_iter().filter_map(size).map(|size| size.0 as usize * size.1 as usize * 4).max().unwrap_or(0)
+        tiff_page_offsets(&self.data).into_iter().map(size).collect()
     }
 }
 
@@ -232,18 +241,46 @@ pub fn map_pages<T: Send>(
     if doc.pages < 2 {
         return doc.frames.iter().enumerate().map(|(index, (img, millis))| work(index, img.clone(), *millis)).collect();
     }
-    let reader = PageReader::new(&doc.path, rotate)?;
-    let page = |index| reader.page(index).and_then(|(img, millis)| work(index, img, millis));
+    let parts: Result<Vec<_>, _> = pages_in_parts(doc, rotate, false, work)?.collect();
+    Ok(parts?.into_iter().flatten().collect())
+}
+
+/// The same for a file with several pages, a few at a time. `all_stay`: the pages stay in the memory, which then has to
+/// have room for them. A page that cannot be read is told in the same words as a file.
+fn pages_in_parts<T: Send>(
+    doc: &Doc,
+    rotate: bool,
+    all_stay: bool,
+    work: impl Fn(usize, Arc<RgbaImage>, u32) -> Result<T, String> + Sync,
+) -> Result<impl Iterator<Item = Result<Vec<T>, String>>, String> {
+    let unreadable = |error: String| crate::batch::in_plain_words(&doc.path, &error);
+    let reader = PageReader::new(&doc.path, rotate).map_err(unreadable)?;
+    let sizes = reader.page_sizes(doc);
     // several at once, but no more than half a gigabyte of them
-    let largest = reader.largest_page().max(doc.frames[0].0.len());
-    let at_once = ((512 << 20) / largest.max(1)).clamp(1, rayon::current_num_threads());
-    let mut results = Vec::new();
-    for first in (0..doc.pages).step_by(at_once) {
-        let some: Result<Vec<T>, String> =
-            (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect();
-        results.append(&mut some?);
+    let largest = sizes.iter().copied().max().unwrap_or(0).max(doc.frames[0].0.len() as u64);
+    let at_once = ((512 << 20) / largest.max(1)).clamp(1, rayon::current_num_threads() as u64) as usize;
+    // the pages of a PDF can be smaller than they count, so there only the next ones have to fit
+    let ahead = if reader.pdf.is_some() { at_once } else { doc.pages };
+    let part = move |first: usize| {
+        if all_stay {
+            check_room(crate::sys::free_memory(), sizes.iter().skip(first).take(ahead))?;
+        }
+        let page = |index| {
+            let (img, millis) = reader.page(index).map_err(unreadable)?;
+            work(index, img, millis)
+        };
+        (first..(first + at_once).min(doc.pages)).into_par_iter().map(page).collect()
+    };
+    Ok((0..doc.pages).step_by(at_once).map(part))
+}
+
+/// Fails when pages of these sizes do not fit into the memory that nobody uses.
+fn check_room<'a>(free: Option<u64>, sizes: impl Iterator<Item = &'a u64>) -> Result<(), String> {
+    let needed = sizes.fold(0, |sum: u64, size| sum.saturating_add(*size));
+    if free.is_some_and(|free| needed > free) {
+        return Err(tr("There is not enough free memory for all pages of the file at once.").into());
     }
-    Ok(results)
+    Ok(())
 }
 
 /// `budget`: an animation ends when its frames take more bytes; 0 reads only the first one.
@@ -657,14 +694,58 @@ pub fn save_and_wait(
     exif: Option<&[u8]>,
     wait: bool,
 ) -> Result<(), String> {
-    let data = encode(frames, &ending(path), opt, exif)?;
-    write_keeping_date(path, &data, opt.keep_date, wait).map_err(|error| format!("{}: {error}", path.display()))
+    let saved = if is_tiff(path) && !frames.is_empty() {
+        save_tiff(path, opt, wait, std::iter::once(Ok(frames)))
+    } else {
+        let data = encode(frames, &ending(path), opt, exif)?;
+        write_keeping_date(path, opt.keep_date, wait, |part| std::fs::write(part, data))
+    };
+    saved.map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Writes the file; with `keep_date` it gets the date the file had before.
-fn write_keeping_date(path: &Path, data: &[u8], keep_date: bool, wait: bool) -> std::io::Result<()> {
+/// Saves all pages of a file with several as TIFF, with what `work` makes of each. Only a few are in the memory at a time.
+pub fn save_pages(
+    doc: &Doc,
+    rotate: bool,
+    path: &Path,
+    opt: &SaveOptions,
+    wait: bool,
+    work: impl Fn(usize, Arc<RgbaImage>, u32) -> Result<(Arc<RgbaImage>, u32), String> + Sync,
+) -> Result<(), String> {
+    // what is wrong with a page has nothing to do with the new file
+    let mut bad_page = None;
+    let pages = pages_in_parts(doc, rotate, false, work)?.map(|part| {
+        part.map_err(|error| {
+            bad_page = Some(error);
+            ErrorKind::InvalidData.into()
+        })
+    });
+    let saved = save_tiff(path, opt, wait, pages);
+    saved.map_err(|error| bad_page.unwrap_or_else(|| format!("{}: {error}", path.display())))
+}
+
+fn save_tiff<F: AsRef<[(Arc<RgbaImage>, u32)]>>(
+    path: &Path,
+    opt: &SaveOptions,
+    wait: bool,
+    parts: impl Iterator<Item = std::io::Result<F>>,
+) -> std::io::Result<()> {
+    write_keeping_date(path, opt.keep_date, wait, |part| {
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(part)?);
+        write_tiff(&mut out, opt, parts)?;
+        out.flush()
+    })
+}
+
+/// Writes the file as `write_beside` does; with `keep_date` it gets the date the file had before.
+fn write_keeping_date(
+    path: &Path,
+    keep_date: bool,
+    wait: bool,
+    fill: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let date = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok().filter(|_| keep_date);
-    write_beside(path, wait, |part| std::fs::write(part, data))?;
+    write_beside(path, wait, fill)?;
     if let Some(modified) = date {
         set_date(path, modified);
     }
@@ -699,7 +780,8 @@ pub fn turn_jpeg(path: &Path, turn: JpegTurn, keep_date: bool) -> Result<(), Str
     let told = |error: String| format!("{}: {error}", path.display());
     let data = std::fs::read(path).map_err(|error| told(error.to_string()))?;
     let turned = with_turn(&data, turn).ok_or_else(|| told("JPEG / EXIF?".into()))?;
-    write_keeping_date(path, &turned, keep_date, true).map_err(|error| told(error.to_string()))
+    let write = |part: &Path| std::fs::write(part, &turned);
+    write_keeping_date(path, keep_date, true, write).map_err(|error| told(error.to_string()))
 }
 
 /// The number of the orientation after one more turn.
@@ -937,7 +1019,10 @@ pub fn encode(
             encoder.write_image(&data, width, height, kind)
         }
         "gif" => return gif_file(frames),
-        "tif" => return tiff_file(frames, opt),
+        "tif" => {
+            write_tiff(&mut out, opt, std::iter::once(Ok(frames))).map_err(|error| error.to_string())?;
+            return Ok(out.into_inner());
+        }
         "bmp" => bmp::BmpEncoder::new(&mut out).write_image(&rgb_on_white(img), width, height, ExtendedColorType::Rgb8),
         "ico" => icon_sizes(img).and_then(|list| ico::IcoEncoder::new(&mut out).encode_images(&list)),
         "tga" => img.write_to(&mut out, ImageFormat::Tga),
@@ -1072,19 +1157,40 @@ fn icon_sizes(img: &RgbaImage) -> image::ImageResult<Vec<ico::IcoFrame<'static>>
     [16, 24, 32, 48, 64, 128, 256].into_iter().filter(|&size| size <= side.max(16)).map(square).collect()
 }
 
-/// The same file that `write_image` of the library makes, but packed on all cores: a page consists of strips that do not
-/// depend on each other.
-fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOptions) -> Result<Vec<u8>, String> {
+/// Writes the same file that `write_image` of the library makes, but packed on all cores: a page consists of strips that
+/// do not depend on each other. The pages come in parts, so that not all have to be in the memory.
+fn write_tiff<F: AsRef<[(Arc<RgbaImage>, u32)]>>(
+    out: &mut (impl Write + Seek),
+    opt: &SaveOptions,
+    mut parts: impl Iterator<Item = std::io::Result<F>>,
+) -> std::io::Result<()> {
     let packing = match opt.tiff_packing {
         0 => CompressionMethod::None,
         2 => CompressionMethod::Deflate,
         3 => CompressionMethod::PackBits,
         _ => CompressionMethod::LZW,
     };
+    let write = || {
+        let mut encoder = TiffEncoder::new(out)?;
+        parts.try_for_each(|frames| tiff_pages(&mut encoder, frames?.as_ref(), packing))
+    };
+    write().map_err(|error: TiffError| match error {
+        TiffError::IoError(error) => error,
+        // its numbers have 32 bits
+        TiffError::IntSizeError => std::io::Error::other(tr("A TIFF file can have at most 4 GB.")),
+        error => std::io::Error::other(error),
+    })
+}
+
+fn tiff_pages<W: Write + Seek>(
+    encoder: &mut TiffEncoder<W>,
+    frames: &[(Arc<RgbaImage>, u32)],
+    packing: CompressionMethod,
+) -> tiff::TiffResult<()> {
     let solid: Vec<bool> = frames.par_iter().map(|(img, _)| is_opaque(img)).collect();
     let pages = || frames.iter().zip(&solid).map(|((img, _), solid)| (img, *solid));
     if pages().any(|(img, _)| img.is_empty()) {
-        return Err("TIFF: 0".into());
+        return Err(std::io::Error::other("TIFF: 0").into());
     }
     let strips: Vec<_> = pages()
         .flat_map(|(img, solid)| {
@@ -1097,13 +1203,7 @@ fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOptions) -> Result<Vec<
     let mut packed = strips.chunks(at_once).flat_map(|some| {
         some.par_iter().map(|(strip, solid)| packed_strip(strip, *solid, packing)).collect::<Vec<_>>()
     });
-    let mut out = Cursor::new(Vec::new());
-    let mut write = || -> tiff::TiffResult<()> {
-        let mut encoder = TiffEncoder::new(&mut out)?;
-        pages().try_for_each(|(img, solid)| tiff_page(&mut encoder, img, solid, packing, &mut packed))
-    };
-    write().map_err(|error| error.to_string())?;
-    Ok(out.into_inner())
+    pages().try_for_each(|(img, solid)| tiff_page(encoder, img, solid, packing, &mut packed))
 }
 
 fn rows_in_strip(img: &RgbaImage, solid: bool, packing: CompressionMethod) -> usize {
@@ -1130,8 +1230,8 @@ fn packed_strip(strip: &[u8], solid: bool, packing: CompressionMethod) -> std::i
 }
 
 /// Writes the next page; `packed` gives its strips.
-fn tiff_page<'a>(
-    encoder: &mut TiffEncoder<&mut Cursor<Vec<u8>>>,
+fn tiff_page<'a, W: Write + Seek>(
+    encoder: &mut TiffEncoder<W>,
     img: &RgbaImage,
     solid: bool,
     packing: CompressionMethod,
@@ -1619,12 +1719,107 @@ mod tests {
         rx.recv_timeout(100 * soon).unwrap();
     }
 
+    /// A TIFF file with three pages. These entries of the second one get this value.
+    fn pages_with(dir: &Path, tags: &[u64], value: u32) -> (Doc, Vec<u8>) {
+        let pages: Vec<_> = (20..23).map(|width| (Arc::new(sample(width, 15)), 0)).collect();
+        let mut data = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
+        let second = tiff_page_offsets(&data)[1];
+        for tag in tags {
+            let mut entries = (second + 2..).step_by(12);
+            let entry = entries.find(|&entry| read_number(&data, entry, 2, true) == Some(*tag)).unwrap() as usize;
+            data[entry + 8..entry + 12].copy_from_slice(&value.to_le_bytes());
+        }
+        let path = dir.join("pages.tif");
+        std::fs::write(&path, &data).unwrap();
+        (load(&path, 0, true).unwrap(), data)
+    }
+
     #[test]
-    fn a_large_page_after_a_small_one_counts() {
-        let pages = [(8, 5), (90, 70), (20, 20)].map(|(width, height)| (Arc::new(sample(width, height)), 0));
-        let data = encode(&pages, "tif", &SaveOptions::default(), None).unwrap();
-        let reader = PageReader { path: "x.tif".into(), data, pdf: None, rotate: true };
-        assert_eq!(reader.largest_page(), 90 * 70 * 4);
+    fn pages_that_do_not_fit_into_the_memory_are_told() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        // the second page says that it is 4 000 000 000 pixels high, all in one strip
+        let (doc, data) = pages_with(dir.path(), &[0x101, 0x116], 4_000_000_000);
+        let reader = PageReader { path: doc.path.clone(), data, pdf: None, rotate: true };
+        assert_eq!(reader.page_sizes(&doc), [20 * 15 * 4, 21 * 4_000_000_000 * 4, 22 * 15 * 4]);
+        let error = all_pages(&doc, true).unwrap_err();
+        assert_eq!(error, "There is not enough free memory for all pages of the file at once.");
+        // forty sheets of paper with 300 dots per inch
+        let (sheets, gb) = ([2480 * 3508 * 4; 40], 1 << 30);
+        assert!(check_room(Some(2 * gb), sheets.iter()).is_ok() && check_room(None, sheets.iter()).is_ok());
+        assert!(check_room(Some(gb), sheets.iter()).is_err() && check_room(Some(gb), [u64::MAX; 2].iter()).is_err());
+    }
+
+    #[test]
+    fn pages_saved_a_few_at_a_time_make_the_same_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // more than there are cores, so that they come in several parts
+        let count = rayon::current_num_threads() as u32 * 2 + 1;
+        let pages: Vec<_> = (0..count).map(|index| (Arc::new(sample(20 + index, 15)), 0)).collect();
+        let [from, whole, parts] = ["from.tif", "whole.tif", "parts.tif"].map(|name| dir.path().join(name));
+        save(&pages, &from, &SaveOptions::default(), None).unwrap();
+        let turned = |img: &RgbaImage| Arc::new(quarter_turn(img, true));
+        let doc = load(&from, 0, true).unwrap();
+        for tiff_packing in 0..4 {
+            let opt = SaveOptions { tiff_packing, ..Default::default() };
+            let all: Vec<_> = pages.iter().map(|(img, millis)| (turned(img), *millis)).collect();
+            save(&all, &whole, &opt, None).unwrap();
+            save_pages(&doc, true, &parts, &opt, true, |_, img, millis| Ok((turned(&img), millis))).unwrap();
+            assert!(std::fs::read(&whole).unwrap() == std::fs::read(&parts).unwrap(), "{tiff_packing}");
+            assert_eq!(encode(&all, "tif", &opt, None).unwrap(), std::fs::read(&whole).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_damaged_page_is_told_like_a_damaged_file() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        // there is no such packing
+        let (doc, _) = pages_with(dir.path(), &[0x103], 9999);
+        let told = crate::batch::load(&doc.path, 1, true).err().unwrap();
+        assert!(told.starts_with(crate::view::NO_PICTURE), "{told}");
+        let to = dir.path().join("new.tif");
+        let keep = |_, img, millis| Ok((img, millis));
+        let save = |work: &(dyn Fn(usize, _, _) -> _ + Sync)| {
+            save_pages(&doc, true, &to, &SaveOptions::default(), true, work).unwrap_err()
+        };
+        assert_eq!([all_pages(&doc, true).unwrap_err(), save(&keep)], [told.clone(), told]);
+        // what goes wrong with a page that was read stays as it is, and nothing is left of the new file
+        assert_eq!(save(&|_, _, _| Err("work".into())), "work");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        std::fs::remove_file(&doc.path).unwrap();
+        assert!(all_pages(&doc, true).unwrap_err().starts_with(crate::view::NO_FILE));
+        // a new file that cannot be written has nothing to do with the pages
+        let (doc, _) = pages_with(dir.path(), &[], 0);
+        let nowhere = dir.path().join("gone/new.tif");
+        let error = save_pages(&doc, true, &nowhere, &SaveOptions::default(), true, keep).unwrap_err();
+        assert!(error.starts_with(&format!("{}: ", nowhere.display())), "{error}");
+    }
+
+    #[test]
+    fn a_tiff_file_beyond_its_limit_is_told() {
+        /// Takes everything and keeps nothing.
+        struct Nowhere;
+        impl Write for Nowhere {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Seek for Nowhere {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                Ok(0)
+            }
+        }
+        let _language = crate::tests::LANGUAGE.lock();
+        let page = [(Arc::new(RgbaImage::new(4096, 4096)), 0)];
+        let opt = SaveOptions { tiff_packing: 0, ..Default::default() };
+        let save =
+            |count| write_tiff(&mut Nowhere, &opt, (0..count).map(|_| Ok(&page))).map_err(|error| error.to_string());
+        // 64 megabytes each
+        assert_eq!([save(60), save(70)], [Ok(()), Err("A TIFF file can have at most 4 GB.".into())]);
     }
 
     /// The kinds of JPG there are, each a picture of this size.
