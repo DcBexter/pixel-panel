@@ -511,6 +511,17 @@ pub fn can_be_saved(path: &Path) -> bool {
     img::format_to_save(&img::ending(path)).is_some()
 }
 
+/// Saves the file shown, with `frames` as they are by now.
+fn save_shown(doc: &img::Doc, frames: &Frames, to: &Path, options: &img::SaveOptions) -> Result<(), String> {
+    doc.check_whole(to)?;
+    if doc.pages < 2 || !img::is_tiff(to) {
+        return img::save(frames, to, options, doc.exif.as_deref());
+    }
+    // the other pages of the file must not get lost
+    let page = |index, img, millis| Ok(if index == doc.page { frames[0].clone() } else { (img, millis) });
+    img::save_pages(doc, false, to, options, true, page)
+}
+
 /// What runs once the picture of the command line is there: its operations, then copy, print or wallpaper.
 fn after_open(ops: Vec<Op>, copy: bool, print: bool, wall: Option<u8>) -> Then {
     Box::new(move |app: &mut App| {
@@ -1173,15 +1184,7 @@ impl App {
         let Some(doc) = self.doc.clone() else { return };
         let (frames, path) = (self.frames.clone(), to.clone());
         self.run_in_background(tr("Saving …"), move || {
-            // the other pages of the file must not get lost
-            let result = if let Err(error) = doc.check_whole(&path) {
-                Err(error)
-            } else if doc.pages > 1 && img::is_tiff(&path) {
-                let page = |index, img, millis| Ok(if index == doc.page { frames[0].clone() } else { (img, millis) });
-                img::save_pages(&doc, false, &path, &options, true, page)
-            } else {
-                img::save(&frames, &path, &options, doc.exif.as_deref())
-            };
+            let result = save_shown(&doc, &frames, &path, &options);
             Box::new(move |app| match result {
                 Err(error) => app.error(error),
                 Ok(()) => {
