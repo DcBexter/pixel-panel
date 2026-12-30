@@ -232,7 +232,7 @@ impl PageReader {
         }
         let size = |page| {
             let page = TiffPage::new(&self.data, page);
-            let size = ImageReader::with_format(page, ImageFormat::Tiff).into_dimensions().ok();
+            let size = open_decoder(page, ImageFormat::Tiff).ok().map(|decoder| decoder.dimensions());
             size.map_or(0, |(width, height)| (u64::from(width) * u64::from(height)).saturating_mul(4))
         };
         tiff_page_offsets(&self.data).into_iter().map(size).collect()
@@ -384,16 +384,87 @@ fn format_name(format: ImageFormat) -> String {
     }
 }
 
-/// Reads a picture that stands still into `doc`.
-fn decode_still(source: impl BufRead + Seek, format: ImageFormat, doc: &mut Doc, rotate: bool) -> Result<(), String> {
+/// The decoder of a picture that stands still. Side data that would unpack to more than `SIDE_DATA` is left out.
+fn open_decoder<'a>(
+    mut source: impl BufRead + Seek + 'a,
+    format: ImageFormat,
+) -> image::ImageResult<Box<dyn ImageDecoder + 'a>> {
+    if format == ImageFormat::Ico {
+        let mut data = Vec::new();
+        source.read_to_end(&mut data)?;
+        hide_icon_profiles(&mut data);
+        return Ok(Box::new(ImageReader::with_format(Cursor::new(data), format).into_decoder()?));
+    }
+    // a PNG unpacks its profile at once; the others get their limit for the pixels here
+    let most = if format == ImageFormat::Png { png_limits(&mut source)? } else { limits(LIMIT) };
     let mut reader = ImageReader::with_format(source, format);
-    reader.limits(limits(LIMIT));
-    let mut decoder = reader.into_decoder().map_err(text)?;
+    reader.limits(most);
+    Ok(Box::new(reader.into_decoder()?))
+}
+
+/// What a PNG may take beside its pixels. Its texts stay packed, so they need no more than the file is long, a few times.
+fn png_limits(source: &mut impl Seek) -> std::io::Result<image::Limits> {
+    let length = source.seek(SeekFrom::End(0))?;
+    source.rewind()?;
+    Ok(limits(SIDE_DATA + 3 * length))
+}
+
+/// Gives the colour profiles of the PNGs in an icon another name, so that they are skipped: nobody uses them, but they
+/// would be unpacked without a limit.
+fn hide_icon_profiles(data: &mut [u8]) {
+    // entries may share a picture
+    let mut seen = HashSet::new();
+    for entry in 0..read_number(data, 4, 2, true).unwrap_or(0) {
+        let Some(start) = read_number(data, 6 + entry * 16 + 12, 4, true) else { break };
+        if read_number(data, start, 8, false) != Some(0x8950_4e47_0d0a_1a0a) {
+            continue;
+        }
+        let mut at = start + 8;
+        while seen.insert(at)
+            && let Some(length) = read_number(data, at, 4, false)
+            && let Some(name) = data.get_mut(at as usize + 4..at as usize + 8)
+            && name != b"IDAT"
+        {
+            if name == b"iCCP" {
+                name.copy_from_slice(b"icCP");
+            }
+            at += 12 + length;
+        }
+    }
+}
+
+/// Whether a WebP names more side data than `SIDE_DATA`. The library makes room for it before it looks for it.
+fn claims_too_much(source: &mut (impl Read + Seek), format: ImageFormat) -> std::io::Result<bool> {
+    let (mut head, mut too_much) = ([0; 8], false);
+    if format == ImageFormat::WebP {
+        source.seek(SeekFrom::Start(12))?;
+        while !too_much && source.read_exact(&mut head).is_ok() {
+            let size = read_number(&head, 4, 4, true).unwrap_or(0);
+            too_much = matches!(&head[..4], b"ICCP" | b"EXIF") && size > SIDE_DATA;
+            source.seek_relative((size + size % 2) as i64)?;
+        }
+        source.rewind()?;
+    }
+    Ok(too_much)
+}
+
+/// Reads a picture that stands still into `doc`.
+fn decode_still(
+    mut source: impl BufRead + Seek,
+    format: ImageFormat,
+    doc: &mut Doc,
+    rotate: bool,
+) -> Result<(), String> {
+    let only_pixels = claims_too_much(&mut source, format).map_err(|error| error.to_string())?;
+    let mut decoder = open_decoder(source, format).map_err(text)?;
     check_decoder(&decoder).map_err(text)?;
     doc.bpp = decoder.original_color_type().bits_per_pixel() as u32;
-    doc.exif = decoder.exif_metadata().ok().flatten();
-    let icc = decoder.icc_profile().ok().flatten();
-    let turn = decoder.orientation().ok();
+    let (mut icc, mut turn) = (None, None);
+    if !only_pixels {
+        doc.exif = decoder.exif_metadata().ok().flatten();
+        icc = decoder.icc_profile().ok().flatten();
+        turn = decoder.orientation().ok();
+    }
     let mut img = match DynamicImage::from_decoder(decoder).map_err(text)? {
         DynamicImage::ImageRgb8(img) => with_alpha(&img),
         img => img.into_rgba8(),
@@ -445,10 +516,11 @@ fn jpeg_orientation<R: ZByteReaderTrait>(decoder: &JpegDecoder<R>) -> Orientatio
 /// Width and height as they are in the file, before it is turned.
 pub fn size_in_file(path: &Path) -> Option<(u32, u32)> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    if reader.format() == Some(ImageFormat::Jpeg) {
+    let format = reader.format()?;
+    if format == ImageFormat::Jpeg {
         return jpeg_size(&jpeg_start(reader.into_inner())?);
     }
-    reader.into_dimensions().ok()
+    Some(open_decoder(reader.into_inner(), format).ok()?.dimensions())
 }
 
 /// What the beginning of a file tells about the picture, without reading its pixels.
@@ -474,7 +546,11 @@ pub fn read_header(path: &Path, rotate: bool) -> Option<Header> {
         let bpp = if decoder.input_colorspace()? == ColorSpace::Luma { 8 } else { 24 };
         (jpeg_size(&decoder)?, bpp, jpeg_orientation(&decoder))
     } else {
-        let mut decoder = ImageReader::with_format(from_start(&file)?, format).into_decoder().ok()?;
+        let mut source = from_start(&file)?;
+        if claims_too_much(&mut source, format).ok()? {
+            return None;
+        }
+        let mut decoder = open_decoder(source, format).ok()?;
         let bpp = decoder.original_color_type().bits_per_pixel() as u32;
         check_decoder(&decoder).ok()?;
         (decoder.dimensions(), bpp, decoder.orientation().unwrap_or(Orientation::NoTransforms))
@@ -503,7 +579,9 @@ fn is_one_and_whole(mut file: &File, bytes: u64, format: ImageFormat) -> Option<
         ImageFormat::Bmp => (1..=bytes).contains(&read_number(&start, 2, 4, true)?),
         ImageFormat::Qoi => end == [0, 0, 0, 0, 0, 0, 0, 1],
         ImageFormat::Png => {
-            end == *b"IEND\xaeB`\x82" && !png::PngDecoder::new(from_start(file)?).ok()?.is_apng().ok()?
+            let mut source = from_start(file)?;
+            let most = png_limits(&mut source).ok()?;
+            end == *b"IEND\xaeB`\x82" && !png::PngDecoder::with_limits(source, most).ok()?.is_apng().ok()?
         }
         ImageFormat::WebP => {
             read_number(&start, 4, 4, true)? + 8 <= bytes
@@ -546,7 +624,7 @@ fn check_next_frame(kept: u64, bytes: u64, budget: u64) -> image::ImageResult<()
 /// The frames of an animated file, None for a picture that stands still. True: `budget` lets in no more, and the file
 /// has more. Above 134 megapixels it only may have more: to look for the next frame would take too much memory.
 fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResult<Option<(crate::Frames, bool)>> {
-    let cursor = Cursor::new(data);
+    let mut cursor = Cursor::new(data);
     let (mut frames, bytes) = match format {
         ImageFormat::Gif => {
             let (decoder, bytes) = with_limits(gif::GifDecoder::new(cursor)?, 3)?;
@@ -562,7 +640,8 @@ fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResul
             (decoder.into_frames(), bytes)
         }
         ImageFormat::Png => {
-            let decoder = png::PngDecoder::new(cursor)?;
+            let most = png_limits(&mut cursor)?;
+            let decoder = png::PngDecoder::with_limits(cursor, most)?;
             if !decoder.is_apng()? {
                 return Ok(None);
             }
@@ -1319,8 +1398,9 @@ impl Turn {
     /// threads of rayon: one that waits here could be the one that others wait for.
     fn wait(data: &[u8], path: &Path) -> Self {
         let format = image::guess_format(data).ok().or_else(|| ImageFormat::from_path(path).ok());
-        let size = format.and_then(|format| ImageReader::with_format(Cursor::new(data), format).into_dimensions().ok());
-        let pixels = size.map_or(0, |size| u64::from(size.0) * u64::from(size.1));
+        let decoder = format.and_then(|format| open_decoder(Cursor::new(data), format).ok());
+        let size = decoder.map_or((0, 0), |decoder| decoder.dimensions());
+        let pixels = u64::from(size.0) * u64::from(size.1);
         let most = |free| crate::batch::pictures_at_once(free, pixels, rayon::current_num_threads());
         let too_many = |others: &mut usize| crate::sys::free_memory().is_some_and(|free| *others >= most(free));
         let others = lock(&TURNS.0);
@@ -1383,7 +1463,9 @@ fn exif_thumbnail(path: &Path, side: u32, rotate: bool) -> Option<(RgbaImage, (u
         num(Tag::JPEGInterchangeFormat, In::THUMBNAIL)? as usize,
         num(Tag::JPEGInterchangeFormatLength, In::THUMBNAIL)? as usize,
     );
-    let small = image::load_from_memory_with_format(exif_data.buf().get(at..)?.get(..len)?, ImageFormat::Jpeg).ok()?;
+    let mut small = ImageReader::with_format(Cursor::new(exif_data.buf().get(at..)?.get(..len)?), ImageFormat::Jpeg);
+    small.limits(limits(SIDE_DATA));
+    let small = small.decode().ok()?;
     let (width, height) = size_in_file(path)?;
     // cameras put black bars around small pictures, and edited files keep the old one: then the proportions differ
     let differ = |a: f32, b: f32| (a / b - 1.0).abs() > 0.02;
@@ -1764,6 +1846,63 @@ pub mod tests {
         assert!(fits(12_000, 8_500, ColorType::Rgb8) && fits(20_000, 20_000, ColorType::Rgb8));
         assert!(fits(6000, 4000, ColorType::Rgba16) && fits(16_384, 8192, ColorType::Rgba32F));
         assert!(!fits(side, side, ColorType::Rgba16) && !fits(u32::MAX, u32::MAX, ColorType::Rgb8));
+    }
+
+    /// A PNG with a colour profile of so many bytes, all of them 0.
+    fn png_with_profile(img: &RgbaImage, size: usize) -> Vec<u8> {
+        let mut png = encode(&[(Arc::new(img.clone()), 0)], "png", &SaveOptions::default(), None).unwrap();
+        let mut packed = flate2::write::ZlibEncoder::new(b"iCCPx\0\0".to_vec(), flate2::Compression::fast());
+        packed.write_all(&vec![0; size]).unwrap();
+        let chunk = packed.finish().unwrap();
+        let mut sum = flate2::Crc::new();
+        sum.update(&chunk);
+        let length = (chunk.len() as u32 - 4).to_be_bytes();
+        // behind the first chunk, which has a fixed length
+        png.splice(33..33, [&length[..], &chunk, &sum.sum().to_be_bytes()].concat());
+        png
+    }
+
+    #[test]
+    fn a_color_profile_cannot_unpack_to_all_the_memory() {
+        let profile = |data: &[u8]| {
+            let icc = open_decoder(Cursor::new(data), ImageFormat::Png).unwrap().icc_profile().unwrap();
+            icc.map(|icc| icc.len())
+        };
+        // icons have to have clear places
+        let mut img = sample(16, 16);
+        img.get_pixel_mut(3, 3).0[3] = 0;
+        // more than any screen or printer has
+        let (large, huge) = (png_with_profile(&img, 20 << 20), png_with_profile(&img, 80 << 20));
+        assert_eq!((profile(&large), profile(&huge)), (Some(20 << 20), None));
+        // without its profile the picture is still there
+        for data in [&large, &huge] {
+            assert!(*decode(data, Path::new("x.png"), 0, true).unwrap().frames[0].0 == img);
+        }
+        // an icon needs none, whatever its size, and keeps its picture
+        let entry = [&[16, 16, 0, 0, 1, 0, 32, 0][..], &(large.len() as u32).to_le_bytes(), &38_u32.to_le_bytes()];
+        let mut icon = [&[0, 0, 1, 0, 2, 0][..], &entry.concat().repeat(2), &large].concat();
+        assert!(*decode(&icon, Path::new("x.ico"), 0, true).unwrap().frames[0].0 == img);
+        hide_icon_profiles(&mut icon);
+        assert_eq!(profile(&icon[38..]), None);
+        // one that is damaged ends the search
+        hide_icon_profiles(&mut icon[..60]);
+        hide_icon_profiles(&mut [0, 0, 1, 0, 9, 9, 0]);
+    }
+
+    #[test]
+    fn side_data_of_a_webp_is_there_before_it_gets_memory() {
+        let still = encode(&[(Arc::new(sample(9, 9)), 0)], "webp", &SaveOptions::default(), None).unwrap();
+        let with_exif = |size: u32| {
+            let head = [b"VP8X\x0a\0\0\0\x08\0\0\0\x08\0\0\x08\0\0", &still[12..], b"EXIF"].concat();
+            [&b"RIFF\0\x01\0\0WEBP"[..], &head, &size.to_le_bytes(), b"II*\0"].concat()
+        };
+        let too_much = |data: Vec<u8>, format| claims_too_much(&mut Cursor::new(data), format).unwrap();
+        assert!(too_much(with_exif(3 << 30), ImageFormat::WebP) && !too_much(with_exif(3 << 30), ImageFormat::Png));
+        assert!(!too_much(with_exif(4), ImageFormat::WebP) && !too_much(still.clone(), ImageFormat::WebP));
+        for (size, exif) in [(4, Some(b"II*\0".to_vec())), (3 << 30, None)] {
+            let doc = decode(&with_exif(size), Path::new("x.webp"), 0, true).unwrap();
+            assert!(doc.exif == exif && *doc.frames[0].0 == sample(9, 9));
+        }
     }
 
     #[test]
