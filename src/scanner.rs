@@ -594,39 +594,48 @@ impl ScanDialog {
     fn area_fields(&mut self, app: &mut App, ui: &mut Ui, size: [f32; 2]) {
         let before = self.area;
         ui.label(tr("Area"));
-        let mut list = vec![(None, tr("Everything").to_string())];
-        // the glass is often a little smaller than its paper
-        let papers = PAPER.iter().filter(|paper| paper.1 <= size[0] + 2.0 && paper.2 <= size[1] + 2.0);
-        list.extend(
-            papers.map(|paper| (Some([0.0, 0.0, paper.1.min(size[0]), paper.2.min(size[1])]), paper.0.to_string())),
-        );
-        pick(ui, tr("Area"), &mut self.area, list, tr("Own selection"));
+        pick(ui, tr("Area"), &mut self.area, papers(size), tr("Own selection"));
         ui.end_row();
-        let mut area = self.area.unwrap_or([0.0, 0.0, size[0], size[1]]);
-        let shown_area = area;
-        for (index, names) in [[tr("Left"), tr("Top")], [tr("Width"), tr("Height")]].into_iter().enumerate() {
-            ui.label(names.join(if index == 0 { ", " } else { " × " }));
-            ui.horizontal(|ui| {
-                for (axis, name) in names.into_iter().enumerate() {
-                    let most = if index == 0 { size[axis] - 1.0 } else { size[axis] - area[axis] };
-                    let least = index as f32;
-                    number_field(ui, name, &mut area[index * 2 + axis], least..=most.max(least));
-                }
-                ui.label("mm");
-            });
-            ui.end_row();
-        }
+        let shown_area = self.area.unwrap_or([0.0, 0.0, size[0], size[1]]);
+        let area = millimetre_fields(ui, shown_area, size);
         if area != shown_area {
-            // moved to the side, it still has to end on the glass
-            for axis in 0..2 {
-                area[axis + 2] = area[axis + 2].min(size[axis] - area[axis]);
-            }
-            self.area = Some(area);
+            self.area = Some(on_the_glass(area, size));
         }
         if self.area != before {
             self.select_area(app);
         }
     }
+}
+
+/// The areas to choose from: all of the glass, and the papers that lie on it.
+fn papers(size: [f32; 2]) -> Vec<(Option<Area>, String)> {
+    // the glass is often a little smaller than its paper
+    let fitting = PAPER.iter().filter(|paper| paper.1 <= size[0] + 2.0 && paper.2 <= size[1] + 2.0);
+    let named =
+        fitting.map(|paper| (Some([0.0, 0.0, paper.1.min(size[0]), paper.2.min(size[1])]), paper.0.to_string()));
+    std::iter::once((None, tr("Everything").to_string())).chain(named).collect()
+}
+
+/// The fields for the area in two rows: where it begins, and how large it is. Returns what they say now.
+fn millimetre_fields(ui: &mut Ui, mut area: Area, size: [f32; 2]) -> Area {
+    for (index, names) in [[tr("Left"), tr("Top")], [tr("Width"), tr("Height")]].into_iter().enumerate() {
+        ui.label(names.join(if index == 0 { ", " } else { " × " }));
+        ui.horizontal(|ui| {
+            for (axis, name) in names.into_iter().enumerate() {
+                let most = if index == 0 { size[axis] - 1.0 } else { size[axis] - area[axis] };
+                let least = index as f32;
+                number_field(ui, name, &mut area[index * 2 + axis], least..=most.max(least));
+            }
+            ui.label("mm");
+        });
+        ui.end_row();
+    }
+    area
+}
+
+/// The same place, but not larger than what is left of the glass there.
+fn on_the_glass([left, top, width, height]: Area, size: [f32; 2]) -> Area {
+    [left, top, width.min(size[0] - left), height.min(size[1] - top)]
 }
 
 /// A list to choose from; `other` stands there when the value is not in it.
@@ -801,5 +810,16 @@ All options specific to device `hpaio:/net/x':
         assert_eq!(to_millimetres([20, 40, 100, 60], size, pixels), [10.0, 20.0, 50.0, 30.0]);
         assert_eq!(to_pixels([10.0, 20.0, 50.0, 30.0], size, pixels), [20, 40, 100, 60]);
         assert_eq!(to_pixels([199.9, 0.0, 50.0, 300.0], size, pixels), [399, 0, 1, 600]);
+        // moved to the side, it still ends on the glass
+        assert_eq!(on_the_glass([150.0, 20.0, 100.0, 60.0], size), [150.0, 20.0, 50.0, 60.0]);
+    }
+
+    #[test]
+    fn only_papers_that_lie_on_the_glass_are_offered() {
+        // a little smaller than A4
+        let list = papers([215.9, 296.0]);
+        let names: Vec<_> = list.iter().skip(1).map(|(_, name)| name.as_str()).collect();
+        assert_eq!((list[0].0, names), (None, vec!["A4", "A5", "A6", "Letter"]));
+        assert_eq!(list[1].0, Some([0.0, 0.0, 210.0, 296.0]));
     }
 }

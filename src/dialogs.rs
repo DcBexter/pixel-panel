@@ -1,6 +1,6 @@
 //! The windows for everything that needs a question first.
 use crate::batch::{self, Batch, Mode, Progress};
-use crate::conf::{Advance, CaptureOptions, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
+use crate::conf::{Advance, CaptureOptions, Conf, DoubleClick, Look, MouseDrag, SlideshowOptions, Wheel};
 use crate::img::{self, FORMATS, SaveOptions};
 use crate::lang::{mark, tf, tr, tr_any};
 use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
@@ -2509,100 +2509,14 @@ impl Dialog for Settings {
             }
         });
         ui.separator();
-        let config = &mut app.conf;
-        let before = (config.rotate_exif, config.smooth);
+        let before = (app.conf.rotate_exif, app.conf.smooth);
         ui.set_min_height(290.0);
         match self.tab {
-            0 => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Open pictures"));
-                    choice(ui, tr("Open pictures"), &mut config.fit, crate::ui::FITS);
-                });
-                ui.checkbox(&mut config.centered, tr("In the middle of the window"));
-                ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
-                ui.checkbox(&mut config.rotate_exif, tr("Turn photos as the camera was held"));
-                ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Background"));
-                    crate::ui::color_field(ui, tr("Background"), |ui| {
-                        ui.color_edit_button_srgb(&mut config.background)
-                    });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Zoom step in percent (0: fixed steps)"));
-                    with_spoken_name(
-                        ui.add(DragValue::new(&mut config.zoom_step).range(0.0..=200.0)),
-                        tr("Zoom step in percent (0: fixed steps)"),
-                    );
-                });
-                let hint = tr("$D folder, $F file, $X place in the folder, $W $H size, $S file size, $T date");
-                ui.label(tr("Text in full screen"));
-                with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut config.fullscreen_text).desired_width(f32::INFINITY)),
-                    tr("Text in full screen"),
-                )
-                .on_hover_text(hint);
-                ui.label(tr("Text in the slideshow"));
-                with_spoken_name(
-                    ui.add(TextEdit::singleline(&mut config.slideshow_text).desired_width(f32::INFINITY)),
-                    tr("Text in the slideshow"),
-                )
-                .on_hover_text(hint);
-            }
-            1 => {
-                // the wheel does one or the other; with neither it moves the picture
-                if ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture")).changed() {
-                    config.wheel_zooms = false;
-                }
-                if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
-                    config.wheel_browses = false;
-                }
-                ui.checkbox(&mut config.pages_one_by_one, tr("Show the pages of a PDF or TIFF one at a time"));
-                ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
-                ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
-                ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));
-            }
-            2 => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Steps that can be undone"));
-                    number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
-                });
-                ui.separator();
-                let key = config.keys.text(Command::Save).map_or(String::new(), |key| format!("  ({key})"));
-                ui.label(crate::ui::bold(format!("{}{key}", tr("Save"))));
-                for extension in ["jpg", "png", "tif"] {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
-                        ui.vertical(|ui| save_options(ui, extension, &mut config.save_options));
-                    });
-                }
-            }
+            0 => viewing_ui(ui, &mut app.conf),
+            1 => browsing_ui(ui, &mut app.conf),
+            2 => editing_ui(ui, &mut app.conf),
             Self::KEYS => self.keys.list_ui(app, ui, 290.0),
-            _ => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Look"));
-                    let old = config.look;
-                    ui.radio_value(&mut config.look, Look::System, tr("Like the system"));
-                    ui.radio_value(&mut config.look, Look::Light, tr("Light"));
-                    ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
-                    if old != config.look {
-                        crate::ui::choose_look(&app.ctx, config.look);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr("Size of the toolbar"));
-                    with_spoken_name(
-                        slider(ui, Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
-                        tr("Size of the toolbar"),
-                    );
-                });
-                let mut on = !config.update.off;
-                if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
-                    config.update.off = !on;
-                }
-                ui.add_space(step::S);
-                ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
-            }
+            _ => program_ui(ui, &mut app.conf),
         }
         if before != (app.conf.rotate_exif, app.conf.smooth) {
             app.view.changed();
@@ -2619,6 +2533,101 @@ impl Dialog for Settings {
         }
         !close
     }
+}
+
+/// How a picture is shown.
+fn viewing_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Open pictures"));
+        choice(ui, tr("Open pictures"), &mut config.fit, crate::ui::FITS);
+    });
+    ui.checkbox(&mut config.centered, tr("In the middle of the window"));
+    ui.checkbox(&mut config.smooth, tr("Smooth when zooming"));
+    ui.checkbox(&mut config.rotate_exif, tr("Turn photos as the camera was held"));
+    ui.checkbox(&mut config.checkers, tr("Show transparency as squares"));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Background"));
+        crate::ui::color_field(ui, tr("Background"), |ui| ui.color_edit_button_srgb(&mut config.background));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Zoom step in percent (0: fixed steps)"));
+        with_spoken_name(
+            ui.add(DragValue::new(&mut config.zoom_step).range(0.0..=200.0)),
+            tr("Zoom step in percent (0: fixed steps)"),
+        );
+    });
+    let hint = tr("$D folder, $F file, $X place in the folder, $W $H size, $S file size, $T date");
+    ui.label(tr("Text in full screen"));
+    with_spoken_name(
+        ui.add(TextEdit::singleline(&mut config.fullscreen_text).desired_width(f32::INFINITY)),
+        tr("Text in full screen"),
+    )
+    .on_hover_text(hint);
+    ui.label(tr("Text in the slideshow"));
+    with_spoken_name(
+        ui.add(TextEdit::singleline(&mut config.slideshow_text).desired_width(f32::INFINITY)),
+        tr("Text in the slideshow"),
+    )
+    .on_hover_text(hint);
+}
+
+/// How one gets from picture to picture.
+fn browsing_ui(ui: &mut Ui, config: &mut Conf) {
+    // the wheel does one or the other; with neither it moves the picture
+    if ui.checkbox(&mut config.wheel_browses, tr("The mouse wheel goes to the next picture")).changed() {
+        config.wheel_zooms = false;
+    }
+    if ui.checkbox(&mut config.wheel_zooms, tr("The mouse wheel zooms without Ctrl")).changed() {
+        config.wheel_browses = false;
+    }
+    ui.checkbox(&mut config.pages_one_by_one, tr("Show the pages of a PDF or TIFF one at a time"));
+    ui.checkbox(&mut config.loop_folder, tr("After the last picture comes the first one"));
+    ui.checkbox(&mut config.ask_delete, tr("Ask before deleting"));
+    ui.checkbox(&mut config.zoom_lock, tr("Keep the zoom for the next picture"));
+}
+
+/// What is kept while editing, and how files are saved.
+fn editing_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Steps that can be undone"));
+        number_field(ui, tr("Steps that can be undone"), &mut config.undo_steps, 0..=20);
+    });
+    ui.separator();
+    let key = config.keys.text(Command::Save).map_or(String::new(), |key| format!("  ({key})"));
+    ui.label(crate::ui::bold(format!("{}{key}", tr("Save"))));
+    for extension in ["jpg", "png", "tif"] {
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(50.0, 24.0), egui::Label::new(extension.to_uppercase()));
+            ui.vertical(|ui| save_options(ui, extension, &mut config.save_options));
+        });
+    }
+}
+
+/// The window of the program, and where its settings are.
+fn program_ui(ui: &mut Ui, config: &mut Conf) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Look"));
+        let old = config.look;
+        ui.radio_value(&mut config.look, Look::System, tr("Like the system"));
+        ui.radio_value(&mut config.look, Look::Light, tr("Light"));
+        ui.radio_value(&mut config.look, Look::Dark, tr("Dark"));
+        if old != config.look {
+            crate::ui::choose_look(ui.ctx(), config.look);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("Size of the toolbar"));
+        with_spoken_name(
+            slider(ui, Slider::new(&mut config.icon_size, 14.0..=48.0).step_by(2.0)),
+            tr("Size of the toolbar"),
+        );
+    });
+    let mut on = !config.update.off;
+    if ui.checkbox(&mut on, tr("Look for updates at start (every 6 hours at most)")).changed() {
+        config.update.off = !on;
+    }
+    ui.add_space(step::S);
+    ui.label(RichText::new(tf("The settings are in {}", &[&crate::conf::settings_dir().display()])).weak());
 }
 
 /// One button per file type; returns the type whose button was clicked.
