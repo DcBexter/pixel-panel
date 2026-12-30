@@ -55,7 +55,6 @@ impl Rig {
         }
     }
 
-    #[cfg(not(windows))]
     fn wait_for_label(&mut self, label: &str) {
         use egui_kittest::kittest::Queryable;
         let begin = Instant::now();
@@ -488,6 +487,7 @@ pub static LANGUAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Opens every window in every language. The test library stops at letters the font does not have.
 #[test]
 fn every_dialog_in_every_language() {
+    use egui_kittest::kittest::Queryable;
     let _language = LANGUAGE.lock();
     let mut rig = Rig::new(2);
     rig.app().conf.batch.changes =
@@ -504,6 +504,9 @@ fn every_dialog_in_every_language() {
             rig.h.run_steps(2);
             // every field has a name for programs that read the screen aloud
             assert_eq!(rig.h.unnamed_widgets(), Vec::<String>::new(), "{command:?}");
+            // its buttons say what they do
+            let ok = rig.h.query_all_by_role_and_label(egui::accesskit::Role::Button, tr("OK"));
+            assert_eq!(ok.count(), 0, "{command:?}");
             rig.app().close_dialog();
             if rig.app().update.is_open() {
                 rig.h.key_press(Key::Escape);
@@ -591,6 +594,7 @@ fn a_key_is_changed_by_clicks() {
     assert!(rig.app().in_thumbs && !rig.app().fullscreen);
     rig.key(NONE, Key::F1);
     click(&mut rig, "Reset all keys");
+    press(&mut rig, NONE, Key::Enter);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
@@ -1033,6 +1037,7 @@ fn a_key_is_changed_in_the_settings() {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close), "{size}: {close}");
     }
     click(&mut rig, "Reset all keys");
+    press(&mut rig, NONE, Key::Enter);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs));
     rig.h.key_press(Key::Escape);
     rig.h.run_steps(2);
@@ -1609,7 +1614,7 @@ fn a_new_picture_that_is_too_large_is_told_in_the_language_of_the_person() {
     dialog.size = [30_000, 30_000];
     rig.app().open_dialog(dialog);
     rig.h.run_steps(2);
-    rig.h.get_by_label("OK").click();
+    rig.h.get_by_label("Create").click();
     rig.h.run_steps(2);
     assert_eq!(rig.app().message.as_ref().map(|message| message.1.as_str()), Some("The picture would be too large."));
 }
@@ -1808,6 +1813,100 @@ fn bytes_and_reports_can_be_read_with_the_keys() {
     rig.h.run_steps(2);
     rig.wait(|app| app.job.is_none() && app.dialog.is_some());
     read(&mut rig, "Done: 0, not possible: 60", "gone59.png: ");
+}
+
+/// Before and during a search the empty list says nothing, after it that there is nothing.
+#[test]
+fn a_search_without_result_says_so() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(2);
+    let folder = rig.dir.path().to_path_buf();
+    rig.app().open_dialog(dialogs::Search::new(folder));
+    rig.h.run_steps(3);
+    let search = |rig: &mut Rig, text: &str| {
+        rig.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name contains").focus();
+        rig.h.run_steps(2);
+        rig.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        rig.h.event(egui::Event::Text(text.into()));
+        rig.h.run_steps(2);
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Search").click();
+        rig.h.run_steps(2);
+    };
+    assert!(rig.h.query_by_label("Nothing found").is_none(), "nobody has searched yet");
+    search(&mut rig, "zzz");
+    rig.wait_for_label("Nothing found");
+    search(&mut rig, "p2");
+    rig.wait_for_label("p2.png");
+    assert!(rig.h.query_by_label("Nothing found").is_none());
+}
+
+/// The fields of a new picture have a name that can be seen, and it belongs to them.
+#[test]
+fn the_fields_of_a_new_picture_have_names() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().open_dialog(dialogs::NewPicture::default());
+    rig.h.run_steps(3);
+    for name in ["Width", "Height", "Colour"] {
+        let shown = rig.h.get_by_role_and_label(egui::accesskit::Role::Label, name);
+        let label = shown.accesskit_node().id();
+        let field = rig.h.root().children_recursive().find(|node| {
+            let node = node.accesskit_node();
+            node.labelled_by().any(|by| by.id() == label)
+        });
+        let field = field.unwrap_or_else(|| panic!("{name} belongs to nothing"));
+        assert!(field.rect().left() > shown.rect().right() && field.rect().y_range().contains(shown.rect().center().y));
+    }
+}
+
+#[test]
+fn the_window_for_plugins_names_their_folder() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().run(Command::Plugins);
+    rig.h.run_steps(3);
+    let folder = conf::settings_dir().join("Plugins");
+    assert!(rig.h.query_by_label(&folder.display().to_string()).is_some());
+}
+
+/// The keys the person has chosen are not lost by one click, and the window comes back after the answer.
+#[test]
+fn resetting_all_keys_asks_first() {
+    let _language = LANGUAGE.lock();
+    use egui_kittest::kittest::Queryable;
+    let mut rig = Rig::new(0);
+    rig.h.step();
+    rig.app().conf.keys.set(Command::Open, &[(0, Key::K)]);
+    let click = |rig: &mut Rig, name: &str| {
+        rig.h.get_by_role_and_label(egui::accesskit::Role::Button, name).click();
+        rig.h.run_steps(4);
+    };
+    let title = |rig: &mut Rig| rig.app().dialog.as_ref().map(|dialog| dialog.title());
+    for (command, window) in [(Command::Help, "Keys and mouse"), (Command::Settings, "Settings")] {
+        rig.app().run(command);
+        rig.h.run_steps(3);
+        if command == Command::Settings {
+            click(&mut rig, "Key bindings");
+        }
+        for (key, still) in [(Key::Escape, true), (Key::Tab, true), (Key::Enter, false)] {
+            rig.app().conf.keys.set(Command::Open, &[(0, Key::K)]);
+            click(&mut rig, "Reset all keys");
+            assert_eq!(title(&mut rig).as_deref(), Some("Reset all keys"));
+            press(&mut rig, NONE, key);
+            if key == Key::Tab {
+                // from there on to Cancel
+                press(&mut rig, NONE, Key::Enter);
+            }
+            assert_eq!(rig.app().conf.keys.is_changed(Command::Open), still, "{key:?}");
+            assert_eq!(title(&mut rig).as_deref(), Some(window));
+            assert!(rig.h.query_by_label("Click a key to change it.").is_some());
+        }
+    }
 }
 
 /// In every dialog and in small windows too: Tab goes round in the dialog.

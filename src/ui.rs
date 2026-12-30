@@ -139,13 +139,14 @@ pub fn bold(text: impl Into<String>) -> egui::RichText {
 }
 
 /// A button that shows a colour, with a line around it: white is not to be seen on white otherwise.
-pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {
+pub fn color_field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
     ui.scope(|ui| {
         // egui paints the line with the fill
         let inactive = &mut ui.visuals_mut().widgets.inactive;
         inactive.bg_fill = inactive.bg_stroke.color;
-        with_spoken_name(add(ui), name);
-    });
+        with_spoken_name(add(ui), name)
+    })
+    .inner
 }
 
 /// Gives a field a name for programs that read the screen aloud.

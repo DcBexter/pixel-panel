@@ -7,11 +7,11 @@ use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
-use rust_bausteine::look::{icon, slider, step};
+use rust_bausteine::look::{icon, row, slider, step};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::sync::Arc;
 use std::time::Duration;
 
 pub trait Dialog {
@@ -77,8 +77,8 @@ fn compare_button(ui: &mut Ui) -> bool {
     response.is_pointer_button_down_on() || response.has_focus() && ui.input(|input| input.key_down(Key::Space))
 }
 
-fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) {
-    crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color));
+fn color_field(ui: &mut Ui, name: &str, color: &mut [u8; 4]) -> egui::Response {
+    crate::ui::color_field(ui, name, |ui| ui.color_edit_button_srgba_unmultiplied(color))
 }
 
 pub fn number_field<N: egui::emath::Numeric>(
@@ -146,11 +146,17 @@ pub struct Confirm {
     title: String,
     text: String,
     then: Option<Then>,
+    /// the window that asked, which comes back after the answer
+    back: Option<Box<dyn Dialog>>,
 }
 
 impl Confirm {
     pub fn new(title: &str, text: String, then: impl FnOnce(&mut App) + Send + 'static) -> Self {
-        Self { title: title.into(), text, then: Some(Box::new(then)) }
+        Self { title: title.into(), text, then: Some(Box::new(then)), back: None }
+    }
+
+    fn back_to(self, dialog: impl Dialog + 'static) -> Self {
+        Self { back: Some(Box::new(dialog)), ..self }
     }
 }
 
@@ -172,6 +178,12 @@ impl Dialog for Confirm {
                 }
                 false
             }
+        }
+    }
+
+    fn closed(&mut self, app: &mut App) {
+        if let Some(back) = self.back.take() {
+            app.dialog = Some(back);
         }
     }
 }
@@ -499,6 +511,8 @@ struct Files {
     current: Option<usize>,
     /// what was added, while the folders in it are being read
     coming: Vec<Receiver<Vec<PathBuf>>>,
+    /// stands in the list while it is empty
+    empty_text: &'static str,
 }
 
 impl Files {
@@ -547,12 +561,18 @@ impl Files {
 
     /// The scrollable list; a click selects a file.
     fn list_ui(&mut self, ui: &mut Ui, height: f32) {
+        // one row tall like the files, so that nothing below it moves
+        let rows = if self.list.is_empty() && !self.empty_text.is_empty() { 1 } else { self.list.len() };
         ScrollArea::vertical()
             .id_salt("files")
             .max_height(height)
             .min_scrolled_height(height)
             .auto_shrink(false)
-            .show_rows(ui, 20.0, self.list.len(), |ui, rows| {
+            .show_rows(ui, 20.0, rows, |ui, rows| {
+                if self.list.is_empty() {
+                    ui.label(RichText::new(self.empty_text).weak());
+                    return;
+                }
                 for index in rows {
                     let response = ui.add(
                         egui::Button::selectable(self.current == Some(index), file_name(&self.list[index]))
@@ -1133,6 +1153,7 @@ impl Search {
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
                     Err(_) => {
                         self.running = None;
+                        self.found.empty_text = tr("Nothing found");
                         break;
                     }
                 }
@@ -1654,11 +1675,15 @@ impl KeysAndMouse {
         );
     }
 
-    fn reset_button(&mut self, app: &mut App, ui: &mut Ui) {
+    /// Asks first, and comes back to `window` afterwards.
+    fn reset_button(app: &mut App, ui: &mut Ui, window: impl Dialog + 'static) {
         if button(ui, tr("Reset all keys")) {
-            *self = Self::default();
-            app.conf.keys = Default::default();
-            app.store_settings();
+            let question = tr("Discard all changes to the keys? The mouse stays as it is.").into();
+            let ask = Confirm::new(tr("Reset all keys"), question, |app| {
+                app.conf.keys = Default::default();
+                app.store_settings();
+            });
+            app.open_dialog(ask.back_to(window));
         }
     }
 }
@@ -1679,7 +1704,7 @@ impl Dialog for KeysAndMouse {
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let close = main_button(ui, tr("Close"));
-        self.reset_button(app, ui);
+        Self::reset_button(app, ui, Self::default());
         !close
     }
 }
@@ -1722,7 +1747,7 @@ impl Dialog for Selection {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        answer(ui, tr("OK")).is_none_or(|yes| {
+        answer(ui, tr("Select")).is_none_or(|yes| {
             if !yes {
                 app.selection = None;
             }
@@ -1896,16 +1921,13 @@ impl Dialog for NewPicture {
     }
 
     fn show(&mut self, _: &mut App, ui: &mut Ui) {
-        ui.horizontal_wrapped(|ui| {
-            number_field(ui, tr("Width"), &mut self.size[0], 1..=30_000);
-            ui.label("×");
-            number_field(ui, tr("Height"), &mut self.size[1], 1..=30_000);
-            color_field(ui, tr("Background"), &mut self.back);
-        });
+        row(ui, tr("Width"), |ui| number_field(ui, tr("Width"), &mut self.size[0], 1..=30_000));
+        row(ui, tr("Height"), |ui| number_field(ui, tr("Height"), &mut self.size[1], 1..=30_000));
+        row(ui, tr("Colour"), |ui| color_field(ui, tr("Colour"), &mut self.back));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        match answer(ui, tr("OK")) {
+        match answer(ui, tr("Create")) {
             Some(true) => {
                 if img::check_size(self.size[0], self.size[1]).is_err() {
                     app.error(tr("The picture would be too large."));
@@ -1989,7 +2011,7 @@ impl Dialog for Turn {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.op())
+        finish(app, answer(ui, tr("Rotate")), || self.op())
     }
 }
 
@@ -2173,7 +2195,7 @@ impl Dialog for Canvas {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Canvas { add: self.add, back: self.back })
+        finish(app, answer(ui, tr("Apply")), || Op::Canvas { add: self.add, back: self.back })
     }
 }
 
@@ -2206,7 +2228,7 @@ impl Dialog for FrameDialog {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Frame(self.rings.clone()))
+        finish(app, answer(ui, tr("Add frame")), || Op::Frame(self.rings.clone()))
     }
 }
 
@@ -2239,7 +2261,7 @@ impl Dialog for Depth {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Depth { colors: self.colors, dither: self.dither, gray: self.gray })
+        finish(app, answer(ui, tr("Apply")), || Op::Depth { colors: self.colors, dither: self.dither, gray: self.gray })
     }
 }
 
@@ -2306,7 +2328,7 @@ impl Dialog for ColorsDialog {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || Op::Colors(self.0))
+        finish(app, answer(ui, tr("Adjust colours")), || Op::Colors(self.0))
     }
 }
 
@@ -2354,7 +2376,7 @@ impl Dialog for Effects {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.all[self.at].1.clone())
+        finish(app, answer(ui, tr("Apply")), || self.all[self.at].1.clone())
     }
 }
 
@@ -2410,7 +2432,7 @@ impl Dialog for Replace {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        finish(app, answer(ui, tr("OK")), || self.op())
+        finish(app, answer(ui, tr("Replace colour")), || self.op())
     }
 }
 
@@ -2562,7 +2584,7 @@ impl Dialog for Settings {
             app.store_settings();
         }
         if self.tab == Self::KEYS {
-            self.keys.reset_button(app, ui);
+            KeysAndMouse::reset_button(app, ui, Self { tab: Self::KEYS, ..Default::default() });
         }
         !close
     }
@@ -2780,6 +2802,11 @@ fn plugin_ui(ui: &mut Ui, app: &mut App, plugin: &plugin::Plugin) {
     });
 }
 
+/// Where the plugins of the person are.
+fn plugins_folder() -> PathBuf {
+    crate::conf::settings_dir().join("Plugins")
+}
+
 pub struct Plugins;
 
 impl Dialog for Plugins {
@@ -2800,16 +2827,16 @@ impl Dialog for Plugins {
         }
         let changed =
             plugin::all().iter().any(|installed| installed.disabled != app.conf.plugins_off.contains(&installed.key()));
-        ui.label(if changed {
-            tr("Changes count from the next start.")
-        } else {
-            tr("Put more plugins into this folder:")
-        });
+        if changed {
+            ui.label(tr("Changes count from the next start."));
+        }
+        ui.label(tr("Put more plugins into this folder:"));
+        ui.add(egui::Label::new(plugins_folder().display().to_string()).wrap().selectable(true));
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
         let close = main_button(ui, tr("Close"));
-        let dir = crate::conf::settings_dir().join("Plugins");
+        let dir = plugins_folder();
         if button(ui, tr("Open the folder for plugins"))
             && let Err(error) = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir))
         {
