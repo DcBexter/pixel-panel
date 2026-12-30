@@ -711,24 +711,30 @@ pub fn apply_ops(frames: &mut crate::Frames, ops: &[Op], part: Option<Rect>) -> 
     if ops.is_empty() {
         return Ok(());
     }
-    // those of the same size become equally large
-    for alike in frames.chunk_by_mut(|a, b| a.0.dimensions() == b.0.dimensions()) {
-        let mut left = alike.len() as u64;
-        for (frame, _) in alike {
-            // whoever else has the frame keeps it, for example to undo the change
-            let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
-            let picture = Arc::make_mut(frame);
-            ops.iter().try_for_each(|op| op.run(picture, part))?;
-            left -= 1;
-            let more = left.saturating_mul(picture.len().saturating_sub(freed) as u64);
-            // Linux promises more than there is, and ends the program later
-            let free = if cfg!(windows) { None } else { crate::sys::free_memory() };
-            if more > 0 && (free.is_some_and(|free| more > free) || !img::can_be_had(more)) {
-                return Err(tr(img::TOO_LARGE).into());
-            }
+    let mut alike = frames.chunk_by_mut(|a, b| a.0.dimensions() == b.0.dimensions());
+    alike.try_for_each(|frames| apply_to_alike(frames, ops, part))
+}
+
+/// The same for frames of one size, which become equally large.
+fn apply_to_alike(frames: &mut [(Arc<image::RgbaImage>, u32)], ops: &[Op], part: Option<Rect>) -> Result<(), String> {
+    let mut left = frames.len() as u64;
+    for (frame, _) in frames {
+        // whoever else has the frame keeps it, for example to undo the change
+        let freed = if Arc::strong_count(frame) > 1 { 0 } else { frame.len() };
+        let picture = Arc::make_mut(frame);
+        ops.iter().try_for_each(|op| op.run(picture, part))?;
+        left -= 1;
+        if !is_room_for(left.saturating_mul(picture.len().saturating_sub(freed) as u64)) {
+            return Err(tr(img::TOO_LARGE).into());
         }
     }
     Ok(())
+}
+
+fn is_room_for(bytes: u64) -> bool {
+    // Linux promises more than there is, and ends the program later
+    let free = if cfg!(windows) || bytes == 0 { None } else { crate::sys::free_memory() };
+    free.is_none_or(|free| bytes <= free) && img::can_be_had(bytes)
 }
 
 /// A page that was read just now, with the changes.
