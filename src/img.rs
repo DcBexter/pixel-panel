@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Instant, SystemTime};
+use tiff::encoder::{Predictor, Rational, TiffEncoder};
+use tiff::tags::{CompressionMethod, PhotometricInterpretation, ResolutionUnit, SampleFormat, Tag};
 use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::{JpegDecoder, JpegScale};
@@ -553,8 +555,8 @@ pub fn is_opaque(img: &RgbaImage) -> bool {
     img.par_chunks(1 << 20).all(|chunk| chunk.iter().skip(3).step_by(4).all(|&a| a == 255))
 }
 
-/// The picture without transparency, on white.
-pub fn rgb_on_white(img: &RgbaImage) -> Vec<u8> {
+/// The pixels without transparency, on white.
+pub fn rgb_on_white(img: &[u8]) -> Vec<u8> {
     let mut out = vec![0; img.len() / 4 * 3];
     out.par_chunks_mut(3 << 16).zip(img.par_chunks(4 << 16)).for_each(|(out, source)| {
         for (to, [r, g, b, a]) in out.as_chunks_mut::<3>().0.iter_mut().zip(source.as_chunks::<4>().0) {
@@ -989,29 +991,90 @@ fn icon_sizes(img: &RgbaImage) -> image::ImageResult<Vec<ico::IcoFrame<'static>>
     [16, 24, 32, 48, 64, 128, 256].into_iter().filter(|&size| size <= side.max(16)).map(square).collect()
 }
 
+/// The same file that `write_image` of the library makes, but packed on all cores: a page consists of strips that do not
+/// depend on each other.
 fn tiff_file(frames: &[(Arc<RgbaImage>, u32)], opt: &SaveOptions) -> Result<Vec<u8>, String> {
-    use tiff::encoder::{Compression, TiffEncoder, colortype};
-    let mut out = Cursor::new(Vec::new());
     let packing = match opt.tiff_packing {
-        0 => Compression::Uncompressed,
-        2 => Compression::Deflate(Default::default()),
-        3 => Compression::Packbits,
-        _ => Compression::Lzw,
+        0 => CompressionMethod::None,
+        2 => CompressionMethod::Deflate,
+        3 => CompressionMethod::PackBits,
+        _ => CompressionMethod::LZW,
     };
+    let solid: Vec<bool> = frames.par_iter().map(|(img, _)| is_opaque(img)).collect();
+    let pages = || frames.iter().zip(&solid).map(|((img, _), solid)| (img, *solid));
+    if pages().any(|(img, _)| img.is_empty()) {
+        return Err("TIFF: 0".into());
+    }
+    let strips: Vec<_> = pages()
+        .flat_map(|(img, solid)| {
+            let row = img.width() as usize * 4;
+            img.chunks(row * rows_in_strip(img, solid, packing)).map(move |strip| (strip, solid))
+        })
+        .collect();
+    // about a megabyte for each core at once, so that a large page does not lie in memory twice
+    let at_once = rayon::current_num_threads() * if packing == CompressionMethod::PackBits { 64 } else { 1 };
+    let mut packed = strips.chunks(at_once).flat_map(|some| {
+        some.par_iter().map(|(strip, solid)| packed_strip(strip, *solid, packing)).collect::<Vec<_>>()
+    });
+    let mut out = Cursor::new(Vec::new());
     let mut write = || -> tiff::TiffResult<()> {
-        let mut encoder = TiffEncoder::new(&mut out)?.with_compression(packing);
-        for (frame, _) in frames {
-            let (width, height) = frame.dimensions();
-            if is_opaque(frame) {
-                encoder.write_image::<colortype::RGB8>(width, height, &rgb_on_white(frame))?;
-            } else {
-                encoder.write_image::<colortype::RGBA8>(width, height, frame)?;
-            }
-        }
-        Ok(())
+        let mut encoder = TiffEncoder::new(&mut out)?;
+        pages().try_for_each(|(img, solid)| tiff_page(&mut encoder, img, solid, packing, &mut packed))
     };
     write().map_err(|error| error.to_string())?;
     Ok(out.into_inner())
+}
+
+fn rows_in_strip(img: &RgbaImage, solid: bool, packing: CompressionMethod) -> usize {
+    // PackBits must not go on from one row to the next
+    let row = img.width() as usize * if solid { 3 } else { 4 };
+    if packing == CompressionMethod::PackBits { 1 } else { 1_000_000_usize.div_ceil(row) }
+}
+
+fn packed_strip(strip: &[u8], solid: bool, packing: CompressionMethod) -> std::io::Result<Cow<'_, [u8]>> {
+    use tiff::encoder::compression::{CompressionAlgorithm, Deflate, Lzw, Packbits};
+    let pixels = if solid { Cow::Owned(rgb_on_white(strip)) } else { Cow::Borrowed(strip) };
+    let mut out = Vec::new();
+    match packing {
+        CompressionMethod::Deflate => Deflate::default().write_to(&mut out, &pixels)?,
+        CompressionMethod::PackBits => Packbits.write_to(&mut out, &pixels)?,
+        CompressionMethod::LZW => Lzw.write_to(&mut out, &pixels)?,
+        _ => return Ok(pixels),
+    };
+    Ok(out.into())
+}
+
+/// Writes the next page; `packed` gives its strips.
+fn tiff_page<'a>(
+    encoder: &mut TiffEncoder<&mut Cursor<Vec<u8>>>,
+    img: &RgbaImage,
+    solid: bool,
+    packing: CompressionMethod,
+    packed: &mut impl Iterator<Item = std::io::Result<Cow<'a, [u8]>>>,
+) -> tiff::TiffResult<()> {
+    let (channels, rows) = (if solid { 3 } else { 4 }, rows_in_strip(img, solid, packing));
+    let mut page = encoder.image_directory()?;
+    page.write_tag(Tag::ImageWidth, img.width())?;
+    page.write_tag(Tag::ImageLength, img.height())?;
+    page.write_tag(Tag::Compression, packing.to_u16())?;
+    page.write_tag(Tag::Predictor, Predictor::None.to_u16())?;
+    page.write_tag(Tag::PhotometricInterpretation, PhotometricInterpretation::RGB.to_u16())?;
+    page.write_tag(Tag::RowsPerStrip, u32::try_from(rows)?)?;
+    page.write_tag(Tag::SamplesPerPixel, channels as u16)?;
+    page.write_tag(Tag::XResolution, Rational { n: 1, d: 1 })?;
+    page.write_tag(Tag::YResolution, Rational { n: 1, d: 1 })?;
+    page.write_tag(Tag::ResolutionUnit, ResolutionUnit::None.to_u16())?;
+    let (mut places, mut lengths) = (Vec::new(), Vec::new());
+    for strip in packed.take((img.height() as usize).div_ceil(rows)) {
+        let strip = strip?;
+        places.push(u32::try_from(page.write_data(&*strip)?)?);
+        lengths.push(u32::try_from(strip.len())?);
+    }
+    page.write_tag(Tag::BitsPerSample, &[8_u16; 4][..channels])?;
+    page.write_tag(Tag::SampleFormat, &[SampleFormat::Uint.to_u16(); 4][..channels])?;
+    page.write_tag(Tag::StripOffsets, &places[..])?;
+    page.write_tag(Tag::StripByteCounts, &lengths[..])?;
+    page.finish()
 }
 
 /// A small version for the overview, from the preview inside the file when there is one large enough.
@@ -1286,6 +1349,48 @@ mod tests {
         // pages of different sizes all fit into the GIF
         let doc = decode(&encode(&pages, "gif", &SaveOptions::default(), None).unwrap(), Path::new("x.gif"), 0, true);
         assert_eq!(doc.unwrap().frames[2].0.dimensions(), (30, 31));
+    }
+
+    #[test]
+    fn a_tiff_file_is_the_one_of_the_library() {
+        use tiff::encoder::{Compression, colortype};
+        let noisy = |width: u32, height: u32, alpha: u8| {
+            // flat on the left, so that there is something to pack
+            let byte = |x: u32, y: u32| if x < width / 2 { 9 } else { ((x * 31) ^ (y * 17)) as u8 };
+            RgbaImage::from_fn(width, height, |x, y| image::Rgba([byte(x, y), byte(y, x), byte(x + y, x), alpha]))
+        };
+        // several strips on a page, some that end in the middle, tiny pages and one that can be seen through
+        let sizes = [(1300, 700, 255), (1300, 700, 128), (1, 1, 255), (3, 900, 0), (400, 1, 255), (900, 1200, 254)];
+        let pages = sizes.map(|(width, height, alpha)| (Arc::new(noisy(width, height, alpha)), 0));
+        let packings = [
+            Compression::Uncompressed,
+            Compression::Lzw,
+            Compression::Deflate(Default::default()),
+            Compression::Packbits,
+        ];
+        for (number, packing) in packings.into_iter().enumerate() {
+            let mut expected = Cursor::new(Vec::new());
+            let mut encoder = TiffEncoder::new(&mut expected).unwrap().with_compression(packing);
+            for (img, _) in &pages {
+                let (width, height) = img.dimensions();
+                if is_opaque(img) {
+                    encoder.write_image::<colortype::RGB8>(width, height, &rgb_on_white(img)).unwrap();
+                } else {
+                    encoder.write_image::<colortype::RGBA8>(width, height, img).unwrap();
+                }
+            }
+            let data = encode(&pages, "tif", &SaveOptions { tiff_packing: number as u8, ..Default::default() }, None);
+            let data = data.unwrap();
+            assert!(data == expected.into_inner(), "{number}");
+            for (index, (img, _)) in pages.iter().enumerate() {
+                assert!(
+                    decode(&data, Path::new("x.tif"), index, true).unwrap().frames[0].0 == *img,
+                    "{number}, {index}"
+                );
+            }
+        }
+        let nothing = [(Arc::new(RgbaImage::new(0, 5)), 0)];
+        assert!(encode(&nothing, "tif", &SaveOptions::default(), None).is_err());
     }
 
     #[test]
