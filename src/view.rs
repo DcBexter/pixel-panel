@@ -96,7 +96,66 @@ pub enum Drag {
     Scroll,
 }
 
+/// What the wheel and the fingers on a touchpad did since the last frame.
+struct WheelTurn {
+    /// up is positive
+    lines: f32,
+    ctrl: bool,
+    shift: bool,
+    /// in points, a little with every frame
+    delta: Vec2,
+    /// 1 without one
+    pinch: f32,
+    scrolling: bool,
+    events: Vec<egui::Event>,
+}
+
+impl WheelTurn {
+    fn read(input: &egui::InputState) -> Self {
+        let (events, scrolling) = (input.events.clone(), input.is_scrolling());
+        let (lines, ctrl) = wheel_lines(events.clone());
+        Self {
+            lines,
+            ctrl,
+            shift: input.modifiers.shift,
+            delta: if ctrl { vec2(0.0, lines * 50.0) } else { input.smooth_scroll_delta() },
+            // egui makes a pinch of the wheel with ctrl, for some frames
+            pinch: if scrolling { 1.0 } else { input.zoom_delta() },
+            scrolling,
+            events,
+        }
+    }
+}
+
+/// What a turn of the wheel is there for.
+enum WheelMeaning {
+    ZoomStep,
+    Pinch,
+    /// the pages one below the other
+    Pages,
+    /// one page at a time
+    ThroughPages,
+    /// a page from side to side
+    Sideways,
+    /// another file
+    Browse,
+    Move,
+    Nothing,
+}
+
 impl View {
+    /// Adds up how far the wheel goes on at the edge of a page. True: far enough for the next one.
+    fn goes_past_edge(&mut self, lines: f32, height: f32, area: f32) -> bool {
+        let half = area / self.zoom / 2.0;
+        let left = if lines < 0.0 { height - self.center.y - half } else { self.center.y - half };
+        // touchpads send many small steps, a page turns only after a whole one
+        let before = if self.past_edge * lines < 0.0 { 0.0 } else { self.past_edge };
+        let past = if left * self.zoom > 1.0 { 0.0 } else { before + lines };
+        let is_enough = past.abs() > 0.99;
+        self.past_edge = if is_enough { 0.0 } else { past };
+        is_enough
+    }
+
     /// The picture is another one than before.
     pub fn changed(&mut self) {
         self.textures.clear();
@@ -552,81 +611,64 @@ impl App {
         if !response.contains_pointer() {
             return;
         }
-        let (mut delta, mut pinch, events, scrolling) = ui.input(|input| {
-            (input.smooth_scroll_delta(), input.zoom_delta(), input.events.clone(), input.is_scrolling())
-        });
-        let (lines, ctrl) = wheel_lines(events.clone());
+        let turn = ui.input(WheelTurn::read);
+        let area = self.view.area.size() * ui.pixels_per_point();
+        let way = turn.delta * ui.pixels_per_point() / self.view.zoom;
+        match self.meaning_of(&turn, size, area) {
+            WheelMeaning::ZoomStep => self.zoom_step(turn.lines > 0.0, pos),
+            WheelMeaning::Pinch => self.zoom_to(self.view.zoom * turn.pinch, pos),
+            WheelMeaning::Pages => self.wheel_pages(&turn.events, if turn.ctrl { 0.0 } else { turn.delta.x }),
+            WheelMeaning::ThroughPages => self.wheel_through_pages(turn.lines, way, turn.scrolling, size.y, area.y),
+            WheelMeaning::Sideways => self.wheel_through_pages(0.0, way, turn.scrolling, size.y, area.y),
+            WheelMeaning::Browse => self.wheel_browse(turn.lines),
+            WheelMeaning::Move => self.view.center -= way,
+            WheelMeaning::Nothing => {}
+        }
+    }
+
+    /// What the person wants with it, by the settings and by what is shown. `size` is that of the picture, `area` that
+    /// of the window in pixels of the screen.
+    fn meaning_of(&self, turn: &WheelTurn, size: Vec2, area: Vec2) -> WheelMeaning {
         let has_pages = self.has_pages();
-        let wheel = match (ctrl, self.conf.wheel(), self.conf.mouse.ctrl_wheel) {
+        let wheel = match (turn.ctrl, self.conf.wheel(), self.conf.mouse.ctrl_wheel) {
             // when both would zoom, ctrl is free to go through the pages
             (true, Wheel::Zoom, Wheel::Zoom) if has_pages => Wheel::Browse,
             (true, _, with_ctrl) => with_ctrl,
             (false, without, _) => without,
         };
-        if scrolling {
-            // egui makes a pinch of the wheel with ctrl, for some frames
-            pinch = 1.0;
-        }
-        if ctrl {
-            delta = vec2(0.0, lines * 50.0);
+        if wheel == Wheel::Zoom && turn.lines != 0.0 {
+            return WheelMeaning::ZoomStep;
         }
         // without lines it may be a pinch
-        if wheel == Wheel::Zoom && (ctrl || lines != 0.0) {
-            if lines != 0.0 {
-                self.zoom_step(lines > 0.0, pos);
-            }
-            return;
+        if turn.pinch != 1.0 && !(wheel == Wheel::Zoom && turn.ctrl) {
+            return WheelMeaning::Pinch;
         }
-        if pinch != 1.0 {
-            self.zoom_to(self.view.zoom * pinch, pos);
-            return;
-        }
-        if self.pages_flow() {
-            if wheel != Wheel::Zoom {
-                self.wheel_pages(&events, if ctrl { 0.0 } else { delta.x });
-            }
-            return;
-        }
-        let area = self.view.area.size() * ui.pixels_per_point();
-        let fits = size.y * self.view.zoom <= area.y + 1.0 && size.x * self.view.zoom <= area.x + 1.0;
-        if wheel == Wheel::Browse && has_pages {
-            // with shift it goes from side to side
-            let sideways = ui.input(|input| input.modifiers.shift) && size.x * self.view.zoom > area.x + 1.0;
-            let lines = if sideways { 0.0 } else { lines };
-            self.wheel_through_pages(lines, delta * ui.pixels_per_point() / self.view.zoom, scrolling, size.y, area.y);
-        } else if wheel == Wheel::Browse && fits {
-            self.wheel_browse(lines);
-        } else if delta != Vec2::ZERO && wheel != Wheel::Zoom {
-            self.view.center -= delta * ui.pixels_per_point() / self.view.zoom;
+        let shown = size * self.view.zoom;
+        let (wider, higher) = (shown.x > area.x + 1.0, shown.y > area.y + 1.0);
+        match wheel {
+            Wheel::Zoom => WheelMeaning::Nothing,
+            _ if self.pages_flow() => WheelMeaning::Pages,
+            Wheel::Browse if has_pages && turn.shift && wider => WheelMeaning::Sideways,
+            Wheel::Browse if has_pages => WheelMeaning::ThroughPages,
+            Wheel::Browse if !wider && !higher => WheelMeaning::Browse,
+            _ if turn.delta == Vec2::ZERO => WheelMeaning::Nothing,
+            _ => WheelMeaning::Move,
         }
     }
 
     /// The wheel moves the page, and at its edge turns to the next one. It stops at the last page.
-    fn wheel_through_pages(&mut self, lines: f32, delta: Vec2, scrolling: bool, height: f32, area: f32) {
+    fn wheel_through_pages(&mut self, lines: f32, way: Vec2, scrolling: bool, height: f32, area: f32) {
         if self.view.page_turned {
             if self.wanted.is_some() || (scrolling && lines == 0.0) {
                 return;
             }
             self.view.page_turned = false;
         }
-        if lines != 0.0 && self.dialog.is_none() {
-            let half = area / self.view.zoom / 2.0;
-            let down = lines < 0.0;
-            let left = if down { height - self.view.center.y - half } else { self.view.center.y - half };
-            if left * self.view.zoom > 1.0 {
-                self.view.past_edge = 0.0;
-            } else {
-                // touchpads send many small steps, a page turns only after a whole one
-                let before = if self.view.past_edge * lines < 0.0 { 0.0 } else { self.view.past_edge };
-                self.view.past_edge = before + lines;
-            }
-            if self.view.past_edge.abs() > 0.99 {
-                self.view.past_edge = 0.0;
-                self.view.page_turned = self.turn_page(down);
-            }
+        if lines != 0.0 && self.dialog.is_none() && self.view.goes_past_edge(lines, height, area) {
+            self.view.page_turned = self.turn_page(lines < 0.0);
         }
         if !self.view.page_turned {
-            self.view.center -= delta;
+            self.view.center -= way;
         }
     }
 

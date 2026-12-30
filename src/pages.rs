@@ -339,59 +339,65 @@ impl App {
         let near = std::mem::take(&mut self.view.pages.near);
         self.view.textures.retain(|page, _| near.contains(page) || *page == current);
         self.view.pages.near = near;
-        let on_screen =
-            |app: &Self, sheet: Rect| Rect::from_min_max(app.to_screen(sheet.min), app.to_screen(sheet.max));
         // what is seen first, the others are made ready when there is time
         let (seen, hidden): (Vec<_>, Vec<_>) = sheets.into_iter().partition(|(_, sheet)| sheet.intersects(window));
         let mut made = false;
         for (page, sheet) in seen {
-            let place = on_screen(self, sheet);
-            let img = if page == current {
-                self.image().cloned().map(Ok)
-            } else {
-                self.loaded_page(page)
-                    .map(|result| result.as_ref().map(|doc| doc.frames[0].0.clone()).map_err(Clone::clone))
-            };
             let visible = window.intersect(sheet).translate(-sheet.min.to_vec2());
-            if self.conf.checkers {
-                view::checkers(painter, place.intersect(self.view.area));
-            }
-            if let Some(Ok(img)) = &img
-                && (!made || page == current)
-            {
-                made |= self.make_texture(page, img, visible);
-            }
-            if self.view.textures.contains_key(&page) && matches!(img, Some(Ok(_))) {
-                self.draw_texture(painter, page, sheet.min.to_vec2());
-                continue;
-            }
-            // look: a sheet of paper until the page is there
-            painter.rect_filled(place, 0.0, Color32::from_gray(245));
-            match (img, &self.doc) {
-                (Some(Err(error)), Some(doc)) => {
-                    let mut job = view::failure_text(&doc.path, &error, Color32::from_gray(80)); // look: on paper
-                    job.wrap.max_width = (place.width() - 40.0).max(1.0);
-                    let galley = painter.layout_job(job);
-                    let corner = place.center() - galley.size() / 2.0;
-                    // look: on paper
-                    painter.with_clip_rect(place.intersect(self.view.area)).galley(corner, galley, Color32::BLACK);
-                }
-                (Some(Ok(_)), _) => self.ctx.request_repaint(),
-                _ => {}
-            }
+            // one with each frame, and the picture always
+            made |= (!made || page == current) && self.make_page(page, visible);
+            self.draw_sheet(painter, page, sheet);
         }
-        for (page, sheet) in hidden {
-            if !made
-                && self.view.pages.near.contains(&page)
-                && self.whole_page_fits(sheet.size())
-                && let Some(Ok(doc)) = self.loaded_page(page)
-            {
-                let img = doc.frames[0].0.clone();
-                made = self.make_texture(page, &img, Rect::from_min_size(Pos2::ZERO, sheet.size()));
-            }
-        }
+        made = made || hidden.into_iter().any(|(page, sheet)| self.make_hidden_page(page, sheet.size()));
         if made {
             self.ctx.request_repaint();
+        }
+    }
+
+    /// The picture of a page, or why it cannot be read. None: it is not loaded yet.
+    fn page_picture(&self, page: usize) -> Option<Result<Arc<image::RgbaImage>, String>> {
+        if page == self.page_and_count().0 {
+            return self.image().cloned().map(Ok);
+        }
+        self.loaded_page(page).map(|result| result.as_ref().map(|doc| doc.frames[0].0.clone()).map_err(Clone::clone))
+    }
+
+    /// Makes the texture of a page that is loaded. False: there was nothing to do.
+    fn make_page(&mut self, page: usize, visible: Rect) -> bool {
+        self.page_picture(page).and_then(Result::ok).is_some_and(|img| self.make_texture(page, &img, visible))
+    }
+
+    /// The same for a page out of sight, when it is near and the card takes it as one piece.
+    fn make_hidden_page(&mut self, page: usize, size: Vec2) -> bool {
+        self.view.pages.near.contains(&page)
+            && self.whole_page_fits(size)
+            && self.make_page(page, Rect::from_min_size(Pos2::ZERO, size))
+    }
+
+    /// Draws one page, or a sheet of paper until it is there.
+    fn draw_sheet(&self, painter: &egui::Painter, page: usize, sheet: Rect) {
+        let place = Rect::from_min_max(self.to_screen(sheet.min), self.to_screen(sheet.max));
+        if self.conf.checkers {
+            view::checkers(painter, place.intersect(self.view.area));
+        }
+        let picture = self.page_picture(page);
+        if self.view.textures.contains_key(&page) && matches!(picture, Some(Ok(_))) {
+            self.draw_texture(painter, page, sheet.min.to_vec2());
+            return;
+        }
+        // look: a sheet of paper until the page is there
+        painter.rect_filled(place, 0.0, Color32::from_gray(245));
+        match (picture, &self.doc) {
+            (Some(Err(error)), Some(doc)) => {
+                let mut job = view::failure_text(&doc.path, &error, Color32::from_gray(80)); // look: on paper
+                job.wrap.max_width = (place.width() - 40.0).max(1.0);
+                let galley = painter.layout_job(job);
+                let corner = place.center() - galley.size() / 2.0;
+                // look: on paper
+                painter.with_clip_rect(place.intersect(self.view.area)).galley(corner, galley, Color32::BLACK);
+            }
+            (Some(Ok(_)), _) => self.ctx.request_repaint(),
+            _ => {}
         }
     }
 
