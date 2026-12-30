@@ -594,7 +594,9 @@ fn a_key_is_changed_by_clicks() {
     assert!(rig.app().in_thumbs && !rig.app().fullscreen);
     rig.key(NONE, Key::F1);
     click(&mut rig, "Reset all keys");
-    press(&mut rig, NONE, Key::Enter);
+    rig.h.run_steps(3);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset all keys").click();
+    rig.h.run_steps(3);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs) && !rig.app().conf.keys.is_changed(Command::Reopen));
 }
 
@@ -1134,7 +1136,9 @@ fn a_key_is_changed_in_the_settings() {
         assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(close), "{size}: {close}");
     }
     click(&mut rig, "Reset all keys");
-    press(&mut rig, NONE, Key::Enter);
+    rig.h.run_steps(3);
+    rig.h.get_by_role_and_label(egui::accesskit::Role::Button, "Reset all keys").click();
+    rig.h.run_steps(3);
     assert!(!rig.app().conf.keys.is_changed(Command::Thumbs));
     rig.h.key_press(Key::Escape);
     rig.h.run_steps(2);
@@ -2062,16 +2066,17 @@ fn resetting_all_keys_asks_first() {
         if command == Command::Settings {
             click(&mut rig, "Key bindings");
         }
-        for (key, still) in [(Key::Escape, true), (Key::Tab, true), (Key::Enter, false)] {
+        // the changes are lost for good: Enter alone keeps them
+        let by_keys = [(Key::Tab, Modifiers::SHIFT), (Key::Enter, NONE)];
+        for (keys, still) in [(&[(Key::Escape, NONE)][..], true), (&[(Key::Enter, NONE)], true), (&by_keys, false)] {
             rig.app().conf.keys.set(Command::Open, &[(0, Key::K)]);
             click(&mut rig, "Reset all keys");
             assert_eq!(title(&mut rig).as_deref(), Some("Reset all keys"));
-            press(&mut rig, NONE, key);
-            if key == Key::Tab {
-                // from there on to Cancel
-                press(&mut rig, NONE, Key::Enter);
+            assert_eq!(focused(&rig).as_deref(), Some("Cancel"));
+            for &(key, modifiers) in keys {
+                press(&mut rig, modifiers, key);
             }
-            assert_eq!(rig.app().conf.keys.is_changed(Command::Open), still, "{key:?}");
+            assert_eq!(rig.app().conf.keys.is_changed(Command::Open), still, "{keys:?}");
             assert_eq!(title(&mut rig).as_deref(), Some(window));
             assert!(rig.h.query_by_label("Click a key to change it.").is_some());
         }

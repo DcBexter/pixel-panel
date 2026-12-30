@@ -7,7 +7,7 @@ use crate::ops::{self, Colors, Op, Rect, Resize, Side, Text};
 use crate::ui::{button, file_name, main_button, sign_button, with_spoken_name};
 use crate::{App, Command, Then, cli, keys, plugin, sys};
 use eframe::egui::{self, Color32, DragValue, Grid, Key, RichText, ScrollArea, Sense, Slider, TextEdit, Ui, vec2};
-use rust_bausteine::look::{icon, row, slider, step};
+use rust_bausteine::look::{danger_button, icon, row, slider, step};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -55,6 +55,16 @@ pub fn answer_if(ui: &mut Ui, yes: &str, blocked: Option<&str>) -> Option<bool> 
     };
     let no = button(ui, tr("Cancel"));
     if ok { Some(true) } else { no.then_some(false) }
+}
+
+/// Like `answer` when something is lost for good: Enter presses Cancel.
+fn answer_for_good(ui: &mut Ui, yes: &str) -> Option<bool> {
+    let lost = danger_button(ui, yes).clicked();
+    let cancel = rust_bausteine::look::button(ui, tr("Cancel"));
+    if ui.memory(|memory| memory.focused().is_none() && memory.allows_interaction(ui.layer_id())) {
+        cancel.request_focus();
+    }
+    if lost { Some(true) } else { cancel.clicked().then_some(false) }
 }
 
 /// The height for a list that scrolls by itself: as much as it wants, but `rest` of the window is for everything else.
@@ -146,13 +156,19 @@ pub struct Confirm {
     title: String,
     text: String,
     then: Option<Then>,
+    /// what is lost cannot be brought back
+    for_good: bool,
     /// the window that asked, which comes back after the answer
     back: Option<Box<dyn Dialog>>,
 }
 
 impl Confirm {
     pub fn new(title: &str, text: String, then: impl FnOnce(&mut App) + Send + 'static) -> Self {
-        Self { title: title.into(), text, then: Some(Box::new(then)), back: None }
+        Self { title: title.into(), text, then: Some(Box::new(then)), for_good: false, back: None }
+    }
+
+    fn for_good(self) -> Self {
+        Self { for_good: true, ..self }
     }
 
     fn back_to(self, dialog: impl Dialog + 'static) -> Self {
@@ -170,7 +186,8 @@ impl Dialog for Confirm {
     }
 
     fn buttons(&mut self, app: &mut App, ui: &mut Ui) -> bool {
-        match answer(ui, &self.title) {
+        let ask = if self.for_good { answer_for_good } else { answer };
+        match ask(ui, &self.title) {
             None => true,
             Some(yes) => {
                 if let Some(action) = self.then.take().filter(|_| yes) {
@@ -1683,7 +1700,7 @@ impl KeysAndMouse {
                 app.conf.keys = Default::default();
                 app.store_settings();
             });
-            app.open_dialog(ask.back_to(window));
+            app.open_dialog(ask.for_good().back_to(window));
         }
     }
 }
