@@ -26,10 +26,13 @@ use zune_jpeg::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
 use zune_jpeg::{JpegDecoder, JpegScale};
 
-/// The most memory a picture, a decoder and the frames of an animation may take: 536 megapixels.
+/// The most memory a picture or the kept frames of an animation may take: 536 megapixels.
 const LIMIT: u64 = 2 << 30;
-/// The same while a picture is read, when it is there twice.
+/// The same while one is read, with all that the decoder keeps for it and the frames that are there already.
 const DECODER_LIMIT: u64 = 2 * LIMIT;
+/// The most that a colour profile and the like may unpack to. Those of printers have a few megabytes, and `moxcms`
+/// takes none above 10.
+const SIDE_DATA: u64 = 64 << 20;
 
 fn limits(bytes: u64) -> image::Limits {
     let mut limits = image::Limits::no_limits();
@@ -50,12 +53,15 @@ fn memory_for((width, height): (u32, u32), color: ColorType) -> u64 {
     decoded.saturating_add(decoded.max(pixels.saturating_mul(4)))
 }
 
-/// Fails before anything is read when the decoder would need more memory than it may have, or more than there is: it
-/// would end the program then.
+/// Fails before anything is read when the decoder would need more memory than it may have, or more than there is.
 fn check_decoder(decoder: &impl ImageDecoder) -> image::ImageResult<()> {
     let (width, height) = decoder.dimensions();
     check_size(width, height)?;
-    let bytes = memory_for((width, height), decoder.color_type());
+    check_room_for(memory_for((width, height), decoder.color_type()))
+}
+
+/// Fails when reading may not take so much memory, or when it is not there: a decoder would end the program then.
+fn check_room_for(bytes: u64) -> image::ImageResult<()> {
     limits(DECODER_LIMIT).reserve(bytes)?;
     let mut room = Vec::<u8>::new();
     let got = room.try_reserve_exact(bytes as usize);
@@ -518,41 +524,60 @@ fn with_alpha(img: &image::RgbImage) -> RgbaImage {
     out
 }
 
-/// The decoder of an animation, which counts the pictures it keeps for the next frame.
-fn with_limits<D: ImageDecoder>(mut decoder: D) -> image::ImageResult<D> {
-    check_decoder(&decoder)?;
-    decoder.set_limits(limits(DECODER_LIMIT))?;
-    Ok(decoder)
+/// The decoder of an animation, and the bytes it needs for a frame: so many copies of the whole picture.
+fn with_limits<D: ImageDecoder>(mut decoder: D, copies: u64) -> image::ImageResult<(D, u64)> {
+    let (width, height) = decoder.dimensions();
+    check_size(width, height)?;
+    let bytes = u64::from(width) * u64::from(height) * 4 * copies;
+    // a frame can claim to be larger than the picture
+    decoder.set_limits(limits((bytes + SIDE_DATA).min(DECODER_LIMIT)))?;
+    Ok((decoder, bytes))
 }
 
-/// The frames of an animated file, None for a picture that stands still. True: the file has more than `budget` lets in.
+/// Fails when the next frame, for which the decoder needs so many bytes, has no room beside those that are `kept`.
+fn check_next_frame(kept: u64, bytes: u64, budget: u64) -> image::ImageResult<()> {
+    if kept > 0 {
+        // the same proportion as between the two limits
+        limits(budget * 2).reserve(kept + bytes)?;
+    }
+    check_room_for(bytes)
+}
+
+/// The frames of an animated file, None for a picture that stands still. True: `budget` lets in no more, and the file
+/// has more. Above 134 megapixels it only may have more: to look for the next frame would take too much memory.
 fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResult<Option<(crate::Frames, bool)>> {
     let cursor = Cursor::new(data);
-    let frames = match format {
-        ImageFormat::Gif => with_limits(gif::GifDecoder::new(cursor)?)?.into_frames(),
+    let (mut frames, bytes) = match format {
+        ImageFormat::Gif => {
+            let (decoder, bytes) = with_limits(gif::GifDecoder::new(cursor)?, 3)?;
+            // two are enough for a frame that fills the picture, and the decoder counts them itself
+            (decoder.into_frames(), bytes.min(DECODER_LIMIT))
+        }
         ImageFormat::WebP => {
             let decoder = webp::WebPDecoder::new(cursor)?;
             if !decoder.has_animation() {
                 return Ok(None);
             }
-            with_limits(decoder)?.into_frames()
+            let (decoder, bytes) = with_limits(decoder, 4)?;
+            (decoder.into_frames(), bytes)
         }
         ImageFormat::Png => {
             let decoder = png::PngDecoder::new(cursor)?;
             if !decoder.is_apng()? {
                 return Ok(None);
             }
-            with_limits(decoder)?.apng()?.into_frames()
+            let (decoder, bytes) = with_limits(decoder, 4)?;
+            (decoder.apng()?.into_frames(), bytes)
         }
         _ => return Ok(None),
     };
     let (mut list, mut size) = (Vec::new(), 0);
-    for frame in frames {
-        if size > budget {
-            return Ok(Some((list, true)));
-        }
-        let frame = match frame {
-            Ok(frame) => frame,
+    loop {
+        let next = check_next_frame(size, bytes, budget).and_then(|()| frames.next().transpose());
+        let frame = match next {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(ImageError::Limits(_)) if !list.is_empty() => return Ok(Some((list, true))),
             // a damaged end still leaves the frames before
             Err(_) if !list.is_empty() => break,
             Err(error) => return Err(error),
@@ -561,6 +586,9 @@ fn animation(data: &[u8], format: ImageFormat, budget: u64) -> image::ImageResul
         let millis = numer / denom.max(1);
         let img = frame.into_buffer();
         size += img.len() as u64;
+        if size > budget && !list.is_empty() {
+            return Ok(Some((list, true)));
+        }
         // browsers show 0 and 10 ms as 100 ms, and files are made for that
         list.push((Arc::new(img), if millis <= 10 { 100 } else { millis }));
     }
@@ -1631,12 +1659,48 @@ pub mod tests {
         let frames: Vec<_> = (0..5).map(|_| (Arc::new(sample(12, 12)), 70)).collect();
         let data = encode(&frames, "gif", &SaveOptions::default(), None).unwrap();
         // room for two frames
-        let doc = decode_up_to(12 * 12 * 4 + 1, &data, Path::new("x.gif"), 0, true).unwrap();
+        let doc = decode_up_to(2 * 12 * 12 * 4, &data, Path::new("x.gif"), 0, true).unwrap();
         assert_eq!((doc.frames.len(), doc.cut_off), (2, true));
         assert!(doc.check_whole(Path::new("x.gif")).is_err() && doc.check_whole(Path::new("x.jpg")).is_ok());
         let whole = decode(&data, Path::new("x.gif"), 0, true).unwrap();
         assert!(whole.frames.len() == 5 && whole.check_whole(Path::new("x.gif")).is_ok());
         assert_eq!(decode_up_to(0, &data, Path::new("x.gif"), 0, true).unwrap().frames.len(), 1);
+    }
+
+    /// An animated WebP whose frames of a single pixel lie on a larger canvas.
+    fn animated_webp(side: u32, frames: usize) -> Vec<u8> {
+        let part = |name: &[u8], content: &[u8]| [name, &(content.len() as u32).to_le_bytes(), content].concat();
+        let still = encode(&[(Arc::new(sample(1, 1)), 0)], "webp", &SaveOptions::default(), None).unwrap();
+        // behind the place on the canvas, width, height, time and flags
+        let frame = part(b"ANMF", &[&[0; 12][..], &[100, 0, 0, 0], &still[12..]].concat());
+        let size = &(side - 1).to_le_bytes()[..3];
+        let head = [part(b"VP8X", &[&[0x12, 0, 0, 0], size, size].concat()), part(b"ANIM", &[0; 6])].concat();
+        part(b"RIFF", &[b"WEBP", &head[..], &frame.repeat(frames)].concat())
+    }
+
+    #[test]
+    fn the_decoder_counts_beside_the_frames_that_are_kept() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let mut gif = b"GIF89a\x64\0\x64\0\0\0\0".to_vec();
+        gif.extend(b",\0\0\0\0\x01\0\x01\0\x80\0\0\0\xff\xff\xff\x02\x02D\x01\0".repeat(6));
+        gif.push(b';');
+        let canvas = 100 * 100 * 4;
+        for (name, data) in [("x.gif", gif), ("x.webp", animated_webp(100, 6))] {
+            let read = |budget| decode_up_to(budget, &data, Path::new(name), 0, true).unwrap();
+            let doc = read(canvas * 6);
+            assert_eq!((doc.frames.len(), doc.cut_off), (6, false), "{name}");
+            // the same proportion as a picture with 536 megapixels has to the real limit
+            let doc = read(canvas);
+            assert_eq!((doc.frames.len(), doc.cut_off), (1, true), "{name}");
+            // five would fit, but not with what the decoder needs for the next one
+            let doc = read(canvas * 5 / 2);
+            assert_eq!((doc.frames.len(), doc.cut_off), (2, true), "{name}");
+        }
+        let error = decode(&animated_webp(23_168, 6), Path::new("x.webp"), 0, true).err();
+        assert_eq!(error, Some(format!("{TOO_LARGE} (Memory limit exceeded)")));
+        // what people have still opens: 20 seconds in 4K, of which half has been read
+        assert!(check_next_frame(LIMIT / 2, 3840 * 2160 * 4 * 4, LIMIT).is_ok());
+        assert!(check_next_frame(LIMIT, 4 * LIMIT, LIMIT).is_err());
     }
 
     #[test]
