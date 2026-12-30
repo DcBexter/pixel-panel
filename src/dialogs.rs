@@ -504,6 +504,9 @@ fn with_ending(to: PathBuf, end: &str) -> Result<PathBuf, String> {
 
 // ---- lists of files ----
 
+/// A file, or why a folder cannot be read.
+type Found = Result<PathBuf, String>;
+
 /// A list of files with buttons to change it.
 #[derive(Default)]
 struct Files {
@@ -1063,13 +1066,7 @@ impl Dialog for Join {
                     return true;
                 };
                 app.run_in_background(tr("Saving …"), move || {
-                    let mut all_pages = Vec::new();
-                    let result = files
-                        .iter()
-                        .try_for_each(|file| {
-                            img::all_pages(&img::load(file, 0, rotate)?, rotate).map(|pages| all_pages.extend(pages))
-                        })
-                        .and_then(|()| img::save(&all_pages, &to, &opt, None));
+                    let result = join_pages(&files, &to, &opt, rotate);
                     Box::new(move |app| match result {
                         Ok(()) => app.save_changes_then(move |app| app.open(&to)),
                         Err(error) => app.error(error),
@@ -1081,8 +1078,15 @@ impl Dialog for Join {
     }
 }
 
-/// A file the search has found, or why the folder cannot be read.
-type Found = Result<PathBuf, String>;
+/// Puts all pages of the files into one TIFF file.
+fn join_pages(files: &[PathBuf], to: &Path, options: &SaveOptions, rotate: bool) -> Result<(), String> {
+    let mut all_pages = Vec::new();
+    for file in files {
+        let pages = batch::load(file, 0, rotate).and_then(|doc| batch::all_frames(&doc, &[], rotate));
+        all_pages.extend(pages.map_err(|error| batch::with_name(file, &error))?);
+    }
+    img::save(&all_pages, to, options, None)
+}
 
 pub struct Search {
     folder: PathBuf,
@@ -2905,6 +2909,24 @@ mod tests {
     #[test]
     fn a_new_search_stops_the_one_before() {
         let dir = tempfile::tempdir().unwrap();
+    #[test]
+    fn a_file_that_cannot_be_joined_is_named() {
+        let _language = crate::tests::LANGUAGE.lock();
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        let picture = (Arc::new(image::RgbaImage::new(9, 9)), 0);
+        img::save(&[picture.clone(), picture], &at("a.gif"), &SaveOptions::default(), None).unwrap();
+        std::fs::write(at("damaged.png"), "damaged").unwrap();
+        let join = |name: &str| join_pages(&[at("a.gif"), at(name)], &at("all.tif"), &SaveOptions::default(), true);
+        for (name, words) in [("damaged.png", crate::view::NO_PICTURE), ("gone.png", crate::view::NO_FILE)] {
+            let error = join(name).unwrap_err();
+            assert!(error.starts_with(&format!("{}: {words} (", at(name).display())), "{error}");
+        }
+        assert!(!at("all.tif").exists());
+        join("a.gif").unwrap();
+        assert_eq!(img::load(&at("all.tif"), 0, true).unwrap().pages, 4);
+    }
+
         let mut search = Search::new(dir.path().to_path_buf());
         search.start(&egui::Context::default());
         let before = search.running.as_ref().unwrap().0.clone();

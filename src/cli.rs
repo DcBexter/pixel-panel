@@ -591,7 +591,7 @@ impl Args {
             let mut pages = Vec::new();
             if append && to.exists() {
                 let read = batch::load(to, 0, false).and_then(|doc| img::all_pages(&doc, false));
-                pages = read.map_err(|error| format!("{}: {error}", to.display()))?;
+                pages = read.map_err(|error| batch::with_name(to, &error))?;
             }
             // both files get them
             pages.extend(collected.iter().cloned());
@@ -783,7 +783,7 @@ pub fn load_and_join(files: &[PathBuf], down: bool, rotate: bool) -> Result<Rgba
     let list: Result<Vec<RgbaImage>, String> = files
         .par_iter()
         .map(|file| {
-            let mut doc = batch::load(file, 0, rotate).map_err(|error| format!("{}: {error}", file.display()))?;
+            let mut doc = batch::load(file, 0, rotate).map_err(|error| batch::with_name(file, &error))?;
             Ok(Arc::unwrap_or_clone(doc.frames.swap_remove(0).0))
         })
         .collect();
