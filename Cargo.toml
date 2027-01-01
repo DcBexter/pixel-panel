@@ -45,7 +45,7 @@ tempfile = "3"
 tiff = "0.11"
 trash = "5"
 # comes with tiff anyway, which gives it 16 MB for each strip of a picture
-weezl = "0.1"
+weezl = "0.2"
 zune-jpeg = "0.5.19"
 
 [target.'cfg(windows)'.dependencies]
